@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-15
+
+The code actions, document highlight, and selection range release (#386). Adds three standard LSP 3.16 editor intelligence features backed by normative behavior catalog specs, regenerated feature docs, and 106 new provider and server tests (including a 7-case negative-safety suite verifying comments, SQL strings, `:REGION` raw payloads, codeblock literals, and `.ds` SQL bodies are never modified). Nothing in the CLI contract changes under D16: `--validate` and `--format` flags, diagnostic slugs, and severities are unchanged.
+
+### Added
+- **`textDocument/codeAction` (`quickfix` and atomic `source.fixAll`)** (#386, [feature.code_actions](catalog/features/code_actions.md)):
+  - Advertises `codeActionProvider` with `codeActionKinds: ["quickfix", "source.fixAll"]`.
+  - **15 safe preferred quick fixes (`isPreferred: true`):** `keyword_uppercase`, `bare_logical_operator`, `endfor_invalid`, `dot_property_access`, `not_preferred_operator`, `c_style_comment_closer`, `spaced_skip_commas`, `trailing_skip_commas`, `class_instantiation_curly`, `createudobject_builtin_misuse`, same-file `direct_procedure_call` (excluding `:CLASS` methods and self-calls even under severity override), `doproc_in_class`, `unqualified_field_read`, `unqualified_field_assignment`, and `prefer_exitcase`.
+  - **Explicit-intent quick fix (`isPreferred: false`):** `equals_vs_strict_equals` (`=` → `==`), excluded from `source.fixAll`.
+  - **Inline suppression quick fix (`isPreferred: false`):** inserts or merges `/* @ssl-disable-next-line <code>;` matching line indentation without duplicating codes, excluded from `source.fixAll` and omitted on multi-line literal/comment/`:REGION` interiors and SQL-mode `.ds` headers.
+  - **Atomic non-overlapping `source.fixAll`:** aggregates all non-overlapping preferred safe fixes in one `WorkspaceEdit`, dropping conflicting edits so the buffer is never corrupted.
+  - Plain SQL `.ds` files emit no SSL actions; hybrid `.ds` files emit header-only fixes while leaving SQL bodies untouched; UTF-16 code-unit ranges and CRLF line endings are preserved.
+- **`textDocument/documentHighlight`** (#386, [feature.document_highlight](catalog/features/document_highlight.md)):
+  - Scope- and role-aware `Read`/`Write` highlights across variables, parameters, procedures, direct calls, class fields/methods, and `:REGION` names, including end-of-word cursor positions.
+- **`textDocument/selectionRange`** (#386, [feature.selection_range](catalog/features/selection_range.md)):
+  - AST-backed expand/shrink selection chains using `BuildSyntaxTree` and lexer tokens, including multi-cursor positions and UTF-16 ranges.
+
 ## [0.33.1] - 2026-11-27
 
 The editor fixes release (#378, #379, #380). Five defects in the editor
@@ -3464,7 +3481,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.1...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.31.0...v0.32.0
