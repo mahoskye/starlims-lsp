@@ -31,13 +31,16 @@ For comprehensive documentation, see the [`docs/`](docs/) directory:
 - **Signature help** for built-in functions, including dispatch helpers such as `DoProc` and `ExecFunction`
 - **Go to Definition** for procedures and variables, including cross-file navigation for dotted `DoProc`/`ExecFunction` targets, `RunDS` data sources, and `:INCLUDE` paths
 - **Find References** for procedures, variables, and parameters; procedure references include workspace-wide dispatch call sites
+- **Document Highlight** for in-document symbol occurrences with scope/role awareness and `Read` / `Write` classification
 - **Rename Symbol** — variables within the document (scope-aware), procedures workspace-wide including their dispatch call sites
+- **Code Actions (`quickfix` and `source.fixAll`)** — safe mechanical quick fixes for common SSL mistakes, explicit-intent `=` → `==` fix, `@ssl-disable-next-line` suppression actions, and atomic document-wide `source.fixAll`
 - **Document Symbols** (outline) for procedures and their parameters, `:PUBLIC` variables, and comment regions
 - **Workspace Symbols** backed by a background workspace index
 - **Diagnostics** with stable rule codes, per-rule severity overrides, and in-file suppression comments. Always-on rules cover code that does not compile or fails at run time, plus high-confidence style-guide rules. Checks prone to false positives (Hungarian notation, undeclared and unused variables, SQL parameters) are opt-in, and an opt-in **info tier** adds advisory detail aimed at assistant/LLM consumers. See [Diagnostic Rules](docs/reference/DIAGNOSTICS.md) for the full list.
 - **Inlay Hints** for parameter names at call sites (configurable minimum parameter count)
 - **Document and range formatting** for SSL and embedded SQL
 - **Folding Ranges** for procedures, comment regions, control-flow blocks, and comments
+- **Selection Range** for AST-aware expand/shrink selection through strings, tokens, statements, blocks, and procedures
 - **Code Snippets** for common SSL patterns
 - **Semantic tokens** that colour what a grammar cannot tell apart: procedures, parameters, `:PUBLIC` variables, built-ins, members and undeclared names. See [Semantic Tokens](docs/features/semantic-tokens.md)
 - **Custom requests** for clients that must not read SSL themselves: `ssl/syntaxTree` (a document's statement-level tree), `ssl/callGraph` (scripts, procedures and data sources joined by their calls, and classes by what creates them, calls their methods and inherits them) and `ssl/lexicalTokens` (where a document's comments, strings and keywords are). See [Custom Requests](docs/features/custom-requests.md)

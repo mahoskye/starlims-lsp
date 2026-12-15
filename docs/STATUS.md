@@ -14,10 +14,12 @@ dropped (entry retains the history).
 |-------|-------|--------|
 | [feature.call_graph](../catalog/features/call_graph.md) | Call graph (ssl/callGraph) | active |
 | [feature.cli_contract](../catalog/features/cli_contract.md) | CLI contract for --validate and --format (gating and scoring consumers) | active |
+| [feature.code_actions](../catalog/features/code_actions.md) | Code actions (quick fixes and source.fixAll) | active |
 | [feature.completion](../catalog/features/completion.md) | Completion | active |
 | [feature.cross_file_resolution](../catalog/features/cross_file_resolution.md) | Cross-file target resolution | active |
 | [feature.definition](../catalog/features/definition.md) | Go to definition | active |
 | [feature.diagnostics_pipeline](../catalog/features/diagnostics_pipeline.md) | Diagnostics pipeline (codes, overrides, suppression, panic recovery) | active |
+| [feature.document_highlight](../catalog/features/document_highlight.md) | Document highlight | active |
 | [feature.document_symbols](../catalog/features/document_symbols.md) | Document symbols (outline) | active |
 | [feature.folding](../catalog/features/folding.md) | Folding ranges | active |
 | [feature.formatting](../catalog/features/formatting.md) | Document and range formatting | active |
@@ -26,6 +28,7 @@ dropped (entry retains the history).
 | [feature.lexical_tokens](../catalog/features/lexical_tokens.md) | Lexical tokens (ssl/lexicalTokens) | active |
 | [feature.references](../catalog/features/references.md) | Find references | active |
 | [feature.rename](../catalog/features/rename.md) | Rename | active |
+| [feature.selection_range](../catalog/features/selection_range.md) | Selection range | active |
 | [feature.semantic_tokens](../catalog/features/semantic_tokens.md) | Semantic tokens | active |
 | [feature.signature_help](../catalog/features/signature_help.md) | Signature help | active |
 | [feature.snippets](../catalog/features/snippets.md) | Snippets | active |

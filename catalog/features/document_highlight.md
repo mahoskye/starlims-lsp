@@ -1,0 +1,59 @@
+---
+id: feature.document_highlight
+title: Document highlight
+kind: feature
+status: active
+authority: tool
+schema_ref: null
+config: []
+tests:
+  - internal/providers/document_highlight_test.go
+  - internal/server/document_highlight_test.go
+history:
+  - date: 2026-12-14
+    ref: "Phase B (ADR 0058 follow-up)"
+    note: >-
+      Initial textDocument/documentHighlight reusing scope-aware reference
+      resolution and identifier roles with Read/Write classification.
+issues: []
+---
+
+## Behavior
+
+The server answers `textDocument/documentHighlight` with all in-document
+occurrences of the symbol under the cursor, classifying each occurrence as
+`Write` (`3`) or `Read` (`2`):
+
+- **Scope & role parity with references:** reuses `FindReferences` (same-file,
+  `includeDeclaration: true`) so local/parameter scope isolation, file-wide
+  shadowing skips, identifier role separation (variable vs procedure vs member),
+  case-insensitivity, and `DoProc`/`ExecFunction` dispatch string matching match
+  `feature.references` exactly.
+- **Write vs Read classification:**
+  - `Write` (`3`): `:PROCEDURE` name declarations, `:PARAMETERS` / `:DECLARE` /
+    `:PUBLIC` / `:DEFAULT` target declarations, left-hand assignment targets
+    (`:=`, `+=`, `-=`, `*=`, `/=`, `^=`, `%=`), `:FOR` loop variables, and
+    prefix/postfix `++`/`--` targets.
+  - `Read` (`2`): all other symbol references and procedure dispatch call sites.
+- **Silence rules:** cursor inside a comment, inside a non-dispatch string, on a
+  member after `:`, or on a keyword/literal/operator token (`.T.`, `.F.`,
+  `.AND.`, `.OR.`, `.NOT.`) returns empty/nil. Unknown URIs return nil.
+- **UTF-16 positions:** all returned ranges are converted to UTF-16 code units
+  at the protocol boundary.
+
+## Acceptance
+
+- A1: Given server initialization, when capabilities are inspected, then `documentHighlightProvider` is advertised as `true`.
+- A2: Given a procedure with a local or parameter variable declared, assigned (`:=`/`+=`/`++`), and read, when `textDocument/documentHighlight` is requested on it, then only occurrences inside that procedure are returned, with declarations and mutation targets tagged `Write` and reads tagged `Read`.
+- A3: Given a `:PUBLIC` or top-level variable shadowed by a local in one procedure, when `textDocument/documentHighlight` is requested on the top-level variable, then highlights cover top-level and non-shadowing procedures while skipping the shadowing procedure.
+- A4: Given a procedure declared with `:PROCEDURE` and called via `DoProc("Name", ...)`, when `textDocument/documentHighlight` is requested on either site, then the declaration is highlighted as `Write` and dispatch calls as `Read`, without highlighting like-named variables or `:Name` member accesses.
+- A5: Given a cursor inside a comment, a non-dispatch string, a `:member` access, or a dotted literal/operator (`.T.`, `.F.`, `.AND.`, `.OR.`, `.NOT.`), when `textDocument/documentHighlight` is requested, then no highlights are returned.
+- A6: Given a line with non-ASCII and astral characters before highlighted occurrences, or an unopened URI, when `textDocument/documentHighlight` is requested, then ranges align in UTF-16 code units and unopened URIs return nil safely.
+
+## Rationale
+
+Document highlight gives immediate visual feedback for variable lifetime,
+mutations, and same-file procedure dispatch calls while editing SSL. Reusing the
+existing scope- and role-aware reference resolver keeps highlight behavior
+strictly consistent with Find References and Rename without introducing a second
+symbol matcher.
