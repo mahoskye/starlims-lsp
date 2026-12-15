@@ -191,8 +191,11 @@ func NewSSLServer() *SSLServer {
 		TextDocumentHover:               s.handleHover,
 		TextDocumentDefinition:          s.handleDefinition,
 		TextDocumentReferences:          s.handleReferences,
+		TextDocumentDocumentHighlight:   s.handleDocumentHighlight,
 		TextDocumentDocumentSymbol:      s.handleDocumentSymbol,
+		TextDocumentCodeAction:          s.handleCodeAction,
 		TextDocumentFoldingRange:        s.handleFoldingRange,
+		TextDocumentSelectionRange:      s.handleSelectionRange,
 		TextDocumentSignatureHelp:       s.handleSignatureHelp,
 		TextDocumentDidSave:             s.handleDidSave,
 		TextDocumentFormatting:          s.handleFormatting,
@@ -257,8 +260,16 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 	capabilities.HoverProvider = true
 	capabilities.DefinitionProvider = true
 	capabilities.ReferencesProvider = true
+	capabilities.DocumentHighlightProvider = true
 	capabilities.DocumentSymbolProvider = true
+	capabilities.CodeActionProvider = &protocol.CodeActionOptions{
+		CodeActionKinds: []protocol.CodeActionKind{
+			protocol.CodeActionKind(providers.CodeActionKindQuickFix),
+			protocol.CodeActionKind(providers.CodeActionKindSourceFixAll),
+		},
+	}
 	capabilities.FoldingRangeProvider = true
+	capabilities.SelectionRangeProvider = true
 	// Signature help is always supported via explicit invocation
 	// (Ctrl+Shift+Space). Auto-trigger characters are only advertised when
 	// the user opts in via ssl.intellisense.signatureHelp.autoTrigger,
@@ -608,15 +619,17 @@ func isEndpointFile(uri string, content string, patterns []string) bool {
 
 var endpointMarkerRegexp = regexp.MustCompile(`(?im)^[\s*]*Endpoint\s*:`)
 
-// validateDocument validates a document and sends diagnostics.
-func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
-	if _, ok := s.documents.GetDocument(uri); !ok {
-		return
+// computeDiagnostics parses and evaluates diagnostics for an open document
+// using the server's active settings, data-source/endpoint classification,
+// include closure, and workspace class-file dispatch targets.
+func (s *SSLServer) computeDiagnostics(uri string) (content string, cache *DocumentCache, diagnostics []providers.Diagnostic, isDataSource bool, ok bool) {
+	content, ok = s.documents.GetDocument(uri)
+	if !ok {
+		return "", nil, nil, false, false
 	}
 
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
-	content, _ := s.documents.GetDocument(uri)
+	cache = s.documents.ParseDocument(uri, version)
 	opts := s.settings.Diagnostics
 	opts.IsDataSourceFile = isDataSourceURI(uri)
 	opts.IsEndpointFile = isEndpointFile(uri, content, s.settings.EndpointPatterns)
@@ -631,11 +644,34 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	// directives-then-SQL shape keeps diagnostics on its header only
 	// (issue #104). Publishing continues either way so previously
 	// published diagnostics are cleared.
-	var diagnostics []providers.Diagnostic
 	if opts.IsDataSourceFile {
 		diagnostics = providers.GetDiagnostics(content, opts)
 	} else {
 		diagnostics = providers.GetDiagnosticsFromTokens(cache.Tokens, cache.AST, opts)
+	}
+	return content, cache, diagnostics, opts.IsDataSourceFile, true
+}
+
+// toProtocolDiagnostic converts a provider diagnostic into an LSP diagnostic
+// using m to translate rune columns into UTF-16 code units.
+func toProtocolDiagnostic(m *utf16Mapper, d providers.Diagnostic) protocol.Diagnostic {
+	pd := protocol.Diagnostic{
+		Range:    m.rng(d.Range),
+		Severity: ptrTo(protocol.DiagnosticSeverity(d.Severity)),
+		Source:   &d.Source,
+		Message:  d.Message,
+	}
+	if d.Code != "" {
+		pd.Code = &protocol.IntegerOrString{Value: d.Code}
+	}
+	return pd
+}
+
+// validateDocument validates a document and sends diagnostics.
+func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
+	content, _, diagnostics, _, ok := s.computeDiagnostics(uri)
+	if !ok {
+		return
 	}
 
 	diagnostics = capDiagnostics(diagnostics, s.settings.MaxNumberOfProblems)
@@ -644,16 +680,7 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	m := newUTF16Mapper(content)
 	protocolDiags := make([]protocol.Diagnostic, 0, len(diagnostics))
 	for _, d := range diagnostics {
-		pd := protocol.Diagnostic{
-			Range:    m.rng(d.Range),
-			Severity: ptrTo(protocol.DiagnosticSeverity(d.Severity)),
-			Source:   &d.Source,
-			Message:  d.Message,
-		}
-		if d.Code != "" {
-			pd.Code = &protocol.IntegerOrString{Value: d.Code}
-		}
-		protocolDiags = append(protocolDiags, pd)
+		protocolDiags = append(protocolDiags, toProtocolDiagnostic(m, d))
 	}
 
 	context.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{

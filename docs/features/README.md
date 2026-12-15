@@ -23,11 +23,14 @@ optional and written afterwards.
 | Signature Help | [signature-help.md](./signature-help.md) | [feature.signature_help](../../catalog/features/signature_help.md) |
 | Go to Definition | [definition.md](./definition.md) | [feature.definition](../../catalog/features/definition.md) |
 | Find References | [references.md](./references.md) | [feature.references](../../catalog/features/references.md) |
+| Document Highlight | [document-highlight.md](./document-highlight.md) | [feature.document_highlight](../../catalog/features/document_highlight.md) |
 | Rename | [rename.md](./rename.md) | [feature.rename](../../catalog/features/rename.md) |
+| Code Actions | [code-actions.md](./code-actions.md) | [feature.code_actions](../../catalog/features/code_actions.md) |
 | Inlay Hints | [inlay-hints.md](./inlay-hints.md) | [feature.inlay_hints](../../catalog/features/inlay_hints.md) |
 | Document Symbols | [document-symbols.md](./document-symbols.md) | [feature.document_symbols](../../catalog/features/document_symbols.md) |
 | Workspace Symbols | [workspace-symbols.md](./workspace-symbols.md) | [feature.workspace_symbols](../../catalog/features/workspace_symbols.md) |
 | Folding Ranges | [folding-ranges.md](./folding-ranges.md) | [feature.folding](../../catalog/features/folding.md) |
+| Selection Range | [selection-range.md](./selection-range.md) | [feature.selection_range](../../catalog/features/selection_range.md) |
 | Formatting | [formatting.md](./formatting.md) | [feature.formatting](../../catalog/features/formatting.md) |
 | Diagnostics | [diagnostics.md](./diagnostics.md) | [feature.diagnostics_pipeline](../../catalog/features/diagnostics_pipeline.md) |
 | Snippets | [snippets.md](./snippets.md) | [feature.snippets](../../catalog/features/snippets.md) |
