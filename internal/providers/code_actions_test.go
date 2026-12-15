@@ -893,3 +893,206 @@ func TestCodeActions_SuppressionMergeFormattingCRLFAndHybridDS(t *testing.T) {
 		t.Fatalf("opening :region line 0 should still allow suppression, got %+v", openActs)
 	}
 }
+
+// TestCodeActions_NegativeSafety_NeverEditsCommentsSQLStringsCodeBlocksOrRegions
+// verifies that quickfix and source.fixAll never modify SSL comments, SQL strings
+// (double-quoted, single-quoted, or bracket-delimited, single- or multi-line),
+// :REGION raw payloads, {|...|...} codeblock literals, identifier/member slots
+// named And/Or/Not, or plain/hybrid .ds SQL bodies — both when those regions
+// appear alone and alongside a real fixable SSL diagnostic in the same file.
+// [spec feature.code_actions/A8] [spec feature.code_actions/A9]
+func TestCodeActions_NegativeSafety_NeverEditsCommentsSQLStringsCodeBlocksOrRegions(t *testing.T) {
+	opts := DefaultDiagnosticOptions()
+	opts.IncludeInfoDiagnostics = true
+	dsOpts := opts
+	dsOpts.IsDataSourceFile = true
+
+	fullRange := func(src string) Range {
+		lines := strings.Split(src, "\n")
+		return Range{
+			Start: Position{Line: 0, Character: 0},
+			End:   Position{Line: len(lines), Character: 0},
+		}
+	}
+
+	assertNoPreferredFixes := func(t *testing.T, src string, o DiagnosticOptions) {
+		t.Helper()
+		diags := GetDiagnostics(src, o)
+		acts := GetCodeActions(src, nil, nil, nil, diags, fullRange(src), CodeActionContext{}, o.IsDataSourceFile)
+		for _, a := range acts {
+			if a.IsPreferred || a.Kind == CodeActionKindSourceFixAll {
+				t.Fatalf("unexpected auto-fix action %q (kind=%s) on protected code:\n%s\nedits: %+v", a.Title, a.Kind, src, a.Edits)
+			}
+		}
+	}
+
+	t.Run("comments_with_ssl_like_keywords_and_operators", func(t *testing.T) {
+		src := strings.Join([]string{
+			":PROCEDURE CheckComments;",
+			"/* :if a AND b OR NOT c <> d # e :ENDFOR oObj.Prop Email() CreateUdObject(\"Email\") ;",
+			"/* multi-line comment:",
+			"   SELECT * FROM ORDERS WHERE STATUS <> 'X' AND ACTIVE = 1 OR NOT DELETED = 1",
+			"   oObj.Prop := Email() ;",
+			":DECLARE nCount;",
+			"nCount := 1;",
+			":RETURN nCount;",
+			":ENDPROC;",
+			"",
+		}, "\n")
+		assertNoPreferredFixes(t, src, opts)
+	})
+
+	t.Run("sql_strings_all_three_quote_styles_and_multiline", func(t *testing.T) {
+		src := strings.Join([]string{
+			":PROCEDURE RunQueries;",
+			":DECLARE sSql1, sSql2, sSql3, sMulti, aRows;",
+			"sSql1 := \"SELECT t.ID, t.NAME FROM SAMPLES t WHERE t.STATUS <> 'X' AND t.ACTIVE = 1 OR NOT t.FLAG = 0\";",
+			"sSql2 := 'SELECT o.ID FROM ORDERS o WHERE o.CODE <> \"A\" AND o.QTY # 0 AND Email() = 1';",
+			"sSql3 := [SELECT a.ID FROM ASSAYS a WHERE a.KIND <> 'B' AND (:if 1 OR NOT 0) :ENDFOR];",
+			"sMulti := \"SELECT t.ID",
+			"FROM SAMPLES t",
+			"WHERE t.STATUS <> 'X'",
+			"  AND t.ACTIVE = 1",
+			"  OR NOT t.FLAG = 0\";",
+			"aRows := SQLExecute(sSql1);",
+			":RETURN aRows;",
+			":ENDPROC;",
+			"",
+		}, "\n")
+		assertNoPreferredFixes(t, src, opts)
+	})
+
+	t.Run("region_raw_sql_and_html_payloads_plus_codeblock_literals", func(t *testing.T) {
+		src := strings.Join([]string{
+			":REGION SqlTemplate;",
+			"SELECT t.SAMPLEID, t.STATUS",
+			"FROM SAMPLES t",
+			"WHERE t.STATUS <> 'CANCELLED'",
+			"  AND t.ACTIVE = 1",
+			"  OR NOT t.ARCHIVED = 1",
+			":ENDREGION;",
+			":REGION HtmlSnippet;",
+			"<div onclick=\"if (a != null && b != null) obj.Prop();\">AND OR NOT</div>",
+			":ENDREGION;",
+			":PROCEDURE RunTemplate;",
+			":DECLARE sSql, bBlock;",
+			"sSql := GetRegion(\"SqlTemplate\");",
+			"bBlock := {|a, b| a <> b AND oObj.Prop};",
+			":RETURN sSql;",
+			":ENDPROC;",
+			"",
+		}, "\n")
+		assertNoPreferredFixes(t, src, opts)
+	})
+
+	t.Run("object_members_and_identifiers_named_And_Or_Not_untouched", func(t *testing.T) {
+		src := strings.Join([]string{
+			":PROCEDURE CallProxy;",
+			":DECLARE oProxy, sVal;",
+			"oProxy := CreateUdObject();",
+			"sVal := oProxy:And;",
+			"sVal := oProxy:Or;",
+			"sVal := oProxy:Not;",
+			":RETURN sVal;",
+			":ENDPROC;",
+			"",
+		}, "\n")
+		assertNoPreferredFixes(t, src, opts)
+	})
+
+	t.Run("plain_sql_datasource_untouched", func(t *testing.T) {
+		src := strings.Join([]string{
+			"/* SQL data source query */",
+			"SELECT t.SAMPLEID, t.STATUS",
+			"FROM SAMPLES t",
+			"WHERE t.STATUS <> 'X'",
+			"  AND t.ACTIVE = 1",
+			"  OR NOT t.FLAG = 0",
+			"-- comment with :if AND oObj.Prop Email()",
+			"",
+		}, "\n")
+		assertNoPreferredFixes(t, src, dsOpts)
+	})
+
+	t.Run("fixAll_in_mixed_script_fixes_only_real_ssl_and_preserves_comments_sql_regions_and_codeblocks_byte_for_byte", func(t *testing.T) {
+		commentLine := "/* keep :if a AND b <> c oObj.Prop Email() ;"
+		sqlLine := "sSql := \"SELECT t.ID FROM SAMPLES t WHERE t.STATUS <> 'X' AND t.ACTIVE = 1 OR NOT t.FLAG = 0\";"
+		regionBlock := ":REGION QuerySql;\nSELECT t.ID FROM SAMPLES t WHERE t.STATUS <> 'X' AND t.ACTIVE = 1 OR NOT t.FLAG = 0\n:ENDREGION;"
+		codeBlockLine := "bEval := {|x| x <> 0 AND obj.Prop};"
+		src := strings.Join([]string{
+			regionBlock,
+			":PROCEDURE MixedSafety;",
+			commentLine,
+			":DECLARE bOk, sSql, bEval;",
+			"bOk := .T.;",
+			sqlLine,
+			codeBlockLine,
+			":if bOk AND .T.;",
+			":ENDIF;",
+			":RETURN sSql;",
+			":ENDPROC;",
+			"",
+		}, "\n")
+
+		diags := GetDiagnostics(src, opts)
+		acts := GetCodeActions(src, nil, nil, nil, diags, fullRange(src), CodeActionContext{
+			Only: []string{CodeActionKindSourceFixAll},
+		}, false)
+		var fixAll *CodeAction
+		for i := range acts {
+			if acts[i].Kind == CodeActionKindSourceFixAll {
+				fixAll = &acts[i]
+				break
+			}
+		}
+		if fixAll == nil {
+			t.Fatalf("expected source.fixAll for real :if / AND line, got none (diags=%+v)", diags)
+		}
+		fixed := applyProviderEdits(t, src, fixAll.Edits)
+		if !strings.Contains(fixed, ":IF bOk .AND. .T.;") {
+			t.Fatalf("expected real SSL line to be fixed to ':IF bOk .AND. .T.;', got:\n%s", fixed)
+		}
+		for label, want := range map[string]string{
+			"SSL comment":       commentLine,
+			"SQL string":        sqlLine,
+			"REGION SQL body":   regionBlock,
+			"codeblock literal": codeBlockLine,
+		} {
+			if !strings.Contains(fixed, want) {
+				t.Fatalf("source.fixAll modified protected %s!\nwant substring:\n%s\ngot:\n%s", label, want, fixed)
+			}
+		}
+	})
+
+	t.Run("hybrid_ds_fixAll_fixes_header_only_and_preserves_sql_body_byte_for_byte", func(t *testing.T) {
+		sqlBody := strings.Join([]string{
+			"SELECT t.SAMPLEID, t.STATUS",
+			"FROM SAMPLES t",
+			"WHERE t.SAMPLEID = ?sID?",
+			"  AND t.STATUS <> 'X'",
+			"  OR NOT t.ACTIVE = 0",
+			"-- :if AND oObj.Prop Email()",
+			"",
+		}, "\n")
+		src := ":parameters sID;\n" + sqlBody
+		diags := GetDiagnostics(src, dsOpts)
+		acts := GetCodeActions(src, nil, nil, nil, diags, fullRange(src), CodeActionContext{
+			Only: []string{CodeActionKindSourceFixAll},
+		}, true)
+		var fixAll *CodeAction
+		for i := range acts {
+			if acts[i].Kind == CodeActionKindSourceFixAll {
+				fixAll = &acts[i]
+				break
+			}
+		}
+		if fixAll == nil {
+			t.Fatalf("expected source.fixAll for hybrid .ds header, got none (diags=%+v)", diags)
+		}
+		fixed := applyProviderEdits(t, src, fixAll.Edits)
+		want := ":PARAMETERS sID;\n" + sqlBody
+		if fixed != want {
+			t.Fatalf("hybrid .ds source.fixAll touched SQL body!\nwant:\n%s\ngot:\n%s", want, fixed)
+		}
+	})
+}
