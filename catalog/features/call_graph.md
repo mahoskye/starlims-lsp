@@ -25,6 +25,11 @@ history:
       built on classes showed almost none of its structure, and SSL Studio
       was reading `:INHERIT` out of the text by itself. New kinds only, so
       the shape version stays 1 (D19).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The dispatch and `RunDS` calls inside a code block are edges
+      (feature.references A27).
 issues: []
 ---
 
@@ -99,7 +104,8 @@ no edge and no node.
 matched case-insensitively; a dotted target, a `RunDS` target and an
 `:INCLUDE` path resolve through the workspace index. A call that resolves
 to a script's entry point points at the script node. Only targets written
-as a string literal are calls (`ExtractCallSites`, #125). A class name, in
+as a string literal are calls (`ExtractCallSites`, #125), those inside a
+code block included. A class name, in
 `CreateUdObject` or after `:INHERIT`, resolves to class files only
 (feature.cross_file_resolution, class resolution).
 

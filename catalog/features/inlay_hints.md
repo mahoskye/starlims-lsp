@@ -9,6 +9,7 @@ config:
   - ssl.inlayHints.enabled
   - ssl.inlayHints.minParameterCount
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/providers/inlayhints_test.go
   - internal/providers/inlayhints_slots_test.go
   - internal/server/utf16_output_test.go
@@ -58,6 +59,10 @@ history:
       a DoProc/ExecFunction array is hinted once (A13): a comma inside a
       subscript counted as an element, and an element that is itself an
       array got no hint.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Calls inside a code block are hinted (A14). They had no hints.
 issues: ["#46"]
 ---
 
@@ -92,6 +97,8 @@ Serves `textDocument/inlayHint` with parameter-name hints:
   deeply it nests arrays, subscripts, calls or code blocks.
 - Hints are emitted only for arguments that are actually present, and for
   every call in nested expressions independently.
+- Calls inside a code block (`{|x| Left(x, 2)}`) are hinted like any other,
+  in nested blocks and on every line of a block that spans several.
 - No hints may be produced for function-like text inside string literals
   (including SQL strings) or comments.
 - `ssl.inlayHints.enabled: false` disables the feature entirely;
@@ -119,6 +126,7 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - A11: Given `sX := "<emoji>" + Left(sX, 1);` with an emoji (one character, two UTF-16 code units) in the string, when hints are requested, then each hint sits at its argument's UTF-16 offset (issue #307).
 - A12: Given `RunSQL(s,, a);`, when hints are requested, then `s` is hinted `sCommandString:` and `a` is hinted `aValues:`, with no hint for the skipped connection name, whether or not a space separates the commas.
 - A13: Given `:PROCEDURE P;` with `:PARAMETERS nA, nB, nC;`, when hints are requested for `DoProc("P", {aX[1,2], 5, 6})`, then `nA:`, `nB:` and `nC:` precede `aX[1,2]`, `5` and `6`; for `DoProc("P", {x, {1,2}, y})` they precede `x`, `{1,2}` and `y`; and for `DoProc("P", {x,, y})` only `nA:` and `nC:` appear.
+- A14: Given `AEval(aRows, {|x| Left(x, 2)});`, when hints are computed, then the arguments of `Left` are hinted as well as those of `AEval`, also in a nested block and for a `DoProc` whose array names a procedure's parameters; on a block that spans lines only the calls on the requested lines are hinted, and a member call or a string in a block gets none.
 
 ## Rationale
 

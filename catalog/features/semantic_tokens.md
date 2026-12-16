@@ -27,6 +27,11 @@ history:
       declared there from any other word. `label` joins the legend, last.
       The comment, string and keyword tokens the same issue asked for are
       not added: they are feature.lexical_tokens' (D21).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A dispatch target inside a code block is marked like any other
+      (feature.references A27).
 issues: []
 ---
 
@@ -96,7 +101,7 @@ Rules:
 - **Unclassified names** get no token, so the grammar's colour stands: a name
   the parser cannot place, such as one after `:INHERIT` or `:REGION`.
 - **Dispatch targets** resolve as go to definition resolves them
-  (feature.definition): a one-part target names a procedure of this file, any
+  (feature.definition), inside a code block too: a one-part target names a procedure of this file, any
   other goes through the workspace index. The token covers the string's
   content, quotes excluded. A target that does not resolve has no token, so
   the string's own colour marks it. While the index is still being built,

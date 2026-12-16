@@ -94,18 +94,31 @@ func GetInlayHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, star
 	// Find all function calls in the range. Member calls are skipped: the
 	// callee belongs to the receiver (a .NET passthrough, a class method),
 	// not to the like-named built-in (D10, issue #255).
-	calls := findFunctionCalls(tokens, parser.IdentifierRoles(tokens), startLine, endLine)
-	if len(calls) == 0 {
-		return nil
-	}
+	hints := hintsForCalls(tokens, parser.IdentifierRoles(tokens), procedures, startLine, endLine, opts)
+	return append(hints, codeBlockHints(tokens, procedures, startLine, endLine, opts)...)
+}
 
+func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
 	var hints []InlayHint
-
-	for _, call := range calls {
-		callHints := generateHintsForCall(tokens, call, procedures, opts)
-		hints = append(hints, callHints...)
+	for _, call := range findFunctionCalls(tokens, roles, startLine, endLine) {
+		hints = append(hints, generateHintsForCall(tokens, call, procedures, opts)...)
 	}
+	return hints
+}
 
+// codeBlockHints hints the calls inside the code blocks among tokens, and
+// the blocks inside those.
+func codeBlockHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
+	var hints []InlayHint
+	for _, tok := range tokens {
+		if tok.Type != lexer.TokenCodeBlock || tok.Line > endLine || tok.Line+strings.Count(tok.Text, "\n") < startLine {
+			continue
+		}
+		if block := readCodeBlock(tok); block != nil {
+			hints = append(hints, hintsForCalls(block.body(), nil, procedures, startLine, endLine, opts)...)
+			hints = append(hints, codeBlockHints(block.body(), procedures, startLine, endLine, opts)...)
+		}
+	}
 	return hints
 }
 

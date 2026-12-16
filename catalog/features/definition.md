@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/providers/identifier_roles_test.go
   - internal/providers/providers_test.go
   - internal/server/handler_test.go
@@ -95,6 +96,11 @@ history:
       Member definition looks at the receiver in force at the cursor
       (A22): it could jump to the property of another procedure's
       like-named object.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Works inside a code block (A23). The lexer keeps a block as one token
+      that counted as a string, so every name in it answered null.
 issues: ["#41"]
 ---
 
@@ -115,6 +121,11 @@ issues: ["#41"]
 - A word inside a comment or a non-dispatch string literal is prose:
   definition returns null for it, even when a declaration of that name
   exists.
+- A code block (`{|x| ...}`) is read as code, and so are the blocks inside
+  it: a name, a member, a dispatch or `RunDS` target resolves there as it
+  does outside. A parameter of the block, or of a block around it, resolves
+  to its place in that block's parameter list and hides any variable of the
+  same name.
 - Matching MUST be case-insensitive (`myproc` finds `:PROCEDURE MyProc`).
 - Scope resolution MUST prefer the local declaration: a `:DECLARE` inside the
   current procedure shadows a file-global declaration of the same name; only
@@ -186,6 +197,7 @@ issues: ["#41"]
 - A20: Given a declaration preceded on its line by an emoji (one character, two UTF-16 code units), when go-to-definition is invoked on a use, then the returned range starts and ends at the declared name's UTF-16 offsets (issue #307).
 - A21: Given `oObj := CreateUDObject({{"Name", 1}});` followed by `oObj:Name := 2;`, when go-to-definition is invoked on `Name` in the second statement, then the range covers exactly `Name` inside the key's quotes, not the opening quote; the same holds for `'Name'` and `[Name]` keys and after non-ASCII text earlier on the key's line.
 - A22: Given two procedures that each declare `oRow` and assign it their own `CreateUdObject({{"Id", 1}})`, when go-to-definition is invoked on `Id` in `oRow:Id` in either, then the Location is the key in that same procedure.
+- A23: Given `fnA := {|nV| nV * nRate + DoProc("Calc", {nV})};` in a file that declares `nV`, `nRate` and `:PROCEDURE Calc;`, when go-to-definition is invoked inside the block, then `nV` resolves to the block's parameter list, also from a nested block or a later line, `nRate` to its `:DECLARE` and `Calc` to its `:PROCEDURE` line; a member, a string's text and a built-in function resolve as they do outside a block.
 
 ## Rationale
 

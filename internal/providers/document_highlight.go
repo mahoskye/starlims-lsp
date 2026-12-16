@@ -62,7 +62,20 @@ func GetDocumentHighlights(
 	if tokIdx < 0 {
 		return nil
 	}
-	switch cursorTok := tokens[tokIdx]; cursorTok.Type {
+	around := tokens
+	if tokens[tokIdx].Type == lexer.TokenCodeBlock {
+		block := CodeBlockAt(tokens, line, wordStart+1)
+		if block == nil {
+			return nil
+		}
+		around = block.Tokens
+		if tokIdx = tokenIndexAtPosition(around, line, wordStart+1); tokIdx < 0 {
+			return nil
+		}
+		// Offsets in a block count from the piece its tokens were read from.
+		wordOffset = around[tokIdx].Offset + wordStart + 1 - around[tokIdx].Column
+	}
+	switch cursorTok := around[tokIdx]; cursorTok.Type {
 	case lexer.TokenIdentifier:
 		// Reject member names after ':' (oObj:Prop).
 		if cursorOnMember(text, line, column) {
@@ -70,7 +83,7 @@ func GetDocumentHighlights(
 		}
 	case lexer.TokenString:
 		// Only single-part DoProc/ExecFunction dispatch targets highlight.
-		if !isDispatchTargetMatch(tokens, tokIdx, wordOffset, wordLen) {
+		if !isDispatchTargetMatch(around, tokIdx, wordOffset, wordLen) {
 			return nil
 		}
 	default:
@@ -146,6 +159,21 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 	// Dispatch target strings (DoProc("Name")) are call sites -> Read.
 	if tok.Type == lexer.TokenString {
 		return DocumentHighlightRead
+	}
+	if tok.Type == lexer.TokenCodeBlock {
+		block := CodeBlockAt([]lexer.Token{tok}, r.Start.Line+1, r.Start.Character+1)
+		if block == nil {
+			return DocumentHighlightRead
+		}
+		tokens = block.Tokens
+		tokIdx = tokenIndexAtPosition(tokens, r.Start.Line+1, r.Start.Character+1)
+		if tokIdx < 0 {
+			return DocumentHighlightRead
+		}
+		if tokIdx < block.header {
+			return DocumentHighlightWrite // a parameter's declaration
+		}
+		tok = tokens[tokIdx]
 	}
 	if tok.Type != lexer.TokenIdentifier {
 		return DocumentHighlightRead

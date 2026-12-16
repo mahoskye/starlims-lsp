@@ -87,10 +87,15 @@ type CallSite struct {
 // and are skipped; concatenated targets ("CAT." + sName) extract only when
 // the first operand is itself a complete quoted target — the walk stops at
 // the string token, so a leading partial never matches a real procedure.
+// The calls inside a code block are in it too.
 func ExtractCallSites(tokens []lexer.Token) []CallSite {
 	var sites []CallSite
 	for i, token := range tokens {
 		switch token.Type {
+		case lexer.TokenCodeBlock:
+			if block := readCodeBlock(token); block != nil {
+				sites = append(sites, ExtractCallSites(block.body())...)
+			}
 		case lexer.TokenKeyword:
 			if !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "INCLUDE") {
 				continue
@@ -354,7 +359,8 @@ func FindDefinitionCrossFile(text string, tokens []lexer.Token, line, column int
 	// never a UDObject, even when `oMail:Subject := …` would give it an
 	// augmentation shape: its members are the class's, not definitions in
 	// this file (D10, issue #255).
-	if recv, member, ok := MemberAccessAt(tokens, line, column); ok {
+	around, block := tokensAround(tokens, line, column)
+	if recv, member, ok := MemberAccessAt(around, line, column); ok && !block.HasParameter(recv) {
 		receivers := InferReceivers(tokens, procedures, variables, false)
 		shape, shaped := receivers.ShapeAt(recv, line)
 		if shaped && receivers.TypeAt(recv, line) == "" {

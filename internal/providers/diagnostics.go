@@ -7174,7 +7174,8 @@ type nameUse struct {
 // string, which read the variable at run time (SQLExecute substitution,
 // issue #270; the same string scan as invalid_sql_param, so the two rules
 // agree on which markers name a variable). A marker has the position of its
-// string.
+// string. A code block uses the names it reads from outside: not its own
+// parameters, nor a name one of them hides.
 func variableUses(tokens []lexer.Token) map[string][]nameUse {
 	uses := make(map[string][]nameUse)
 	for _, token := range tokens {
@@ -7186,6 +7187,15 @@ func variableUses(tokens []lexer.Token) map[string][]nameUse {
 		case lexer.TokenString:
 			for _, name := range sqlMarkerReads(token.Text) {
 				uses[name] = append(uses[name], at)
+			}
+		case lexer.TokenCodeBlock:
+			var block occurrenceScanner
+			block.token([]lexer.Token{token}, 0, parser.RoleUnclassified, Position{}, nil)
+			for _, o := range block.out {
+				if o.binding == 0 {
+					name := strings.ToUpper(o.lower)
+					uses[name] = append(uses[name], nameUse{o.Range.Start.Line + 1, o.Range.Start.Character + 1})
+				}
 			}
 		}
 	}

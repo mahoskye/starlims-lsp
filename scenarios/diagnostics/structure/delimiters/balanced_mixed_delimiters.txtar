@@ -37,4 +37,3 @@ diag.unmatched_delimiter "Does not flag").
 :ENDPROC;
 -- diagnostics --
 -- diagnostics [--strict --info] --
-2:23-2:30 hint unused_variable: Variable 'nFactor' is declared but never used

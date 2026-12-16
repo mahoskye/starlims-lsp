@@ -19,6 +19,8 @@ type CodeBlockPosition struct {
 	// Parameters are the block's parameters, then those of the blocks
 	// around it, so that the first of a name is the one in force.
 	Parameters []parser.VariableInfo
+	// header is how many of Tokens are the parameter list.
+	header int
 }
 
 // CodeBlockAt returns the innermost code block that holds a 1-based line and
@@ -51,27 +53,94 @@ func codeBlockHolding(tokens []lexer.Token, line, column int) *CodeBlockPosition
 			continue
 		}
 
-		open := strings.IndexByte(text, '|')
-		if open < 0 {
-			return nil
-		}
-		length := strings.IndexByte(text[open+1:], '|')
-		if length < 0 {
-			return nil
-		}
-		bodyStart := open + length + 2
-		header := tokensAt(text[open+1:bodyStart-1], tok, text[:open+1])
-		block := &CodeBlockPosition{Tokens: append(header, tokensAt(text[bodyStart:], tok, text[:bodyStart])...)}
-		for _, t := range header {
-			if t.Type == lexer.TokenIdentifier {
-				block.Parameters = append(block.Parameters, parser.VariableInfo{
-					Name: t.Text, Line: t.Line, Column: t.Column, Scope: scopeCodeBlock,
-				})
-			}
-		}
-		return block
+		return readCodeBlock(tok)
 	}
 	return nil
+}
+
+// readCodeBlock reads the content of one code-block token, or returns nil
+// when it has no parameter list.
+func readCodeBlock(tok lexer.Token) *CodeBlockPosition {
+	text := strings.TrimSuffix(tok.Text, "}")
+	open := strings.IndexByte(text, '|')
+	if open < 0 {
+		return nil
+	}
+	length := strings.IndexByte(text[open+1:], '|')
+	if length < 0 {
+		return nil
+	}
+	bodyStart := open + length + 2
+	header := tokensAt(text[open+1:bodyStart-1], tok, text[:open+1])
+	block := &CodeBlockPosition{
+		Tokens: append(header, tokensAt(text[bodyStart:], tok, text[:bodyStart])...),
+		header: len(header),
+	}
+	for _, t := range header {
+		if t.Type == lexer.TokenIdentifier {
+			block.Parameters = append(block.Parameters, parser.VariableInfo{
+				Name: t.Text, Line: t.Line, Column: t.Column, Scope: scopeCodeBlock,
+			})
+		}
+	}
+	return block
+}
+
+// body returns the tokens after the parameter list.
+func (b *CodeBlockPosition) body() []lexer.Token {
+	return b.Tokens[b.header:]
+}
+
+// role classifies the identifier at index i of the block's tokens.
+func (b *CodeBlockPosition) role(i int) parser.IdentifierRole {
+	if i < b.header {
+		if b.Tokens[i].Type == lexer.TokenIdentifier {
+			return parser.RoleDeclaredName
+		}
+		return parser.RoleUnclassified
+	}
+	return nestedRole(b.body(), i-b.header)
+}
+
+// parameter returns the parameter in force named name, or nil. A nil block
+// has none.
+func (b *CodeBlockPosition) parameter(name string) *parser.VariableInfo {
+	if b == nil {
+		return nil
+	}
+	for i := range b.Parameters {
+		if strings.EqualFold(b.Parameters[i].Name, name) {
+			return &b.Parameters[i]
+		}
+	}
+	return nil
+}
+
+// tokensAround returns the tokens the code at a 1-based line and column is
+// made of: those of the innermost code block that holds it, else tokens.
+func tokensAround(tokens []lexer.Token, line, column int) ([]lexer.Token, *CodeBlockPosition) {
+	if block := CodeBlockAt(tokens, line, column); block != nil {
+		return block.Tokens, block
+	}
+	return tokens, nil
+}
+
+// cursorInText reports whether a 1-based line and column is in a string or a
+// comment. The lexer's own answer counts a code block as a string.
+func cursorInText(tokens []lexer.Token, line, column int) bool {
+	around, _ := tokensAround(tokens, line, column)
+	return lexer.IsInsideStringOrComment(around, line, column)
+}
+
+// tokenIndexAtPosition returns the index of the token that covers a 1-based
+// line and column, or -1.
+func tokenIndexAtPosition(tokens []lexer.Token, line, column int) int {
+	for i, t := range tokens {
+		if t.Line == line && t.Column <= column && column < t.Column+t.RuneLen() {
+			return i
+		}
+	}
+	return -1
 }
 
 // tokensAt reads text that follows prefix in the token tok.
@@ -108,15 +177,7 @@ func positionAfter(line, column int, text string) (int, int) {
 // HasParameter reports whether name is a parameter in force in the block.
 // A nil block has none.
 func (b *CodeBlockPosition) HasParameter(name string) bool {
-	if b == nil {
-		return false
-	}
-	for _, p := range b.Parameters {
-		if strings.EqualFold(p.Name, name) {
-			return true
-		}
-	}
-	return false
+	return b.parameter(name) != nil
 }
 
 // Symbols narrows the file's procedures and variables to those the word at a

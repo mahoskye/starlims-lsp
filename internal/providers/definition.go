@@ -27,7 +27,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 	// A word inside a comment or a non-dispatch string is prose, not a
 	// symbol use; dispatch strings were handled above (issue #255).
 	tokens := lexer.NewLexer(text).Tokenize()
-	if ctx := lexer.GetContextAtPosition(tokens, line, column); ctx == lexer.ContextComment || ctx == lexer.ContextString {
+	if cursorInText(tokens, line, column) {
 		return nil
 	}
 
@@ -52,6 +52,15 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 	}
 	if cursorRole == parser.RoleInstantiation {
 		return nil
+	}
+
+	// A parameter of the code block the cursor is in hides every other
+	// meaning of its name.
+	if p := CodeBlockAt(tokens, line, column).parameter(word); p != nil && symbolFamily(cursorRole) == familyVariable {
+		return &Location{URI: uri, Range: Range{
+			Start: Position{Line: p.Line - 1, Character: p.Column - 1},
+			End:   Position{Line: p.Line - 1, Character: p.Column - 1 + utf8.RuneCountInString(p.Name)},
+		}}
 	}
 
 	// Check if it's a procedure
@@ -83,7 +92,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 							URI: uri,
 							Range: Range{
 								Start: Position{Line: v.Line - 1, Character: v.Column - 1},
-								End:   Position{Line: v.Line - 1, Character: v.Column - 1 + len(v.Name)},
+								End:   Position{Line: v.Line - 1, Character: v.Column - 1 + utf8.RuneCountInString(v.Name)},
 							},
 						}
 					}
@@ -100,7 +109,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 					URI: uri,
 					Range: Range{
 						Start: Position{Line: v.Line - 1, Character: v.Column - 1},
-						End:   Position{Line: v.Line - 1, Character: v.Column - 1 + len(v.Name)},
+						End:   Position{Line: v.Line - 1, Character: v.Column - 1 + utf8.RuneCountInString(v.Name)},
 					},
 				}
 			}
@@ -123,7 +132,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 			URI: uri,
 			Range: Range{
 				Start: Position{Line: v.Line - 1, Character: v.Column - 1},
-				End:   Position{Line: v.Line - 1, Character: v.Column - 1 + len(v.Name)},
+				End:   Position{Line: v.Line - 1, Character: v.Column - 1 + utf8.RuneCountInString(v.Name)},
 			},
 		}
 	}
@@ -157,11 +166,15 @@ func FindReferencesWithScope(text string, line, column int, uri string, includeD
 	}
 
 	var locations []Location
-	for _, o := range findReferenceOccurrences(tokens, text, line, column, procedures, variables).matches {
+	matches := findReferenceOccurrences(tokens, text, line, column, procedures, variables).matches
+	for _, o := range matches {
 		locations = append(locations, Location{URI: uri, Range: o.Range})
 	}
 	if includeDeclaration {
 		return locations
+	}
+	if len(matches) > 0 && matches[0].binding != 0 {
+		return locations[1:] // a code block starts with its parameter list
 	}
 
 	decl, found := declarationPosition(tokens, text, line, column, procedures, variables)
@@ -374,18 +387,10 @@ func wordInKeywordOrOperatorToken(tokens []lexer.Token, text string, line, colum
 	if !ok {
 		return false
 	}
-	for i := range tokens {
-		tok := &tokens[i]
-		if tok.Line > line || tok.Type == lexer.TokenEOF {
-			break
-		}
-		// Keyword and operator tokens never span lines.
-		if tok.Line != line || startCol < tok.Column || startCol >= tok.Column+utf8.RuneCountInString(tok.Text) {
-			continue
-		}
-		return tok.Type == lexer.TokenKeyword || tok.Type == lexer.TokenOperator
-	}
-	return false
+	// Keyword and operator tokens never span lines.
+	tokens, _ = tokensAround(tokens, line, column)
+	i := tokenIndexAtPosition(tokens, line, startCol)
+	return i >= 0 && (tokens[i].Type == lexer.TokenKeyword || tokens[i].Type == lexer.TokenOperator)
 }
 
 // wordStartColumn returns the 1-based rune column where the word at a
@@ -570,11 +575,14 @@ func roleAtTextPosition(text string, line, column int) parser.IdentifierRole {
 	if !ok {
 		return parser.RoleUnclassified
 	}
-	tokens := lexer.NewLexer(text).Tokenize()
-	for i := range tokens {
-		if tokens[i].Line == line && tokens[i].Column <= startCol && startCol < tokens[i].Column+tokens[i].RuneLen() {
-			return parser.IdentifierRoles(tokens)[i]
-		}
+	tokens, block := tokensAround(lexer.NewLexer(text).Tokenize(), line, column)
+	i := tokenIndexAtPosition(tokens, line, startCol)
+	switch {
+	case i < 0:
+		return parser.RoleUnclassified
+	case block != nil:
+		return block.role(i)
+	default:
+		return parser.IdentifierRoles(tokens)[i]
 	}
-	return parser.RoleUnclassified
 }

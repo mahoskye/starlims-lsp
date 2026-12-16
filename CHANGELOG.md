@@ -102,6 +102,24 @@ changed, and one false positive is gone.
   parsed. An edit past the end of a CRLF line keeps the line ending. Keyword
   completion at the start of a line returns a valid range.
 
+### Fixed
+- **Editor features work inside a code block** (`{|x| x * nRate}`), nested
+  blocks and blocks over several lines included:
+  - Go to definition ([feature.definition](catalog/features/definition.md)
+    A23), rename ([feature.rename](catalog/features/rename.md) A33) and
+    document highlight
+    ([feature.document_highlight](catalog/features/document_highlight.md) A8)
+    answered nothing there. A parameter of the block is found in its parameter
+    list and renamed in that block only.
+  - Calls there get inlay hints
+    ([feature.inlay_hints](catalog/features/inlay_hints.md) A14).
+  - `DoProc`, `ExecFunction` and `RunDS` calls there count as call sites
+    ([feature.references](catalog/features/references.md) A27), so references
+    and rename from another file, the call graph and the semantic tokens
+    include them.
+- **`unused_variable` counts a read inside a code block.** A variable used only
+  there was reported as unused.
+
 ## [0.34.0] - 2026-12-15
 
 The code actions, document highlight, and selection range release (#386). Adds three standard LSP 3.16 editor intelligence features backed by normative behavior catalog specs, regenerated feature docs, and 106 new provider and server tests (including a 7-case negative-safety suite verifying comments, SQL strings, `:REGION` raw payloads, codeblock literals, and `.ds` SQL bodies are never modified). Nothing in the CLI contract changes under D16: `--validate` and `--format` flags, diagnostic slugs, and severities are unchanged.

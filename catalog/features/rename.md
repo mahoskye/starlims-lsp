@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/server/index_freshness_test.go
   - internal/providers/occurrences_test.go
   - internal/providers/identifier_roles_test.go
@@ -99,6 +100,11 @@ history:
     note: >-
       The byte-order mark of a closed file is not counted as a column (A32).
       The edit landed one character late: `Calc;` became `CZed`.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Works from inside a code block (A33). It was refused there, though a
+      rename from outside already edited the uses in the block.
 issues: ["#43", "#125"]
 ---
 
@@ -140,6 +146,11 @@ issues: ["#43", "#125"]
   file, or a parameter of a code block that uses the variable. The two would
   become one symbol. The server answers with an error that names the
   conflict. Changing only the casing of a name is not a conflict.
+- Rename and prepare-rename work with the cursor inside a code block
+  (`{|x| ...}`). A parameter of the block is renamed in that block only; its
+  new name MUST NOT be a name in use in the enclosing procedure, or one a
+  nested block would capture. Members, strings, comments, keyword letters
+  and built-in functions in a block are refused as they are outside one.
 - Labels, class names, `:INCLUDE` / `:INHERIT` paths, and the names of
   `:REGION` and `:BEGININLINECODE` blocks are not renameable: other text
   refers to them by name (`Branch("LABEL Done")`, `GetRegion("Sql")`, a script
@@ -233,6 +244,7 @@ issues: ["#43", "#125"]
 - A30: Given a procedure with locals `sId` and `sName`, when `sId` is renamed to `sName` (any casing), then the request fails with an error and no edits; renaming it to `SID`, or to a name only another procedure uses, succeeds; renaming a variable to the parameter name of a code block that uses it fails.
 - A31: Given a procedure renamed in an open document, saved or not, when it is renamed again, then its dispatch sites in other files are still edited; given a copy of the file under a dot-directory or outside the workspace that was opened and closed, when the procedure is renamed, then its dispatch sites are still edited.
 - A32: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when a cross-file rename edits it, then the edit range counts from the first character after the mark.
+- A33: Given the cursor inside a code block, when a variable declared outside it is renamed, then its declaration and every use are edited; when a parameter of the block is renamed, then only that block's parameter list and uses are, and a name the block already uses is refused; a member, string, comment, dotted-literal letter or built-in function there is rejected by prepare-rename and rename.
 
 ## Rationale
 

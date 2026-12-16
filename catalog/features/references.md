@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/providers/occurrences_test.go
   - internal/providers/identifier_roles_test.go
   - internal/providers/providers_test.go
@@ -94,6 +95,12 @@ history:
     ref: "v0.34.0 audit"
     note: >-
       The byte-order mark of a closed file is not counted as a column (A25).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      includeDeclaration applies to a code block's parameters (A26), and the
+      calls inside a block are call sites (A27): references and rename from
+      another file, the call graph and the semantic tokens missed them.
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -163,7 +170,8 @@ issues: ["#42", "#43", "#125"]
 - A code block is read as code: a member name (`o:Total`) or a string inside
   `{|o| ...}` is not an occurrence of a variable `Total`, and the block's own
   parameters are symbols of the block, which hide an outer variable of the
-  same name.
+  same name. A parameter's declaration is its place in the parameter list. A
+  dotted dispatch target in a block is a call site of its procedure.
 - A named SQL placeholder (`?sId?`) in a string or a `:REGION` is a use of the
   variable, because `SQLExecute` reads it by name when the statement runs.
   `?oUser:ID?` uses `oUser`, `?aIds[i]?` uses `aIds` and `i`. No other part of
@@ -212,6 +220,8 @@ issues: ["#42", "#43", "#125"]
 - A23: Given a variable spelled like a word of a `:REGION` payload, a `:LABEL` name, an `:INCLUDE` path or a `:BEGININLINECODE` name, when references are requested on the variable, then none of those are returned.
 - A24: Given `:PROCEDURE Calc;` that declares a local `Calc`, when references are requested from the header, then the header and every `DoProc("Calc")` are returned and the local is not; from the local, only the local's occurrences are returned.
 - A25: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when references are requested, then its range counts from the first character after the mark.
+- A26: Given `{|nV| nV * nV}`, when references to the parameter `nV` are requested with `includeDeclaration: false`, then the two uses are returned and the parameter list is not.
+- A27: Given `ExecFunction("Cat.Script.Go")` or `RunDS("Cat.Rows")` inside a code block, nested or on a later line, when call sites are collected, then each is one, at the range of the string's content; call-shaped text in a string is not.
 
 ## Rationale
 
