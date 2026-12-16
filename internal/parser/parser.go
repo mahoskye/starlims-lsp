@@ -508,7 +508,29 @@ func (p *Parser) extractProcedureName(stmt *Node) string {
 			return token.Text
 		}
 	}
+	// A statement node is one line; the name may be on the next. Only a name
+	// its `;` follows counts: after a header still being typed, the next
+	// line is a statement of its own.
+	if first := p.getFirstSignificantToken(stmt); first != nil {
+		if i := p.indexOf(first); i >= 0 {
+			name := p.nextSignificant(i + 1)
+			if name < len(p.tokens) && p.tokens[name].Type == lexer.TokenIdentifier {
+				if end := p.nextSignificant(name + 1); end < len(p.tokens) && p.tokens[end].Text == ";" {
+					return p.tokens[name].Text
+				}
+			}
+		}
+	}
 	return ""
+}
+
+// nextSignificant returns the index of the first token at or after i that
+// is neither whitespace nor a comment, or len(p.tokens).
+func (p *Parser) nextSignificant(i int) int {
+	for i < len(p.tokens) && (p.tokens[i].Type == lexer.TokenWhitespace || p.tokens[i].Type == lexer.TokenComment) {
+		i++
+	}
+	return i
 }
 
 func (p *Parser) findProcedureEndLine(parent *Node, procedureStmt *Node) int {

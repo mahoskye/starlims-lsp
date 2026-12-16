@@ -1,8 +1,8 @@
 package providers
 
 import (
+	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
@@ -62,16 +62,10 @@ func GetDocumentHighlights(
 	if tokIdx < 0 {
 		return nil
 	}
-	cursorTok := tokens[tokIdx]
-	cursorInDispatchString := false
-	var cursorRole parser.IdentifierRole
-	var roles []parser.IdentifierRole
-	switch cursorTok.Type {
+	switch cursorTok := tokens[tokIdx]; cursorTok.Type {
 	case lexer.TokenIdentifier:
 		// Reject member names after ':' (oObj:Prop).
-		roles = parser.IdentifierRoles(tokens)
-		cursorRole = roleAtOffset(tokens, roles, wordOffset)
-		if cursorRole == parser.RoleMember {
+		if cursorOnMember(text, line, column) {
 			return nil
 		}
 	case lexer.TokenString:
@@ -79,53 +73,21 @@ func GetDocumentHighlights(
 		if !isDispatchTargetMatch(tokens, tokIdx, wordOffset, wordLen) {
 			return nil
 		}
-		cursorInDispatchString = true
 	default:
 		// Comments, keywords, operators, numbers, punctuation, etc.
 		return nil
 	}
 
-	// Pass wordStart+1 so FindReferencesWithScope always inspects the resolved
-	// token itself (even when cursor sits at the end-of-word boundary). When the
-	// cursor names a procedure (dispatch string, :PROCEDURE declaration, or direct
-	// call), pass nil variables so a like-named local variable cannot trap the
-	// search to a single procedure's scope (feature.document_highlight A4).
-	isProcedureCursor := cursorInDispatchString || cursorRole == parser.RoleProcedureName || cursorRole == parser.RoleCall
-	refVars := variables
-	if isProcedureCursor {
-		refVars = nil
-	}
-	locs := FindReferencesWithScope(text, line, wordStart+1, uri, true, procedures, refVars)
+	locs := FindReferencesWithScope(text, line, wordStart+1, uri, true, procedures, variables)
 	if len(locs) == 0 {
 		return nil
 	}
-
-	if isProcedureCursor && roles == nil {
-		roles = parser.IdentifierRoles(tokens)
-	}
-
 	highlights := make([]DocumentHighlight, 0, len(locs))
 	for _, loc := range locs {
-		if isProcedureCursor {
-			// A procedure cursor (:PROCEDURE, direct call, or dispatch string) must
-			// never highlight same-named variables, members, class/region headers,
-			// or class instantiations (feature.document_highlight A4).
-			occOffset := posToRuneOffset(loc.Range.Start, lineStarts, lines)
-			if !offsetInString(tokens, occOffset) {
-				r := roleAtOffset(tokens, roles, occOffset)
-				if r != parser.RoleProcedureName && r != parser.RoleCall {
-					continue
-				}
-			}
-		}
-		kind := classifyHighlightKind(tokens, loc.Range, lineStarts)
 		highlights = append(highlights, DocumentHighlight{
 			Range: loc.Range,
-			Kind:  kind,
+			Kind:  classifyHighlightKind(tokens, loc.Range, lineStarts),
 		})
-	}
-	if len(highlights) == 0 {
-		return nil
 	}
 	return highlights
 }
@@ -155,22 +117,17 @@ func wordSpanAtPosition(lineText string, column int) (start, length int, ok bool
 	return s, e - s, true
 }
 
+// tokenIndexAtOffset returns the index of the token covering a rune offset,
+// or -1 over whitespace and past the end. Tokens are in offset order.
 func tokenIndexAtOffset(tokens []lexer.Token, offset int) int {
-	for i, t := range tokens {
-		if t.Type == lexer.TokenEOF {
-			break
-		}
-		if t.Type == lexer.TokenWhitespace {
-			continue
-		}
-		if t.Offset > offset {
-			break
-		}
-		if offset < t.Offset+utf8.RuneCountInString(t.Text) {
-			return i
-		}
+	i := sort.Search(len(tokens), func(i int) bool { return tokens[i].Offset > offset }) - 1
+	for i >= 0 && tokens[i].Type == lexer.TokenEOF {
+		i--
 	}
-	return -1
+	if i < 0 || tokens[i].Type == lexer.TokenWhitespace || offset >= tokens[i].Offset+tokens[i].RuneLen() {
+		return -1
+	}
+	return i
 }
 
 // classifyHighlightKind determines whether the occurrence at r is a Write

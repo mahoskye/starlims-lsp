@@ -2780,3 +2780,43 @@ func TestSQLLexer_NonASCIIRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A T-SQL temporary table is one name, so the query it is in is SQL.
+func TestSQL_TemporaryTableNames(t *testing.T) {
+	for _, sql := range []string{
+		"select A from #Work where B = 1",
+		"select w.A from ##Shared w join #Work x on x.A = w.A",
+		"insert into #Work (A) values (1)",
+		"delete from #Work",
+	} {
+		if !IsSQLString(sql) {
+			t.Errorf("not detected as SQL: %s", sql)
+		}
+	}
+	for _, prose := range []string{
+		"Delete from #Twelve the old tickets",
+		"Select #Twelve from the archive folder",
+	} {
+		if IsSQLString(prose) {
+			t.Errorf("prose detected as SQL: %s", prose)
+		}
+	}
+	for sql, want := range map[string][]string{
+		"#Work":      {"#Work"},
+		"##Shared.A": {"##Shared", ".", "A"},
+		"SERIAL#, A": {"SERIAL", "#", ",", " ", "A"},
+		"SID#SERIAL": {"SID", "#", "SERIAL"},
+		"A # 1":      {"A", " ", "#", " ", "1"},
+		"#1":         {"#", "1"},
+		"#":          {"#"},
+		"###Work":    {"#", "#", "#", "Work"},
+	} {
+		var got []string
+		for _, tok := range NewSQLLexer(sql).Tokenize() {
+			got = append(got, tok.Text)
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: want %q, got %q", sql, want, got)
+		}
+	}
+}

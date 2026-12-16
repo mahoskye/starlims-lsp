@@ -14,6 +14,7 @@ spec_options:
   include_info_diagnostics: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-08-27
     ref: "issue #208 discussion"
@@ -28,6 +29,10 @@ history:
       On a comment spanning lines the range now ends at the comment's last
       character, on its last line; it used to end on the first line at the
       start column plus the whole comment's length, past that line's end.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      `/*/;` is no longer reported: its `*/` is part of the opener.
 issues: []
 ---
 
@@ -46,6 +51,8 @@ It must NOT flag:
 
 - comments without the `*/` tail (`/* plain comment;`) — the idiomatic
   form;
+- a comment whose only `*/` is the one inside `/*/` (`/*/;`) — its `*`
+  belongs to the opener;
 - `*/` sequences elsewhere in the comment text (`/* a*/b more text;`) —
   only the closing position implies the wrong mental model;
 - anything at all under default options — info tier off.

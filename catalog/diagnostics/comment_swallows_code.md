@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/diagnostics_comment_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-09-21
     ref: "issue #249"
@@ -22,6 +23,13 @@ history:
       On a comment spanning lines the range now ends at the comment's last
       character, on its last line; it used to end on the first line at the
       start column plus the whole comment's length, past that line's end.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The `*/` inside `/*/` no longer counts as a close. Lines commented
+      out with `/*/` or with doubled openers (`/*/*`) were reported as
+      swallowed code; on the production corpus they were 240 of the
+      rule's 248 findings, and the 8 that remain all hold a real `*/`.
 issues:
   - 249
 ---
@@ -38,9 +46,10 @@ runs on to the next `;` and takes whatever lies between with it. That
 code is inside the comment and never executes, while still reading as
 live code to anyone looking at the file.
 
-Fires at warning severity when a comment token contains `*/` followed by
-a line that looks like a statement — an assignment, a colon keyword, or
-a call. The message names the swallowed fragment.
+Fires at warning severity when a comment token contains a closing `*/`
+followed by a line that looks like a statement — an assignment, a colon
+keyword, or a call. The `*/` in `/*/` is not a closing one: its `*`
+belongs to the `/*` before it. The message names the swallowed fragment.
 
 It must NOT flag:
 
@@ -50,6 +59,9 @@ It must NOT flag:
 - a `*/` followed only by banner decoration (`*`, `=`, `-`, `_`, `+`,
   `#`, `~`) before the terminator;
 - a comment correctly ended with `;`;
+- a statement commented out with `/*/`, or commented out again with more
+  openers (`/*/*/* nA := 1;`) — nobody meant a close there, and the author
+  wanted the code hidden;
 - data-source documents in SQL mode, where `/* ... */` is a genuine SQL
   comment and these rules do not apply.
 
@@ -77,6 +89,18 @@ nB := nA;
 /* banner
 */;
 nA := 1;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE nA;
+nA := 1;
+/*/ nA := 2;
+/*/*/* nA := 3;
+:RETURN nA;
 :ENDPROC;
 ```
 

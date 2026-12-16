@@ -56,13 +56,13 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	// the file's like-named procedure or variable (issue #184). Reporting
 	// the local `sName` for `oRec:sName` is a wrong answer; the earlier
 	// providers above answer from published inventory data and stay.
-	if roleAtTextPosition(text, line-1, column-1) == parser.RoleMember {
+	if roleAtTextPosition(text, line, column) == parser.RoleMember {
 		return nil
 	}
 	if hover := getProcedureHover(word, procedures); hover != nil {
 		return hover
 	}
-	if hover := getVariableHover(word, variables); hover != nil {
+	if hover := getVariableHover(word, VisibleVariables(procedures, variables, line)); hover != nil {
 		return hover
 	}
 
@@ -734,6 +734,12 @@ func getVariableHover(word string, variables []parser.VariableInfo) *Hover {
 
 	for _, v := range variables {
 		if strings.ToLower(v.Name) == wordLower {
+			if v.Scope == scopeCodeBlock {
+				return &Hover{
+					Contents: fmt.Sprintf("**%s**\n\n*code block parameter*\n\n**Declared at:** Line %d, Column %d",
+						v.Name, v.Line, v.Column),
+				}
+			}
 			return &Hover{
 				Contents: fmt.Sprintf("**%s**\n\n*%s variable*\n\n**Declared at:** Line %d, Column %d",
 					v.Name, v.Scope, v.Line, v.Column),

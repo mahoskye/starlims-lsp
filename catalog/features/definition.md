@@ -89,6 +89,12 @@ history:
       name inside the quotes (A21). The range started at the key's
       opening quote, so `{{"Name", 1}}` selected `"Nam`. A property
       learned from `oObj:Name := ...` was already right.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Member definition looks at the receiver in force at the cursor
+      (A22): it could jump to the property of another procedure's
+      like-named object.
 issues: ["#41"]
 ---
 
@@ -142,6 +148,8 @@ issues: ["#41"]
   or the first `:prop :=` augmentation, wherever the shape learned it.
   The range covers exactly the property name: for a key, the name inside
   its quotes (`"`, `'` or `[...]`), never the quotes.
+  The receiver is the variable in force at the cursor, never a like-named
+  one of another procedure.
   A shaped receiver whose shape lacks the member is null — never a
   fallback to an unrelated same-named symbol. A receiver holding a
   built-in class instance (`oMail := Email{}`) is never shaped, even
@@ -177,6 +185,7 @@ issues: ["#41"]
 - A19: Given `:DECLARE sName;` and the word `sName` inside `"sName is bad"` or a comment, when go-to-definition is invoked on that word, then the response is null.
 - A20: Given a declaration preceded on its line by an emoji (one character, two UTF-16 code units), when go-to-definition is invoked on a use, then the returned range starts and ends at the declared name's UTF-16 offsets (issue #307).
 - A21: Given `oObj := CreateUDObject({{"Name", 1}});` followed by `oObj:Name := 2;`, when go-to-definition is invoked on `Name` in the second statement, then the range covers exactly `Name` inside the key's quotes, not the opening quote; the same holds for `'Name'` and `[Name]` keys and after non-ASCII text earlier on the key's line.
+- A22: Given two procedures that each declare `oRow` and assign it their own `CreateUdObject({{"Id", 1}})`, when go-to-definition is invoked on `Id` in `oRow:Id` in either, then the Location is the key in that same procedure.
 
 ## Rationale
 

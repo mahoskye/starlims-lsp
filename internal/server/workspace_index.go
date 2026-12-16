@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ type IndexedProcedure struct {
 	// unreachable via DoProc/ExecFunction, excluded from cross-file
 	// completion (navigation still resolves them).
 	IsPrivate bool
+	// unsaved marks a procedure that only the open buffer has
+	// (SyncLiveProcedures).
+	unsaved bool
 }
 
 // FileSymbols stores the indexed symbols for a single file.
@@ -315,6 +319,84 @@ func (wi *WorkspaceIndex) InHiddenDir(uri string) bool {
 	return false
 }
 
+// Indexable reports whether the index may hold uri: an SSL file inside a
+// workspace root and outside its dot-directories, the set the background
+// walk covers. A copy opened from anywhere else (`.history`, a second
+// checkout) would make every procedure it repeats ambiguous.
+func (wi *WorkspaceIndex) Indexable(uri string) bool {
+	path := uriToPath(uri)
+	if path == "" || !isSSLFile(path) || wi.InHiddenDir(uri) {
+		return false
+	}
+	for _, rootURI := range wi.rootURIs {
+		rootPath := uriToPath(rootURI)
+		if rootPath == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(rootPath, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// SyncLiveProcedures sets which procedures of an open document its file on
+// disk does not have yet, so a dispatch to a procedure renamed or added in
+// the editor resolves before the file is saved. The names on disk stay: a
+// write must remain unambiguous against them too (rename's two views). The
+// names an earlier state of the buffer added go when the buffer drops them.
+func (wi *WorkspaceIndex) SyncLiveProcedures(uri string, procs []parser.ProcedureInfo) {
+	wi.mu.Lock()
+	defer wi.mu.Unlock()
+	fs, ok := wi.files[uri]
+	if !ok {
+		return
+	}
+	var synced []IndexedProcedure
+	known := make(map[string]bool, len(fs.Procedures))
+	var before, after []string
+	for _, p := range fs.Procedures {
+		if p.unsaved {
+			before = append(before, strings.ToLower(p.Name))
+			continue
+		}
+		synced = append(synced, p)
+		known[strings.ToLower(p.Name)] = true
+	}
+	for _, p := range procs {
+		if name := strings.ToLower(p.Name); !known[name] {
+			known[name] = true
+			live := newIndexedProcedure(p)
+			live.unsaved = true
+			synced = append(synced, live)
+			after = append(after, name)
+		}
+	}
+	if slices.Equal(before, after) {
+		return
+	}
+	// Readers may hold the old entry: replace it, never change it.
+	live := *fs
+	live.Procedures = synced
+	wi.removeFromLookupsLocked(fs)
+	wi.files[uri] = &live
+	wi.addToLookupsLocked(&live)
+}
+
+// newIndexedProcedure is the index's record of a parsed procedure.
+func newIndexedProcedure(proc parser.ProcedureInfo) IndexedProcedure {
+	doc := proc.Doc
+	doc.Raw = "" // full comment text is not needed at workspace scale
+	return IndexedProcedure{
+		Name:       proc.Name,
+		Parameters: proc.Parameters,
+		StartLine:  proc.StartLine,
+		EndLine:    proc.EndLine,
+		Doc:        doc,
+		IsPrivate:  proc.IsPrivate,
+	}
+}
+
 // ReindexAsync queues uri for indexing on the background worker and
 // returns at once, so a burst of file-watcher events (a large checkout)
 // never holds up request handling. A RemoveFile or a later ReindexAsync
@@ -397,16 +479,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 
 	indexed := make([]IndexedProcedure, len(procs))
 	for i, proc := range procs {
-		doc := proc.Doc
-		doc.Raw = "" // full comment text is not needed at workspace scale
-		indexed[i] = IndexedProcedure{
-			Name:       proc.Name,
-			Parameters: proc.Parameters,
-			StartLine:  proc.StartLine,
-			EndLine:    proc.EndLine,
-			Doc:        doc,
-			IsPrivate:  proc.IsPrivate,
-		}
+		indexed[i] = newIndexedProcedure(proc)
 	}
 
 	category, scriptName, anchored := deriveScriptIdentity(path)

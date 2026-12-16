@@ -14,6 +14,7 @@ spec_options:
   include_info_diagnostics: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-21
     ref: "commit cdbfee6"
@@ -30,6 +31,11 @@ history:
       authority corrected to style_only: the style-guide record
       empty_optional_param_array (level style_only) names this rule in
       enforced_by, so the guide is not silent.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -49,7 +55,9 @@ It must NOT flag:
 - an empty array followed by further arguments — `{}` is then a positional
   placeholder that cannot be omitted;
 - `{}` passed to functions other than the three targets, or in other
-  argument positions.
+  argument positions;
+- a method of an object with one of those names
+  (`oRunner:DoProc("Name", {})`) — it is not the built-in function (D10).
 
 ## Examples
 
@@ -86,6 +94,15 @@ It must NOT flag:
 :PROCEDURE Main;
 	:DECLARE result;
 	result := ExecFunction("Mod.Proc", {}, .T.);
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Main;
+	:PARAMETERS oRunner;
+	oRunner:DoProc("MyHelper", {});
 :ENDPROC;
 ```
 

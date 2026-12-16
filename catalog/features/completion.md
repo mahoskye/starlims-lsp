@@ -12,6 +12,7 @@ tests:
   - internal/providers/udobject_shapes_test.go
   - internal/server/handler_test.go
   - internal/server/class_members_test.go
+  - internal/server/hover_scope_test.go
   - internal/server/cross_file_test.go
 history:
   - date: 2026-05-06
@@ -82,6 +83,12 @@ history:
       or the include resolves to exactly one workspace file, and only as
       far as the behavior has been verified: the Behavior text records
       what is left out and why.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Member completion tells like-named receivers in different
+      procedures apart (A20): after `oM:` it listed the members of
+      another procedure's `oM`.
 issues: []
 ---
 
@@ -113,7 +120,10 @@ trigger policy:
 - Inside string literals and comments, no completions are returned.
 - Variables initialized via `CreateUDObject({{...}})` get an inferred
   property shape (inherited through `:clone()`); member completion after
-  `<var>:` lists exactly the inferred properties.
+  `<var>:` lists exactly the inferred properties. The variable is the one
+  in force at the cursor, for shapes and built-in class instances alike:
+  what another procedure assigns to its own like-named variable is not
+  listed (feature.hover states the scope rule).
 - Class members. The class is the one the document declares with `:CLASS`,
   whatever its name: a class named like a built-in class (`:CLASS Email`)
   is still the document's class, and the built-in's members are not its
@@ -201,6 +211,7 @@ trigger policy:
 - A17: Given a class whose `:INHERIT` parent resolves to no workspace file, or to two, when completion triggers after `Me:`, then the class's own members are listed and nothing from either candidate is; after `Base:` no member is offered — the `:` trigger answers nothing.
 - A18: Given a class file with `:INCLUDE Lab.Helpers;` resolving to one workspace script that declares `Normalize` and, under a `/*@private;` annotation in force, `Internal`, when completion triggers after `Me:`, then `Normalize` is listed as a method, marked as coming from the included script, and `Internal` is not; `Base:` lists neither.
 - A19: Given the parent class open in the editor with an unsaved method the file on disk lacks, when completion triggers after `Me:` or `Base:` in the child, then the unsaved method is listed — an open file is read from its buffer.
+- A20: Given one procedure with its own `oM := Email{};` and another with its own `oM := CreateUdObject({{"Subject", 1}, {"Total", 2}});`, when completion triggers after `oM:` in the second, then exactly `Subject` and `Total` are listed; in the first the `Email` members are; in a third that receives an unknown `oM` as a parameter, no member is.
 
 ## Rationale
 

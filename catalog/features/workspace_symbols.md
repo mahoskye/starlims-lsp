@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/server/index_freshness_test.go
   - internal/server/workspace_index_test.go
   - internal/server/handler_test.go
   - internal/server/server_state_test.go
@@ -41,6 +42,12 @@ history:
       procedure twice (A8). Stale "open-document results are always
       Function" text removed.
   - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      Saving a document re-indexes it, and closing one only does when the
+      walk would have indexed it: a file opened from `.history` or another
+      folder used to enter the index on close (A9).
+  - date: 2026-12-15
     ref: "v0.34.0 audit"
     note: >-
       A symbolic link as the workspace root gave an empty index (A10), and
@@ -67,11 +74,13 @@ Serves `workspace/symbol` across the entire workspace:
   client gave the root.
   Dot-directories below a root (`.git`, `.claude`, `.history`, ...) are
   never indexed, by the walk or from watcher events — they hold copies of
-  scripts that would list every procedure twice.
+  scripts that would list every procedure twice. The same holds for a
+  document opened from a dot-directory or from outside the workspace roots:
+  closing or saving it does not add it.
 - Open documents are authoritative: when a file is both open and indexed,
   results come from the open document and the index entry is skipped — the
   same procedure MUST NOT appear twice.
-- When a document is closed it is re-indexed from disk; when a watched file
+- When a document is saved or closed it is re-indexed from disk; when a watched file
   is deleted, its symbols are removed from the index and MUST NOT appear in
   later searches. A deletion event for a directory removes every file below
   it.
@@ -91,6 +100,7 @@ Serves `workspace/symbol` across the entire workspace:
 - A6: Given an indexed file that is removed from the index (deletion event), when the query is repeated, then its procedures MUST NOT appear.
 - A7: Given a client that supplies no workspace root, when searching, then only open documents are consulted and the server does not error.
 - A8: Given copies of an SSL file under `.history/`, `.git/`, or `.claude/worktrees/…` below a workspace root, when the background index scans or a watcher event reports one, then the copies are not indexed and the procedure is listed once.
+- A9: Given a document opened from a dot-directory or from outside every workspace root, when it is saved or closed, then its procedures are not added to the index; given an indexed document saved with a new procedure, then the index has that procedure while the document is still open.
 - A10: Given a workspace root that is a symbolic link to a directory, when the background index runs, then the files below it are indexed under the URI of the link.
 - A11: Given indexed files in a directory, when a deletion event names the directory, then the symbols of all of them are gone and those of a sibling directory whose name starts the same way remain.
 

@@ -91,7 +91,6 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 	tokens := lexer.Tokenize()
 
 	// Filter out whitespace tokens for formatting (preserve hints and comments)
-	var nonWSTokens []SQLToken
 	for _, t := range tokens {
 		// An unclosed quote or comment swallows the rest of the text,
 		// including the newline the multi-line layout adds after it, so
@@ -100,10 +99,8 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 		if t.Unterminated {
 			return sql
 		}
-		if t.Type != SQLTokenWhitespace {
-			nonWSTokens = append(nonWSTokens, t)
-		}
 	}
+	nonWSTokens := layoutSQLTokens(tokens)
 
 	if len(nonWSTokens) == 0 {
 		return sql
@@ -1574,6 +1571,11 @@ func (f *SQLFormatter) applyKeywordCasing(t SQLToken) string {
 		return t.Text
 	}
 
+	// A name or literal that holds quoted text is never folded.
+	if strings.ContainsAny(t.Text, "'\"[?") {
+		return t.Text
+	}
+
 	// Apply casing to keywords and built-in functions
 	if t.Type == SQLTokenKeyword || t.Type == SQLTokenFunction {
 		switch f.opts.KeywordCase {
@@ -1592,9 +1594,6 @@ func (f *SQLFormatter) applyKeywordCasing(t SQLToken) string {
 	// uppercase house style (issue #219 decision). Double-quoted
 	// identifiers (external schema objects) are always preserved.
 	if t.Type == SQLTokenIdentifier {
-		if len(t.Text) >= 2 && t.Text[0] == '"' && t.Text[len(t.Text)-1] == '"' {
-			return t.Text
-		}
 		switch f.opts.IdentifierCase {
 		case "lower":
 			return strings.ToLower(t.Text)
@@ -1668,6 +1667,12 @@ func (f *SQLFormatter) shouldAddSpace(prev *SQLToken, curr *SQLToken, prevPrev .
 	// FuzzFormat).
 	if prev.Text == "-" && strings.HasPrefix(curr.Text, "-") {
 		return true
+	}
+
+	// A character the lexer has no token for keeps the author's spacing:
+	// `@ x` and `@x`, or `a # b` and `a#b`, are not the same SQL.
+	if prev.Type == SQLTokenUnknown || curr.Type == SQLTokenUnknown {
+		return !curr.Glued
 	}
 
 	// Space around operators — but not between unary minus/plus and its operand.
@@ -1745,9 +1750,18 @@ func closingQuoteFor(open byte) byte {
 // FormatSQLInString formats SQL within an SSL string literal.
 // It handles the quote characters and maintains proper indentation.
 func (f *SQLFormatter) FormatSQLInString(content string, quoteChar byte, baseIndent string) string {
+	return f.formatSQLInString(content, quoteChar, baseIndent, false)
+}
+
+// formatSQLInString is FormatSQLInString for a string that may be continued.
+// openEnded says that more text is joined onto the end of the string at run
+// time, so the closing quote must stay on the last character: in
+// `"... FROM log_" + sYear` a line break there would split the table name.
+func (f *SQLFormatter) formatSQLInString(content string, quoteChar byte, baseIndent string, openEnded bool) string {
 	closeChar := closingQuoteFor(quoteChar)
+	unchanged := string(quoteChar) + content + string(closeChar)
 	if !f.opts.Enabled || len(content) == 0 {
-		return string(quoteChar) + content + string(closeChar)
+		return unchanged
 	}
 
 	formatted := f.FormatSQL(content, baseIndent+f.indentString)
@@ -1757,40 +1771,34 @@ func (f *SQLFormatter) FormatSQLInString(content string, quoteChar byte, baseInd
 	// anyway grew the string by a line on every pass (issue #303, found
 	// by FuzzFormat).
 	if formatted == content && hasUnterminatedSQLToken(content) {
-		return string(quoteChar) + content + string(closeChar)
+		return unchanged
 	}
 
-	// A rewrite always takes the rule-F multi-line form (issue #219
-	// decision): the old path emitted changed-but-single-line output
-	// inline, silently padding the string's runtime value with no layout
-	// gain. Unchanged content still returns inline.
-	if formatted != content && !strings.Contains(formatted, "\n") {
-		formatted = baseIndent + f.indentString + strings.TrimSpace(formatted)
-		var result strings.Builder
-		result.WriteByte(quoteChar)
-		result.WriteString("\n")
-		result.WriteString(formatted)
-		result.WriteString("\n")
-		result.WriteString(baseIndent)
-		result.WriteByte(closeChar)
-		return result.String()
+	if !strings.Contains(formatted, "\n") {
+		// Unchanged single-line content stays inline. A rewrite always
+		// takes the rule-F multi-line form (issue #219 decision): the old
+		// path emitted changed-but-single-line output inline, silently
+		// padding the string's runtime value with no layout gain.
+		if formatted == content {
+			return unchanged
+		}
+		formatted = strings.TrimSpace(formatted)
 	}
 
-	// Check if formatting produced multi-line output
-	if strings.Contains(formatted, "\n") {
-		var result strings.Builder
-		result.WriteByte(quoteChar)
+	var result strings.Builder
+	result.WriteByte(quoteChar)
+	result.WriteString("\n")
+	result.WriteString(baseIndent)
+	result.WriteString(f.indentString)
+	result.WriteString(formatted)
+	// A statement that stops inside a name (`FROM log_`, `FROM dbo.`) is
+	// finished by a later statement, so it is open-ended too.
+	if !openEnded && !strings.HasSuffix(formatted, "_") && !strings.HasSuffix(formatted, ".") && !strings.HasSuffix(formatted, "@") {
 		result.WriteString("\n")
 		result.WriteString(baseIndent)
-		result.WriteString(f.indentString)
-		result.WriteString(formatted)
-		result.WriteString("\n")
-		result.WriteString(baseIndent)
-		result.WriteByte(closeChar)
-		return result.String()
 	}
-
-	return string(quoteChar) + formatted + string(closeChar)
+	result.WriteByte(closeChar)
+	return result.String()
 }
 
 // IsSQLString checks if a string content appears to be a complete SQL statement.
@@ -1803,6 +1811,10 @@ func IsSQLString(content string) bool {
 	// Tokenize the content
 	lexer := NewSQLLexer(content)
 	tokens := lexer.Tokenize()
+
+	if hasNonSQLPunctuation(tokens) {
+		return false
+	}
 
 	// Filter out whitespace tokens
 	var nonWSTokens []SQLToken
@@ -1871,10 +1883,11 @@ func hasBareIdentifierRun(tokens []SQLToken, n int) bool {
 // classify as SQL). The English-prose guards stay identifier-only: prose
 // words never lex as functions, so widening them would gain nothing.
 func isSQLNameToken(t SQLToken) bool {
-	// A double-quoted span is a quoted identifier in SQL (`FROM "Orders"`);
+	// A double-quoted or bracketed span is a quoted identifier in SQL
+	// (`FROM "Orders"`, `FROM [Orders]`);
 	// only single quotes make a literal (issue #327).
 	return t.Type == SQLTokenIdentifier || t.Type == SQLTokenFunction ||
-		(t.Type == SQLTokenString && strings.HasPrefix(t.Text, `"`))
+		(t.Type == SQLTokenString && (strings.HasPrefix(t.Text, `"`) || strings.HasPrefix(t.Text, "[")))
 }
 
 // validateTargetAfter checks that the token following keyword kw looks like

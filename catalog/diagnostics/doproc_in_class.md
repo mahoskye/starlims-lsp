@@ -55,6 +55,12 @@ history:
       procedure call inside a class method"), and `Me:Name(...)` reaches
       the same procedure. No behavior change; a Flags fence pins the
       included case.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      A method of another object that is named DoProc
+      (`Me:oRunner:DoProc("Task")`) is no longer flagged: a member call is
+      not judged by the built-in function's rule (D10).
 issues: ["ssl-style-guide#49"]
 ---
 
@@ -81,6 +87,8 @@ It must NOT flag:
   left alone;
 - `ExecFunction(...)` in any form — no class-method restriction applies
   (its own cross-file rule is `execfunction_class_target`);
+- a member call (`oRunner:DoProc("Task")`) — that is the object's own
+  method, not the function (D10);
 - a bare `DoProc` identifier not followed by `(`;
 - tokens outside method bodies in a class file.
 
@@ -166,6 +174,17 @@ legal. The included procedure is reached as a method, `Me:FormatPair(1, 2)`.
 	:DECLARE bResult;
 	bResult := ExecFunction("ValidateProperties", {oInput});
 	:RETURN bResult;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:CLASS TaskQueue;
+:DECLARE oRunner;
+
+:PROCEDURE RunNext;
+	:RETURN Me:oRunner:DoProc("Task");
 :ENDPROC;
 ```
 
