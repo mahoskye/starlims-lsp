@@ -438,6 +438,7 @@ func TestCallGraphEmptyScopeAndBadParams(t *testing.T) {
 	// [spec feature.call_graph/A12] [spec feature.syntax_tree/A13]
 	// [spec feature.lexical_tokens/A13]
 	s, _, _, _ := newCallGraphServer(t)
+	s.handler.SetInitialized(true)
 
 	r, _, _, err := NewWrapperHandler(&s.handler, s).Handle(&glsp.Context{
 		Method: MethodCallGraph,

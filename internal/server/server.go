@@ -3,10 +3,14 @@ package server
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"starlims-lsp/internal/providers"
 
@@ -146,6 +150,23 @@ type SSLServer struct {
 	documentVersion map[string]int
 	workspaceIndex  *WorkspaceIndex
 	rootURIs        []string
+
+	// mu serializes message handling (WrapperHandler.Handle) with the one
+	// background task that reads the same state, scheduleRefresh.
+	mu sync.Mutex
+	// checkedInputs holds, per open document, the workspace inputs its
+	// published diagnostics were computed with.
+	checkedInputs  map[string]workspaceInputs
+	refreshPending atomic.Bool
+	// notify sends a notification outside a request; nil until
+	// `initialized`.
+	notify glsp.NotifyFunc
+	// watchFiles records that the client accepts a file watcher
+	// registered after startup.
+	watchFiles bool
+	shutdown   bool
+	// exitedEarly records an `exit` with no `shutdown` before it.
+	exitedEarly bool
 }
 
 // Settings contains server settings.
@@ -178,12 +199,14 @@ func NewSSLServer() *SSLServer {
 		documents:       NewDocumentManager(),
 		settings:        DefaultSettings(),
 		documentVersion: make(map[string]int),
+		checkedInputs:   make(map[string]workspaceInputs),
 	}
 
 	s.handler = protocol.Handler{
 		Initialize:                      s.handleInitialize,
 		Initialized:                     s.handleInitialized,
 		Shutdown:                        s.handleShutdown,
+		Exit:                            s.handleExit,
 		TextDocumentDidOpen:             s.handleDidOpen,
 		TextDocumentDidChange:           s.handleDidChange,
 		TextDocumentDidClose:            s.handleDidClose,
@@ -216,8 +239,19 @@ func NewSSLServer() *SSLServer {
 func (s *SSLServer) Run() error {
 	wrapper := NewWrapperHandler(&s.handler, s)
 	srv := server.NewServer(wrapper, serverName, false)
-	return srv.RunStdio()
+	if err := srv.RunStdio(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.exitedEarly {
+		// The protocol gives this exit code 1.
+		return errExitWithoutShutdown
+	}
+	return nil
 }
+
+var errExitWithoutShutdown = errors.New("the client sent exit without shutdown")
 
 // handleInitialize handles the initialize request.
 func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.InitializeParams) (any, error) {
@@ -239,6 +273,11 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 	// to change a setting later.
 	if params.InitializationOptions != nil {
 		s.applySettings(params.InitializationOptions)
+	}
+
+	if ws := params.Capabilities.Workspace; ws != nil && ws.DidChangeWatchedFiles != nil {
+		dynamic := ws.DidChangeWatchedFiles.DynamicRegistration
+		s.watchFiles = dynamic != nil && *dynamic
 	}
 
 	capabilities := s.handler.CreateServerCapabilities()
@@ -313,12 +352,19 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 
 // handleInitialized handles the initialized notification.
 func (s *SSLServer) handleInitialized(ctx *glsp.Context, params *protocol.InitializedParams) error {
+	s.notify = ctx.Notify
+
 	// Start workspace indexing if we have roots
 	if len(s.rootURIs) > 0 {
 		s.workspaceIndex = NewWorkspaceIndex(s.rootURIs)
+		s.workspaceIndex.onChange = s.scheduleRefresh
 		s.workspaceIndex.StartBackgroundIndex()
 
-		// Register file watchers for SSL file types.
+		// Register file watchers for SSL file types, with a client that
+		// says it accepts them this way.
+		if !s.watchFiles {
+			return nil
+		}
 		//
 		// IMPORTANT: ctx.Call is a synchronous client→server round-trip and
 		// `initialized` is dispatched on the same goroutine that reads
@@ -350,9 +396,16 @@ func (s *SSLServer) handleInitialized(ctx *glsp.Context, params *protocol.Initia
 
 // handleShutdown handles the shutdown request.
 func (s *SSLServer) handleShutdown(context *glsp.Context) error {
+	s.shutdown = true
 	if s.workspaceIndex != nil {
 		s.workspaceIndex.Stop()
 	}
+	return nil
+}
+
+// handleExit handles the exit notification. The connection closes after it.
+func (s *SSLServer) handleExit(context *glsp.Context) error {
+	s.exitedEarly = !s.shutdown
 	return nil
 }
 
@@ -405,6 +458,14 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	uri := canonicalURI(params.TextDocument.URI)
 	s.documents.RemoveDocument(uri)
 	delete(s.documentVersion, uri)
+	delete(s.checkedInputs, uri)
+
+	// The server owns a document's diagnostics: the editor keeps showing
+	// the last set of a closed file until it is told there are none.
+	context.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{
+		URI:         uri,
+		Diagnostics: []protocol.Diagnostic{},
+	})
 
 	// Re-index from disk so the workspace index has the latest saved content
 	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
@@ -422,6 +483,8 @@ func (s *SSLServer) handleDidSave(context *glsp.Context, params *protocol.DidSav
 	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
 		s.workspaceIndex.ReindexAsync(uri)
 	}
+	// Other open documents may include this one.
+	s.scheduleRefresh()
 	// Re-validate on save
 	s.validateDocument(context, uri)
 	return nil
@@ -485,9 +548,16 @@ func (s *SSLServer) applySettings(settings interface{}) {
 	}
 
 	var clientSettings ClientSettings
-	if err := json.Unmarshal(data, &clientSettings); err != nil {
-		// Log the error but continue with existing settings
-		return
+	problems := decodeSettings(data, &clientSettings)
+	if ssl := clientSettings.SSL; ssl != nil && ssl.Format != nil {
+		dropNegative(&ssl.Format.IndentSize, "ssl.format.indentSize", &problems)
+		dropNegative(&ssl.Format.BlankLinesBetweenProcs, "ssl.format.blankLinesBetweenProcs", &problems)
+		if ssl.Format.SQL != nil {
+			dropNegative(&ssl.Format.SQL.IndentSize, "ssl.format.sql.indentSize", &problems)
+		}
+	}
+	for _, problem := range problems {
+		fmt.Fprintf(serverLog, "ssl-lsp: setting ignored: %s\n", problem)
 	}
 
 	if clientSettings.SSL == nil {
@@ -495,25 +565,25 @@ func (s *SSLServer) applySettings(settings interface{}) {
 	}
 
 	if clientSettings.SSL.Format != nil {
-		fmt := clientSettings.SSL.Format
+		format := clientSettings.SSL.Format
 
 		// Apply formatting settings
-		applyOptional(&s.settings.Formatting.IndentStyle, fmt.IndentStyle)
-		applyOptional(&s.settings.Formatting.IndentSize, fmt.IndentSize)
-		applyOptional(&s.settings.Formatting.MaxLineLength, fmt.MaxLineLength)
-		applyOptional(&s.settings.Formatting.OperatorSpacing, fmt.OperatorSpacing)
-		applyOptional(&s.settings.Formatting.CommaSpacing, fmt.CommaSpacing)
-		applyOptional(&s.settings.Formatting.SemicolonEnforcement, fmt.SemicolonEnforcement)
-		applyOptional(&s.settings.Formatting.BlankLinesBetweenProcs, fmt.BlankLinesBetweenProcs)
-		applyOptional(&s.settings.Formatting.BlankLineBetweenBlocks, fmt.BlankLineBetweenBlocks)
-		applyOptional(&s.settings.Formatting.BlankLinesBetweenSections, fmt.BlankLinesBetweenSections)
-		applyOptional(&s.settings.Formatting.TrimTrailingWhitespace, fmt.TrimTrailingWhitespace)
-		applyOptional(&s.settings.Formatting.MaxConsecutiveBlankLines, fmt.MaxConsecutiveBlankLines)
-		applyOptional(&s.settings.Formatting.BuiltinFunctionCase, fmt.BuiltinFunctionCase)
+		applyOptional(&s.settings.Formatting.IndentStyle, format.IndentStyle)
+		applyOptional(&s.settings.Formatting.IndentSize, format.IndentSize)
+		applyOptional(&s.settings.Formatting.MaxLineLength, format.MaxLineLength)
+		applyOptional(&s.settings.Formatting.OperatorSpacing, format.OperatorSpacing)
+		applyOptional(&s.settings.Formatting.CommaSpacing, format.CommaSpacing)
+		applyOptional(&s.settings.Formatting.SemicolonEnforcement, format.SemicolonEnforcement)
+		applyOptional(&s.settings.Formatting.BlankLinesBetweenProcs, format.BlankLinesBetweenProcs)
+		applyOptional(&s.settings.Formatting.BlankLineBetweenBlocks, format.BlankLineBetweenBlocks)
+		applyOptional(&s.settings.Formatting.BlankLinesBetweenSections, format.BlankLinesBetweenSections)
+		applyOptional(&s.settings.Formatting.TrimTrailingWhitespace, format.TrimTrailingWhitespace)
+		applyOptional(&s.settings.Formatting.MaxConsecutiveBlankLines, format.MaxConsecutiveBlankLines)
+		applyOptional(&s.settings.Formatting.BuiltinFunctionCase, format.BuiltinFunctionCase)
 
 		// Apply SQL formatting settings
-		if fmt.SQL != nil {
-			sql := fmt.SQL
+		if format.SQL != nil {
+			sql := format.SQL
 			applyOptional(&s.settings.Formatting.SQL.Enabled, sql.Enabled)
 			applyOptional(&s.settings.Formatting.SQL.Style, sql.Style)
 			applyOptional(&s.settings.Formatting.SQL.KeywordCase, sql.KeywordCase)
@@ -638,13 +708,18 @@ func (s *SSLServer) computeDiagnostics(uri string) (content string, cache *Docum
 
 	version := s.documentVersion[uri]
 	cache = s.documents.ParseDocument(uri, version)
+	diagnostics = s.diagnosticsWith(uri, content, cache, s.workspaceInputsFor(uri, cache.Tokens))
+	return content, cache, diagnostics, isDataSourceURI(uri), true
+}
+
+// diagnosticsWith evaluates diagnostics for a parsed document against the
+// given workspace inputs.
+func (s *SSLServer) diagnosticsWith(uri, content string, cache *DocumentCache, inputs workspaceInputs) []providers.Diagnostic {
 	opts := s.settings.Diagnostics
 	opts.IsDataSourceFile = isDataSourceURI(uri)
 	opts.IsEndpointFile = isEndpointFile(uri, content, s.settings.EndpointPatterns)
-	opts.IncludeDeclaredVariables, opts.IncludesResolved = (liveResolver{s}).includeClosure(cache.Tokens, uri)
-	if !opts.IsDataSourceFile {
-		opts.ClassFileDispatchTargets = (liveResolver{s}).classFileDispatchTargets(cache.Tokens)
-	}
+	opts.IncludeDeclaredVariables, opts.IncludesResolved = inputs.includeDeclared, inputs.includesResolved
+	opts.ClassFileDispatchTargets = inputs.classTargets
 
 	// Data-source documents route through the text path, which owns the
 	// SQL-mode handling: plain SQL gets no SSL diagnostics at all
@@ -653,11 +728,9 @@ func (s *SSLServer) computeDiagnostics(uri string) (content string, cache *Docum
 	// (issue #104). Publishing continues either way so previously
 	// published diagnostics are cleared.
 	if opts.IsDataSourceFile {
-		diagnostics = providers.GetDiagnostics(content, opts)
-	} else {
-		diagnostics = providers.GetDiagnosticsFromTokens(cache.Tokens, cache.AST, opts)
+		return providers.GetDiagnostics(content, opts)
 	}
-	return content, cache, diagnostics, opts.IsDataSourceFile, true
+	return providers.GetDiagnosticsFromTokens(cache.Tokens, cache.AST, opts)
 }
 
 // toProtocolDiagnostic converts a provider diagnostic into an LSP diagnostic
@@ -677,10 +750,14 @@ func toProtocolDiagnostic(m *utf16Mapper, d providers.Diagnostic) protocol.Diagn
 
 // validateDocument validates a document and sends diagnostics.
 func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
-	content, _, diagnostics, _, ok := s.computeDiagnostics(uri)
+	content, ok := s.documents.GetDocument(uri)
 	if !ok {
 		return
 	}
+	cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
+	inputs := s.workspaceInputsFor(uri, cache.Tokens)
+	s.checkedInputs[uri] = inputs
+	diagnostics := s.diagnosticsWith(uri, content, cache, inputs)
 
 	diagnostics = capDiagnostics(diagnostics, s.settings.MaxNumberOfProblems)
 
@@ -751,7 +828,7 @@ func applyChange(content string, change protocol.TextDocumentContentChangeEvent)
 // positionOffset converts an LSP position (0-based line, UTF-16 column) to
 // a byte offset into content. A line past the end clamps to the end of
 // content; a column past the end of its line clamps to the line end (before
-// the newline), as the LSP specification directs.
+// the newline, LF or CRLF), as the LSP specification directs.
 func positionOffset(content string, line, character int) int {
 	offset := 0
 	for i := 0; i < line; i++ {
@@ -763,7 +840,7 @@ func positionOffset(content string, line, character int) int {
 	}
 	units := 0
 	for i, r := range content[offset:] {
-		if r == '\n' || units >= character {
+		if r == '\n' || units >= character || strings.HasPrefix(content[offset+i:], "\r\n") {
 			return offset + i
 		}
 		if r >= 0x10000 {

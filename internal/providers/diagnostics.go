@@ -3,6 +3,7 @@ package providers
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"runtime/debug"
@@ -7080,7 +7081,7 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 	procedures := p.ExtractProcedures(ast)
 	isClass := isFirstSignificantStatementKeyword(tokens, "CLASS")
 
-	// Count usages for each declared variable
+	uses := variableUses(tokens)
 	for _, v := range variables {
 		// A class-level :DECLARE is a field — part of the class's public
 		// interface, read by callers in other files this check cannot see
@@ -7088,9 +7089,7 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 		if isClass && !insideProcedure(v.Line, procedures) {
 			continue
 		}
-		usageCount := countVariableUsages(tokens, v, procedures)
-
-		if usageCount == 0 {
+		if !isVariableUsed(uses, v, procedures) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityHint,
 				Range: Range{
@@ -7107,80 +7106,66 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 	return diagnostics
 }
 
-// countVariableUsages counts how many times a variable is used in the code.
-// For local/parameter variables, only counts usages within the same procedure.
-// Returns the number of usages (excluding the declaration itself).
-func countVariableUsages(tokens []lexer.Token, v parser.VariableInfo, procedures []parser.ProcedureInfo) int {
-	usageCount := 0
-	varNameUpper := strings.ToUpper(v.Name)
+// nameUse is one place the code names a variable.
+type nameUse struct {
+	line, column int
+}
 
-	// Determine scope for local/parameter variables
-	var scopeProc *parser.ProcedureInfo
+// variableUses lists, per uppercased name, every place the tokens name a
+// variable, in source order: identifiers, and the ?name? markers of a SQL
+// string, which read the variable at run time (SQLExecute substitution,
+// issue #270; the same string scan as invalid_sql_param, so the two rules
+// agree on which markers name a variable). A marker has the position of its
+// string.
+func variableUses(tokens []lexer.Token) map[string][]nameUse {
+	uses := make(map[string][]nameUse)
+	for _, token := range tokens {
+		at := nameUse{token.Line, token.Column}
+		switch token.Type {
+		case lexer.TokenIdentifier:
+			name := strings.ToUpper(token.Text)
+			uses[name] = append(uses[name], at)
+		case lexer.TokenString:
+			for _, name := range sqlMarkerReads(token.Text) {
+				uses[name] = append(uses[name], at)
+			}
+		}
+	}
+	return uses
+}
+
+// isVariableUsed reports whether the code names v anywhere but in its own
+// declaration. A local or a parameter is looked for in its procedure only.
+func isVariableUsed(uses map[string][]nameUse, v parser.VariableInfo, procedures []parser.ProcedureInfo) bool {
+	named := uses[strings.ToUpper(v.Name)]
+	last := math.MaxInt
 	if v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParameter {
-		// Find the procedure that contains this variable
-		for i := range procedures {
-			if v.Line >= procedures[i].StartLine && v.Line <= procedures[i].EndLine {
-				scopeProc = &procedures[i]
+		for _, proc := range procedures {
+			if v.Line >= proc.StartLine && v.Line <= proc.EndLine {
+				first := sort.Search(len(named), func(i int) bool { return named[i].line >= proc.StartLine })
+				named, last = named[first:], proc.EndLine
 				break
 			}
 		}
 	}
-
-	for _, token := range tokens {
-		// A ?name? marker in a SQL string reads the variable at run time
-		// (SQLExecute substitution), so it counts as a use (issue #270).
-		// Same string scan as invalid_sql_param, so the two rules agree on
-		// which markers name a variable.
-		if token.Type == lexer.TokenString {
-			if scopeProc != nil && (token.Line < scopeProc.StartLine || token.Line > scopeProc.EndLine) {
-				continue
-			}
-			usageCount += countSQLMarkerUsages(token.Text, varNameUpper)
-			continue
+	for _, use := range named {
+		if use.line > last {
+			return false
 		}
-
-		// Only check identifiers
-		if token.Type != lexer.TokenIdentifier {
-			continue
+		if use.line != v.Line || use.column != v.Column {
+			return true
 		}
-
-		// Check if name matches (case-insensitive)
-		if strings.ToUpper(token.Text) != varNameUpper {
-			continue
-		}
-
-		// Skip if this is the declaration line and column
-		if token.Line == v.Line && token.Column == v.Column {
-			continue
-		}
-
-		// For scoped variables, only count usages within the procedure
-		if scopeProc != nil {
-			if token.Line < scopeProc.StartLine || token.Line > scopeProc.EndLine {
-				continue
-			}
-		}
-
-		// Check if this is a property access (preceded by ':')
-		// We should count these as usages even though they're properties
-		// Actually, if preceded by ':' it's accessing the property on an object,
-		// not our variable, so we should skip these
-		// But we need to find the preceding token...
-		// For simplicity, we'll count all identifier matches as usages
-
-		usageCount++
 	}
-
-	return usageCount
+	return false
 }
 
-// countSQLMarkerUsages counts the named ?name? placeholders in a string
-// literal whose base variable is varNameUpper.
-func countSQLMarkerUsages(text, varNameUpper string) int {
+// sqlMarkerReads returns the uppercased names of the variables the named
+// ?name? placeholders of a string literal read.
+func sqlMarkerReads(text string) []string {
 	if len(text) < 2 || !strings.Contains(text, "?") {
-		return 0
+		return nil
 	}
-	n := 0
+	var names []string
 	for _, ph := range ParseSQLPlaceholders(text[1 : len(text)-1]) {
 		if !ph.IsNamed {
 			continue
@@ -7189,20 +7174,18 @@ func countSQLMarkerUsages(text, varNameUpper string) int {
 			// A complex placeholder or call (`?sPrefix + sSuffix?`,
 			// `?Len(aIds)?`) is an SSL expression evaluated at run time:
 			// every variable it names is read (issue #328).
-			n += countExpressionReads(ph.Name, varNameUpper)
+			names = append(names, expressionReads(ph.Name)...)
 			continue
 		}
-		if strings.ToUpper(extractBaseVarName(ph.Name)) == varNameUpper {
-			n++
-		}
+		names = append(names, strings.ToUpper(extractBaseVarName(ph.Name)))
 	}
-	return n
+	return names
 }
 
-// countExpressionReads counts the reads of a variable in an SSL expression:
+// expressionReads returns the uppercased names an SSL expression reads:
 // identifiers that are not a member name (after ':') or a called function
 // (before '(').
-func countExpressionReads(expr, varNameUpper string) int {
+func expressionReads(expr string) []string {
 	toks := lexer.NewLexer(expr).Tokenize()
 	var sig []lexer.Token
 	for _, t := range toks {
@@ -7210,9 +7193,9 @@ func countExpressionReads(expr, varNameUpper string) int {
 			sig = append(sig, t)
 		}
 	}
-	n := 0
+	var names []string
 	for i, t := range sig {
-		if t.Type != lexer.TokenIdentifier || strings.ToUpper(t.Text) != varNameUpper {
+		if t.Type != lexer.TokenIdentifier {
 			continue
 		}
 		if i > 0 && sig[i-1].Text == ":" {
@@ -7221,9 +7204,9 @@ func countExpressionReads(expr, varNameUpper string) int {
 		if i+1 < len(sig) && sig[i+1].Text == "(" {
 			continue
 		}
-		n++
+		names = append(names, strings.ToUpper(t.Text))
 	}
-	return n
+	return names
 }
 
 // insideProcedure reports whether a 1-based line falls in a procedure.
