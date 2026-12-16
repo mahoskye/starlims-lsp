@@ -8,6 +8,7 @@ package server
 // scan.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +79,14 @@ func TestHandleInitialized_StartsIndexAndRegistersWatchers(t *testing.T) {
 	writeTestFile(t, dir, "Main.ssl", ":PROCEDURE RunMain;\n:ENDPROC;\n")
 
 	s := NewSSLServer()
-	s.rootURIs = []string{pathToURI(dir)}
+	var params protocol.InitializeParams
+	if err := json.Unmarshal([]byte(`{"rootUri":"`+pathToURI(dir)+`",
+		"capabilities":{"workspace":{"didChangeWatchedFiles":{"dynamicRegistration":true}}}}`), &params); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.handleInitialize(&glsp.Context{}, &params); err != nil {
+		t.Fatal(err)
+	}
 
 	type call struct {
 		method string

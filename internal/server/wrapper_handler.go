@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -44,6 +45,23 @@ func (w *WrapperHandler) Handle(context *glsp.Context) (r any, validMethod bool,
 			err = fmt.Errorf("ssl-lsp internal error handling %s: %v", context.Method, rec)
 		}
 	}()
+
+	// Handlers share the server's state with scheduleRefresh. Released
+	// on a panic too.
+	w.server.mu.Lock()
+	defer w.server.mu.Unlock()
+
+	switch context.Method {
+	case protocol.MethodExit:
+		// glsp drops `exit` outside the initialized state, which is where
+		// a correct client sends it: after `shutdown`.
+		return nil, true, true, w.server.handleExit(context)
+	case MethodTextDocumentInlayHint, MethodLexicalTokens, MethodSyntaxTree, MethodCallGraph:
+		// glsp answers this for the methods it knows.
+		if !w.inner.IsInitialized() {
+			return nil, true, true, errors.New("server not initialized")
+		}
+	}
 
 	// Intercept inlayHint requests (LSP 3.17)
 	if context.Method == MethodTextDocumentInlayHint {

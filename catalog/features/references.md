@@ -13,6 +13,7 @@ tests:
   - internal/server/handler_test.go
   - internal/server/cross_file_test.go
   - internal/server/utf16_output_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2026-01-10
     ref: "f27f727 (v0.2.0)"
@@ -78,6 +79,10 @@ history:
       variable `t` listed the `T` of every `.T.`, and a request on `.T.`
       listed the variable. Found through rename, which writes what this
       search returns.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The byte-order mark of a closed file is not counted as a column (A25).
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -177,6 +182,7 @@ issues: ["#42", "#43", "#125"]
 - A18: Given a file-level `:DECLARE sX;` used as `sX := "é" + sX;` and a procedure declaring its own `:PARAMETERS sX;`, when references are requested on the file-level variable, then the procedure's occurrences are NOT returned and each location's column counts characters, not bytes.
 - A19: Given an emoji (one character, two UTF-16 code units) or an accented letter before an occurrence on the same line — in the current document, or in a closed caller file reached cross-file — when references are requested, then the location starts and ends at the occurrence's UTF-16 offsets (issue #307).
 - A20: Given a variable `t` assigned `.T.` and tested with `.NOT. t .AND. f`, when references are requested on the variable, then only its declaration and uses are returned — no location inside `.T.`, `.AND.` or `.NOT.`; when requested with the cursor on the `T` of `.T.`, then nothing is returned (issue #378).
+- A25: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when references are requested, then its range counts from the first character after the mark.
 
 ## Rationale
 

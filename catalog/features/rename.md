@@ -11,6 +11,7 @@ tests:
   - internal/providers/rename_test.go
   - internal/server/cross_file_test.go
   - internal/server/utf16_output_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2025-12-05
     ref: "vs-code-ssl-formatter#40"
@@ -81,6 +82,11 @@ history:
       `and`, `or` or `not` also rewrote the dotted token of that spelling
       (A26). The token under the cursor now decides, and a word match
       inside a keyword, literal or operator token is never an occurrence.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The byte-order mark of a closed file is not counted as a column (A32).
+      The edit landed one character late: `Calc;` became `CZed`.
 issues: ["#43", "#125"]
 ---
 
@@ -198,6 +204,7 @@ issues: ["#43", "#125"]
 - A24: Given an emoji (one character, two UTF-16 code units) before an occurrence on the same line — in the current document, or in a closed caller file reached by a cross-file rename — when prepare-rename or rename runs, then the returned range and every edit start and end at the occurrence's UTF-16 offsets, not one unit early (issue #307).
 - A25: Given the cursor on any letter of `.T.`, `.F.`, `.AND.`, `.OR.` or `.NOT.` (either side of the letters, in any casing), when prepare-rename is invoked, then it is rejected, and a rename request at the same position produces no edits — `NIL` and `:IF` behave the same; a cursor at the end of `.NOT.` that is also the start of `bDone` in `.NOT.bDone` still renames `bDone` (issue #378).
 - A26: Given a variable spelled like the letters of a dotted token (`t`, `f`, `and`, `or`, `not`) used beside `.T.`, `.F.`, `.AND.`, `.OR.` and `.NOT.`, when the variable is renamed, then its declaration and uses are edited and no dotted token is — the result still compiles (issue #378).
+- A32: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when a cross-file rename edits it, then the edit range counts from the first character after the mark.
 
 ## Rationale
 

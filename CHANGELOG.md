@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **One mistyped setting no longer discards all the others**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md)
+  A36). `"indentSize": "4"` left every `ssl.*` setting at its default without
+  a word. The bad value is now skipped and named in the server's output. A
+  negative indent size is skipped too; it made every format request fail.
+- **Diagnostics follow changes in other files** (A35). A document opened
+  while the workspace was still being indexed kept its first result, without
+  `execfunction_class_target`, until the next edit.
+- **Closing a document clears its diagnostics** (A37).
+- **A workspace opened through a symbolic link is indexed**
+  ([feature.workspace_symbols](catalog/features/workspace_symbols.md) A10).
+  Symbol search, go to definition and rename across files found nothing.
+- **Deleting a folder removes its files from the index** (A11), when the
+  client reports the folder as one event.
+- **Rename no longer damages the first line of a closed file that starts with
+  a byte-order mark** ([feature.rename](catalog/features/rename.md) A32).
+  The edit landed one character late. References had the same shift.
+- **`unused_variable` is fast on large scripts.** A 28,000-line script took
+  18 seconds with the rule on, and takes 0.4.
+- **An expression that chains millions of operators or members no longer ends
+  the server** with a stack overflow.
+- **Protocol details.** `exit` without `shutdown` ends with code 1. The
+  inlay hint and `ssl/*` requests answer "server not initialized" before
+  `initialize`. The file watcher is registered only with a client that
+  accepts dynamic registration. New text sent under an old version number is
+  parsed. An edit past the end of a CRLF line keeps the line ending. Keyword
+  completion at the start of a line returns a valid range.
+
 ## [0.34.0] - 2026-12-15
 
 The code actions, document highlight, and selection range release (#386). Adds three standard LSP 3.16 editor intelligence features backed by normative behavior catalog specs, regenerated feature docs, and 106 new provider and server tests (including a 7-case negative-safety suite verifying comments, SQL strings, `:REGION` raw payloads, codeblock literals, and `.ds` SQL bodies are never modified). Nothing in the CLI contract changes under D16: `--validate` and `--format` flags, diagnostic slugs, and severities are unchanged.

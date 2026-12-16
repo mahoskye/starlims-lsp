@@ -706,10 +706,11 @@ func colonStartsToken(content string, position protocol.Position) bool {
 // ':' trigger. Each item carries a TextEdit that replaces the typed ':' with
 // ':KEYWORD' so the editor cannot end up with '::KEYWORD'. See issue #12.
 func keywordCompletionsForColonTrigger(position protocol.Position) []protocol.CompletionItem {
-	// The typed ':' lives at the column before the cursor.
-	colonRange := protocol.Range{
-		Start: protocol.Position{Line: position.Line, Character: position.Character - 1},
-		End:   protocol.Position{Line: position.Line, Character: position.Character},
+	// The typed ':' lives at the column before the cursor. At the start of
+	// a line there is none to replace.
+	colonRange := protocol.Range{Start: position, End: position}
+	if position.Character > 0 {
+		colonRange.Start.Character--
 	}
 	items := providers.GetKeywordCompletions()
 	result := make([]protocol.CompletionItem, 0, len(items))

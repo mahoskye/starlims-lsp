@@ -177,11 +177,20 @@ var binaryPrecedence = map[string]int{
 
 const maxExprDepth = 100
 
+// maxExprLinks bounds how many operators, member accesses, calls and
+// subscripts one expression may chain. Each nests the tree one level deeper
+// without nesting the source (`a:b:c`, `a + b + c`), so maxExprDepth does
+// not see it, and a recursive walk over millions of them ends the process
+// with a stack overflow that cannot be recovered. No real statement comes
+// near the limit.
+const maxExprLinks = 100_000
+
 // exprParser walks a token slice building expression trees.
 type exprParser struct {
 	tokens []lexer.Token
 	pos    int
 	depth  int
+	links  int
 	// fail is the index of the first token the parser could not accept,
 	// or -1 while every token so far has fit the grammar. It is set once,
 	// by whichever failure comes first in parse (hence source) order, and
@@ -262,6 +271,12 @@ func (p *exprParser) peek() *lexer.Token {
 	return &p.tokens[p.pos]
 }
 
+// link counts one more level of chaining and reports whether it fits.
+func (p *exprParser) link() bool {
+	p.links++
+	return p.links <= maxExprLinks
+}
+
 func (p *exprParser) unknownHere() *Expr {
 	at := p.pos
 	if at >= len(p.tokens) && at > 0 {
@@ -284,6 +299,9 @@ func (p *exprParser) parseAssignable() *Expr {
 		return e
 	}
 	if op := p.peek(); op != nil && op.Type == lexer.TokenOperator && isAssignmentOperator(op.Text) {
+		if !p.link() {
+			return p.unknownHere()
+		}
 		p.pos++
 		rhs := p.parseAssignable()
 		return &Expr{Kind: ExprBinary, Start: e.Start, End: rhs.End, Op: op.Text, Children: []*Expr{e, rhs}}
@@ -310,6 +328,9 @@ func (p *exprParser) parseBinary(minPrec int) *Expr {
 		prec, ok := binaryPrecedence[strings.ToUpper(tok.Text)]
 		if !ok || prec < minPrec {
 			return left
+		}
+		if !p.link() {
+			return p.unknownHere()
 		}
 		p.pos++
 		// Power is right-associative (2^3^2 = 2^(3^2)); everything else
@@ -369,6 +390,9 @@ func (p *exprParser) parsePostfix() *Expr {
 		tok := p.peek()
 		if tok == nil {
 			return e
+		}
+		if tok.Type == lexer.TokenPunctuation && (tok.Text == ":" || tok.Text == "(" || tok.Text == "[") && !p.link() {
+			return p.unknownHere()
 		}
 		switch {
 		case tok.Type == lexer.TokenPunctuation && tok.Text == ":":

@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"strings"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/providers"
@@ -232,9 +233,20 @@ func (s *SSLServer) documentText(uri string) string {
 	if path == "" {
 		return ""
 	}
-	data, err := os.ReadFile(path)
+	content, err := readSource(path)
 	if err != nil {
 		return ""
 	}
-	return string(data)
+	return content
+}
+
+// readSource returns the text of a file on disk as an editor would show it:
+// without a UTF-8 byte-order mark. The mark takes no column in the client's
+// positions, so leaving it in shifts the ones computed on line 1.
+func readSource(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(string(data), "\uFEFF"), nil
 }

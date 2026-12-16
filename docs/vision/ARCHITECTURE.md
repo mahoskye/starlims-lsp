@@ -307,7 +307,8 @@ The `--validate` CLI has no workspace, so its cross-file inputs are empty.
 Settings arrive through `initializationOptions` and
 `workspace/didChangeConfiguration`. Both go through `applySettings`
 (`internal/server/server.go`), which applies only the fields the client
-sent. A configuration change then re-validates every open document. The settings themselves are
+sent. A value of the wrong type is skipped and named on stderr
+(`settings_decode.go`). A configuration change then re-validates every open document. The settings themselves are
 documented in [CONFIGURATION.md](../configuration/CONFIGURATION.md).
 
 Two per-document properties are derived, not configured: whether a file

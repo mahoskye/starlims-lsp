@@ -1,7 +1,6 @@
 package server
 
 import (
-	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -96,11 +95,11 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) map[stri
 			if path == "" {
 				continue
 			}
-			data, err := os.ReadFile(path)
+			content, err := readSource(path)
 			if err != nil {
 				continue
 			}
-			tokens = lexer.NewLexer(string(data)).Tokenize()
+			tokens = lexer.NewLexer(content).Tokenize()
 		}
 
 		for _, site := range providers.ExtractCallSites(tokens) {
