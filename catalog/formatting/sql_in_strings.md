@@ -14,6 +14,7 @@ config:
   - ssl.format.sql.detectSQLStrings
 tests:
   - internal/providers/sql_formatter_test.go
+  - internal/providers/sql_formatter_preservation_test.go
 history:
   - date: 2025-11-19
     ref: "vs-code-ssl-formatter v1.1.0, issues #8/#28"
@@ -172,6 +173,16 @@ history:
       like UPDATE SET and INSERT; the WHERE used to break to column 0, where
       it read as a top-level clause of the MERGE. Its AND/OR conditions sit
       one level past the DELETE.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Layout no longer joins or splits a token. Spaces were dropped beside
+      `#`, `$` and `@` (`JOIN #tmp` became `JOIN#tmp`), and added inside
+      bracketed names, `=>`, `->>`, `0x1F`, `X'1F'` and the closer of a
+      nested comment. Names spelled like a keyword kept losing their
+      casing after a `.` or AS. A string continued with `+` got a line
+      break before its closing quote, which split `"... FROM log_" +
+      sYear` in two. Prose and SPARQL that passed for SQL is left alone.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -215,12 +226,35 @@ are considered. Within the exception:
   `IN ('`/`LIKE ('` patterns gaining whitespace (issue #216, production
   corpus: 403 exposed files). Fragments are not statements; skipping
   them loses nothing.
+- The closing quote stays on the last character of the SQL when more text
+  is joined directly onto it at run time: the string is the left operand
+  of `+` and does not itself end in whitespace, it is the left operand of
+  `-` (which trims trailing spaces), or the SQL stops inside a name (its
+  last character is `_`, `.` or `@`). A line break there would become part
+  of the statement and split `log_` from the year in
+  `"... FROM log_" + sYear`. A string before `+` that ends in whitespace
+  takes the normal closing line.
+- Layout only adds or removes space between tokens; it never joins two or
+  splits one. These are single tokens, kept as written: names holding `#`,
+  `$` or `@` (`#tmp`, `@x`, `v$x`, `$to_char(`); bracketed names, interior
+  included (`[Order-Date]`); numbers with a prefix or suffix (`0x1F`,
+  `10d`); literals with a type prefix (`N'x'`, `X'1F'`); operators of
+  several characters (`=>`, `->`, `->>`, `**`, `+=`, `*=`, `!<`); and
+  block comments, nested ones too. Any other character the SQL engine does
+  not know keeps the author's spacing on both sides.
+- Keyword casing does not apply to a word that stands where only a name
+  can: after a `.` (`t.Key`, `doc.modify(...)`; the pseudo-columns
+  `NEXTVAL` and `CURRVAL` excepted), before one, or as an alias after AS
+  (`AS Level`). A type in `CAST(x AS DATE)` is still a keyword.
 - Strings not detected as SQL are byte-preserved regardless of settings.
   Detection is structural and rejects English prose even when it contains
   SQL trigger words: a run of three or more consecutive bare words, a
   SELECT list that is not `*` / a single expression / comma-separated, a
   SET clause with no `ident =` shape, or a FROM/INTO target followed by
-  more prose all disqualify the string (issue #82).
+  more prose all disqualify the string (issue #82). So does punctuation
+  SQL does not have: a lone `?` written against a bare name
+  (`Delete from cart?`), a `.` followed by an operator other than `*`
+  (`Select item. - first`), and `{?` (SPARQL).
 - Within a known SQL function call, only the SQL argument (position 0) is
   ever a candidate — friendly names, LSearch default values, and parameter
   arrays are byte-preserved even when they look like SQL (issue #82).
@@ -651,6 +685,47 @@ aRows := SQLExecute("
            END AS label
     FROM samples s
 ");
+```
+
+A string continued with `+` keeps its closing quote on its last character,
+so the table name stays whole:
+
+### Before
+
+```ssl
+sSql := "select ordno, status
+from orders_" + sYear + " where status = 'A'";
+```
+
+### After
+
+```ssl
+sSql := "
+    SELECT ordno, status
+    FROM orders_" + sYear + " where status = 'A'";
+```
+
+Temporary tables, variables, bracketed names and named arguments keep
+their spelling, and an alias or column spelled like a keyword its casing:
+
+### Before
+
+```ssl
+sSql := "select t.Key, t.lvl as Level, emp# from tests t inner join #tmp o on o.[Line-No] = t.lvl
+where t.id = @id and calc(qty=>1) = 0x1F";
+```
+
+### After
+
+```ssl
+sSql := "
+    SELECT t.Key, t.lvl AS Level, emp#
+    FROM tests t
+    INNER JOIN #tmp o
+      ON o.[Line-No] = t.lvl
+    WHERE t.id = @id
+      AND calc(qty => 1) = 0x1F
+";
 ```
 
 A complex placeholder keeps its interior byte for byte (issue #327):

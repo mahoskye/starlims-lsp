@@ -102,6 +102,9 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 				// instantiation's '{' to its class name, as in a statement
 				// (`aRow[2]`, `Email{}`; issue #326).
 				space = false
+			case (t.Text == "-" || t.Text == "+") && prev.Text == t.Text:
+				// `a - -b`: without the space the two signs read as `--`.
+				space = true
 			case t.Text == "++" || t.Text == "--":
 				space = false
 			case prev.Text == "!":

@@ -165,7 +165,7 @@ func sqlEndsInsideLiteral(toks []SQLToken) bool {
 		case SQLTokenComment, SQLTokenHint:
 			continue
 		case SQLTokenString:
-			if strings.HasPrefix(t.Text, `"`) {
+			if strings.HasPrefix(t.Text, `"`) || strings.HasPrefix(t.Text, "[") {
 				continue
 			}
 		}
