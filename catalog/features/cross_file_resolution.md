@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/server/index_freshness_test.go
   - internal/server/script_identity_test.go
   - internal/server/cross_file_test.go
   - internal/server/workspace_index_test.go
@@ -89,6 +90,13 @@ history:
       Class resolution added for the class named by CreateUdObject and
       :INHERIT (A24): class files only, by the category chain, degrading
       to a basename match. First consumed by the call graph's class edges.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      A procedure that only the open buffer has is a candidate (A25). The
+      overlay could drop a procedure the buffer no longer has, but never add
+      one, so after a rename the new name resolved nowhere until the file
+      was closed.
 issues: []
 ---
 
@@ -189,7 +197,9 @@ diag.visibility_annotation reports (issue #255).
 **Open-document overlay**: resolutions into currently-open documents
 re-derive their target line from the live document cache, so unsaved
 edits never produce stale jump targets; a procedure deleted in the live
-buffer drops that candidate entirely.
+buffer drops that candidate entirely. A procedure the buffer has and the
+file on disk does not (just renamed or added) is a candidate from the next
+definition, references or rename request on, without a save.
 
 **File identity**: a file has one URI inside the server. Every URI a
 client sends (document requests, watched-file events, workspace roots)
@@ -203,7 +213,7 @@ strips the slash before a Windows drive letter and maps a URI authority
 to a UNC path. URIs in responses use the canonical form.
 
 **Index maintenance**: the startup walk and every later re-index (a
-watched-file Created or Changed event, a document closing) parse on a
+watched-file Created or Changed event, a document being saved or closing) parse on a
 bounded background worker, never on the request goroutine. A file whose
 parse panics is logged to stderr and skipped. A Delete event, or a newer
 re-index of the same file, supersedes any parse of it still in flight,
@@ -235,6 +245,7 @@ so a stale parse cannot re-add a deleted file.
 - A22: Given background indexing, when a file's parse panics, then the panic is logged and only that file is skipped; when watched-file Created/Changed events arrive, then the handler returns without parsing and the files are indexed on the background worker; and when a Delete event arrives while a re-index of the same file is queued or parsing, then the file is not added back.
 - A23: Given a document with `:INCLUDE B;` and a name declared nowhere, when diagnostics run with undeclared checking on, then `undeclared_variable` flags the name only when B resolves through the workspace index (the closure is complete); when B does not resolve, or there is no workspace index, then the document gets no `undeclared_variable` finding, and a document without an `:INCLUDE` is checked as before (issue #304).
 - A24: Given a class file in a canonical layout, a class file in a flat folder, and a script and a data source that share their names, when a class target resolves, then `Category.Class` and the bare `Class` give the class file at line 0, a dotted target whose category matches nothing degrades to the basename, matching is case-insensitive, and a target that names only a script, a data source, nothing, or has an empty segment gives no candidate.
+- A25: Given an open document whose buffer renames or adds a procedure the file on disk does not have, when a dispatch target naming it resolves for definition, references or rename, then it resolves to the buffer's procedure; when the buffer drops the name again, then it no longer resolves.
 
 ## Rationale
 

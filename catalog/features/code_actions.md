@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/code_actions_safety_test.go
   - internal/providers/code_actions_test.go
   - internal/server/code_actions_test.go
 history:
@@ -16,6 +17,20 @@ history:
       Initial textDocument/codeAction implementation covering safe preferred
       quickfix edits, explicit-intent quickfixes, @ssl-disable-next-line
       suppressions, and atomic non-overlapping source.fixAll.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      source.fixAll limited to repairs that keep what the script does.
+      `prefer_exitcase`, `unqualified_field_read` and
+      `unqualified_field_assignment` are no longer preferred: the first ends
+      a multi-match block early, the others move a method from a local to the
+      class field (A3, A10). The field fix qualifies every bare use in the
+      method, or is refused (A11). A call with a member access or subscript
+      applied to it gets no brace rewrite, and a rewrite that would drop a
+      comment is refused (A9). Size findings are suppressed for the file,
+      since no line comment reaches them (A12). A data
+      source that classifies as SSL but holds a bare SQL statement gets no
+      actions (A8): the edits rewrote the query.
 issues: []
 ---
 
@@ -40,11 +55,16 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   - `createudobject_builtin_misuse`: converts `CreateUdObject("BuiltIn")` to `BuiltIn{}` (and `CreateUdObject("BuiltIn", {args})` to `BuiltIn{args}` when the second argument is an array literal).
   - `direct_procedure_call`: when NOT inside a `:CLASS` method, the diagnostic is an error and NOT a self-call inside a same-named procedure (refused even if `ssl.diagnostics.rules` overrides severity to `"error"`, since self-calls may wrap an uncataloged vendor built-in), and the callee matches a procedure defined in the same file, converts `Proc(args)` to `DoProc("Proc", {args})` (or `DoProc("Proc")` with no args).
   - `doproc_in_class`: inside a `:CLASS` method, converts single-part literal `DoProc("Method")` / `DoProc("Method", {args})` to `Me:Method()` / `Me:Method(args)`.
-  - `unqualified_field_read` and `unqualified_field_assignment`: prepends `Me:` to the unqualified class field reference.
-  - `prefer_exitcase`: inserts an indented `:EXITCASE;` at the end of the `:CASE` / `:OTHERWISE` branch.
 - **Explicit-intent quick fixes (`quickfix`, `isPreferred: false`):** offered
-  when the repair changes behavior the author might have intended (currently
-  `equals_vs_strict_equals`: replacing `=` with `==`). Excluded from `source.fixAll`.
+  when the repair changes behavior the author might have intended. Excluded
+  from `source.fixAll`:
+  - `equals_vs_strict_equals`: replaces `=` with `==`.
+  - `prefer_exitcase`: inserts an indented `:EXITCASE;` at the end of the `:CASE` / `:OTHERWISE` branch. Without it, later matching branches also run, which a multi-match block relies on.
+  - `unqualified_field_read` and `unqualified_field_assignment`: prepends `Me:` to every bare use of the field in the method, so that writes and reads keep naming the same thing. Refused when one of those uses cannot be qualified: a `:FOR` loop variable, a use inside a code block, or a `?name?` SQL placeholder.
+- **Refused rewrites:** a call followed by a member access or subscript
+  (`SSLRegex("a"):IsMatch("b")`) gets no brace form, because `Name{...}`
+  cannot carry one directly; and a call rewrite that would drop a comment
+  written between the arguments is not offered.
 - **Suppression quick fix (`quickfix`, `isPreferred: false`):** offered for
   every coded SSL diagnostic except `internal_error` (and omitted in SQL-mode
   data-source headers, where inserted SSL comments do not round-trip through
@@ -54,7 +74,10 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   `/* @ssl-disable-next-line <code>;` matching the target line's indentation
   (or merges `, <code>` into an existing `@ssl-disable-next-line` comment
   directly above the line without duplicating an already-listed code). Excluded
-  from `source.fixAll`.
+  from `source.fixAll`. `script_size_ceiling` and `script_size_review` are
+  about the whole file and reported on its first line, which no line comment
+  can precede: for those the fix inserts `/* @ssl-disable <code>;` at the top
+  of the file.
 - **`source.fixAll`:** aggregates all non-overlapping preferred safe fixes
   across the entire document into one `WorkspaceEdit` (`kind: "source.fixAll"`).
   When two safe edits overlap, the earlier edit wins and the conflicting edit is
@@ -62,20 +85,26 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   `source.fixAll` action when no safe fixes apply.
 - **Filtering & boundaries:** `context.only` filters returned kinds (supporting
   exact and hierarchical prefixes such as `source` matching `source.fixAll`).
-  Plain SQL data-source bodies emit no SSL code actions. All emitted edit ranges
+  Plain SQL data-source bodies emit no SSL code actions. Neither does a
+  data source that reads as SSL because comments hide the end of its header,
+  recognized by a statement that opens with a query verb (`select t.a ...`). All emitted edit ranges
   use UTF-16 code units.
 
 ## Acceptance
 
 - A1: Given server initialization, when capabilities are inspected, then `codeActionProvider` advertises `codeActionKinds` containing both `quickfix` and `source.fixAll`.
 - A2: Given diagnostics for `keyword_uppercase`, `bare_logical_operator`, `endfor_invalid`, `dot_property_access`, `not_preferred_operator`, `c_style_comment_closer`, `spaced_skip_commas`, and `trailing_skip_commas`, when `textDocument/codeAction` is requested over each range, then each returns a preferred `quickfix` whose applied edits eliminate that diagnostic cleanly.
-- A3: Given diagnostics for `class_instantiation_curly`, `createudobject_builtin_misuse`, same-file `direct_procedure_call`, `doproc_in_class`, `unqualified_field_read`, `unqualified_field_assignment`, and `prefer_exitcase`, when `textDocument/codeAction` is requested, then each returns a preferred `quickfix` whose applied edits produce valid STARLIMS 12 SSL clearing the diagnostic.
+- A3: Given diagnostics for `class_instantiation_curly`, `createudobject_builtin_misuse`, same-file `direct_procedure_call`, and `doproc_in_class`, when `textDocument/codeAction` is requested, then each returns a preferred `quickfix` whose applied edits produce valid STARLIMS 12 SSL clearing the diagnostic.
 - A4: Given an `equals_vs_strict_equals` diagnostic, when `textDocument/codeAction` is requested, then a non-preferred `quickfix` replacing `=` with `==` is offered and is NOT included in `source.fixAll`.
 - A5: Given any coded diagnostic (other than `internal_error`), when `textDocument/codeAction` is requested, then a non-preferred `quickfix` inserting `/* @ssl-disable-next-line <code>;` (matching line indentation and merging without duplicate codes) is offered, is excluded from `source.fixAll`, and suppresses the diagnostic when applied.
 - A6: Given a document with multiple safe diagnostics plus explicit-intent findings, when `source.fixAll` is requested, then a single atomic `WorkspaceEdit` applies all non-overlapping preferred safe fixes across the document while omitting non-preferred fixes and suppressions, and returns empty when no safe fixes exist.
 - A7: Given `context.only` set to `["quickfix"]`, `["source.fixAll"]`, or `["source"]`, when `textDocument/codeAction` is requested, then only matching action kinds are returned, and `quickfix` actions include only diagnostics overlapping the requested range.
-- A8: Given a plain SQL data source (`.ds`) or a line with astral/non-ASCII UTF-16 characters before a diagnostic, when `textDocument/codeAction` is requested, then plain SQL produces no SSL actions and non-ASCII edit ranges align accurately in UTF-16 code units.
-- A9: Given a `direct_procedure_call` inside a `:CLASS` method, a self-call warning (`SeverityWarning`), or an unknown procedure name, or `createudobject_builtin_misuse` with a non-array second argument, or `spaced_skip_commas`/`trailing_skip_commas` containing an inline comment, when `textDocument/codeAction` is requested, then NO unsafe rewrite action is offered.
+- A8: Given a plain SQL data source (`.ds`) or a line with astral/non-ASCII UTF-16 characters before a diagnostic, when `textDocument/codeAction` is requested, then plain SQL produces no SSL actions (also when a `/* ... */` banner and a commented-out `/*:DSN := X;` directive make the file classify as SSL) and non-ASCII edit ranges align accurately in UTF-16 code units.
+- A9: Given a `direct_procedure_call` inside a `:CLASS` method, a self-call warning (`SeverityWarning`), or an unknown procedure name, or `createudobject_builtin_misuse` with a non-array second argument, or `spaced_skip_commas`/`trailing_skip_commas` containing an inline comment, or a call rewrite that would drop a comment, or a built-in constructor call followed by a member access or subscript, when `textDocument/codeAction` is requested, then NO unsafe rewrite action is offered.
+- A10: Given diagnostics for `prefer_exitcase`, `unqualified_field_read`, or `unqualified_field_assignment`, when `textDocument/codeAction` is requested, then a non-preferred `quickfix` that clears the diagnostic is offered and `source.fixAll` leaves the code unchanged.
+- A11: Given a class method that assigns a bare field name and reads it again, when the field quick fix is applied, then every bare use in that method is qualified with `Me:`; when one of the uses is a `:FOR` loop variable, inside a code block, or a `?name?` placeholder, then no field quick fix is offered.
+- A12: Given a `script_size_ceiling` or `script_size_review` diagnostic, when its suppression quick fix is applied, then `/* @ssl-disable <code>;` is inserted at the top of the file and the diagnostic is gone.
+- A13: Given sample code for every fixable diagnostic, when any single quick fix or `source.fixAll` is applied, then the result has no error-severity diagnostic the original did not have, and repeated `source.fixAll` requests reach code they offer nothing on within three passes (a fix nested inside another waits for the next pass).
 
 ## Rationale
 
@@ -85,4 +114,6 @@ precision. Exposing deterministic fixes through standard LSP
 agent workflow instant, zero-token mechanical repairs without duplicating any
 SSL parsing in clients (SSL Studio ADR 0003). Separating preferred safe fixes
 from explicit-intent fixes and suppressions guarantees `source.fixAll` is safe
-to run automatically.
+to run automatically. The test for a preferred fix is therefore not whether
+the new code is better style but whether the script still does the same thing
+(or, for code that never compiled, what it plainly meant).

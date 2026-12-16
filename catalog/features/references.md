@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/occurrences_test.go
   - internal/providers/identifier_roles_test.go
   - internal/providers/providers_test.go
   - internal/providers/crossfile_test.go
@@ -78,6 +79,16 @@ history:
       variable `t` listed the `T` of every `.T.`, and a request on `.T.`
       listed the variable. Found through rename, which writes what this
       search returns.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      Occurrences come from the tokens instead of a text search. Code
+      blocks are read into: member names and strings inside them are no
+      longer returned, and block parameters hide an outer name (A21).
+      `?name?` placeholders are uses of the variable (A22); other :REGION
+      text, labels, module paths and block names are not (A23). A procedure
+      that declares a local of its own name is still the procedure from its
+      header (A24).
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -142,8 +153,22 @@ issues: ["#42", "#43", "#125"]
   comment-token matches are dropped; string-token matches are dropped unless
   the string is the first argument of `DoProc`/`ExecFunction`
   (case-insensitive) and the match spans the entire string content — the
-  dispatch-target case. Code-context matches (including code blocks) are
-  kept.
+  dispatch-target case, or the match is in a `?name?` placeholder. Matches in
+  code are kept.
+- A code block is read as code: a member name (`o:Total`) or a string inside
+  `{|o| ...}` is not an occurrence of a variable `Total`, and the block's own
+  parameters are symbols of the block, which hide an outer variable of the
+  same name.
+- A named SQL placeholder (`?sId?`) in a string or a `:REGION` is a use of the
+  variable, because `SQLExecute` reads it by name when the statement runs.
+  `?oUser:ID?` uses `oUser`, `?aIds[i]?` uses `aIds` and `i`. No other part of
+  a string or a `:REGION` payload is an occurrence.
+- A `:LABEL` name, a `:CLASS` name, the words of an `:INCLUDE` or `:INHERIT`
+  path, and the name of a `:REGION` or `:BEGININLINECODE` block are never
+  occurrences of a variable or procedure of the same spelling.
+- Only a variable can be local to a procedure: with the cursor on a procedure
+  header, a call or a dispatch string the subject is the procedure, even when
+  the procedure around the cursor declares a local of that name.
 - A match inside a keyword, literal or operator token MUST NOT be
   returned: the `T` of `.T.`, the `AND` of `.AND.` and the `TO` of `:TO`
   are part of their token, not an occurrence of a variable spelled that
@@ -177,6 +202,10 @@ issues: ["#42", "#43", "#125"]
 - A18: Given a file-level `:DECLARE sX;` used as `sX := "é" + sX;` and a procedure declaring its own `:PARAMETERS sX;`, when references are requested on the file-level variable, then the procedure's occurrences are NOT returned and each location's column counts characters, not bytes.
 - A19: Given an emoji (one character, two UTF-16 code units) or an accented letter before an occurrence on the same line — in the current document, or in a closed caller file reached cross-file — when references are requested, then the location starts and ends at the occurrence's UTF-16 offsets (issue #307).
 - A20: Given a variable `t` assigned `.T.` and tested with `.NOT. t .AND. f`, when references are requested on the variable, then only its declaration and uses are returned — no location inside `.T.`, `.AND.` or `.NOT.`; when requested with the cursor on the `T` of `.T.`, then nothing is returned (issue #378).
+- A21: Given `{|o| o:Total + Total + Len("Total")}` and a variable `Total`, when references are requested on the variable, then only the middle occurrence in the block is returned; given `{|nV| nV * 2}` and an outer variable `nV`, then the block's `nV` are returned only for a cursor inside the block and the outer ones only for a cursor outside it.
+- A22: Given a parameter `sId` and `SQLExecute("... where a = ?sId? and b = ?oRow:sId?")`, when references are requested on the parameter, then the first placeholder is returned and the member `sId` of the second is not; a `?sId?` in a `:REGION` is returned too.
+- A23: Given a variable spelled like a word of a `:REGION` payload, a `:LABEL` name, an `:INCLUDE` path or a `:BEGININLINECODE` name, when references are requested on the variable, then none of those are returned.
+- A24: Given `:PROCEDURE Calc;` that declares a local `Calc`, when references are requested from the header, then the header and every `DoProc("Calc")` are returned and the local is not; from the local, only the local's occurrences are returned.
 
 ## Rationale
 

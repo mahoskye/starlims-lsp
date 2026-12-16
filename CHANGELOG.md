@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Safety fixes for the code actions added in 0.34.0, and for rename. Nothing in
+the CLI contract changes: no diagnostic slug or severity is added, removed or
+changed, and one false positive is gone.
+
+### Changed
+- **Fix All only applies repairs that keep what the script does**
+  ([feature.code_actions](catalog/features/code_actions.md)). The fixes for
+  `prefer_exitcase`, `unqualified_field_read` and
+  `unqualified_field_assignment` are still offered one at a time, but are no
+  longer preferred and no longer part of `source.fixAll`. Adding `:EXITCASE;`
+  ends a block that runs several matching branches, and adding `Me:` moves a
+  method from a local to the class field.
+- **Rename refuses a name that is already in use** where the symbol is used,
+  with an error that names it. The two symbols used to be merged silently.
+- **Labels, class names, module paths, and region and inline-code names are
+  no longer renameable.** `Branch("LABEL Done")` and `GetRegion("Sql")` refer
+  to them by name and were left behind.
+
+### Fixed
+- **The class-field quick fix qualifies every use in the method.** It changed
+  only the reported assignment, so later reads lost their variable. It is not
+  offered for a `:FOR` loop variable, or when the field is used in a code block
+  or a `?name?` placeholder.
+- **Quick fixes no longer produce code that does not compile.**
+  `SSLRegex("a"):IsMatch("b")` is not rewritten to braces, a comment between
+  the arguments of a rewritten call is not dropped, and a data source that
+  holds a SQL query but reads as SSL gets no SSL edits.
+- **Suppressing `script_size_ceiling` or `script_size_review` works.** It
+  inserted a line comment that could not apply, and now inserts
+  `/* @ssl-disable ...;` at the top of the file.
+- **`doproc_in_class` no longer flags a method named `DoProc`** on another
+  object (`Me:oRunner:DoProc("Task")`).
+- **Rename, references and highlight find the right occurrences**
+  ([feature.references](catalog/features/references.md)):
+  - `?sId?` SQL placeholders count as uses of the variable. A rename left them
+    behind, which broke the query.
+  - Code blocks are read as code. Members and strings inside them are left
+    alone, and a block's own parameters hide an outer variable.
+  - The text of a `:REGION`, labels, and `:INCLUDE` / `:INHERIT` paths are not
+    uses of a variable with the same spelling.
+  - Renaming a procedure that declares a local of its own name now renames its
+    `DoProc` callers.
+- **A second rename reaches callers in other files.** A renamed procedure could
+  not be found under its new name until its file was closed. Saving now
+  re-indexes the file, and unsaved names resolve too.
+- **Copies no longer hide a procedure's callers.** Closing a file from
+  `.history`, or from outside the workspace, added it to the index and made
+  every call to its procedures ambiguous.
+
 ## [0.34.0] - 2026-12-15
 
 The code actions, document highlight, and selection range release (#386). Adds three standard LSP 3.16 editor intelligence features backed by normative behavior catalog specs, regenerated feature docs, and 106 new provider and server tests (including a 7-case negative-safety suite verifying comments, SQL strings, `:REGION` raw payloads, codeblock literals, and `.ds` SQL bodies are never modified). Nothing in the CLI contract changes under D16: `--validate` and `--format` flags, diagnostic slugs, and severities are unchanged.
