@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
+	"unicode/utf8"
 
 	"starlims-lsp/internal/providers"
 )
@@ -47,6 +51,10 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "Error reading stdin: %v\n", err)
 			return exitFinding
 		}
+		if err := checkTextEncoding(content); err != nil {
+			fmt.Fprintf(stderr, "Error reading stdin: %v\n", err)
+			return exitFinding
+		}
 		formatted := formatContent(string(content), opts.fmt, opts.ds)
 		if opts.check {
 			if formatted != string(content) {
@@ -66,6 +74,9 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	needsFormat := []string{}
 	for i, filePath := range opts.files {
 		content, err := os.ReadFile(filePath)
+		if err == nil {
+			err = checkTextEncoding(content)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "Error reading %s: %v\n", filePath, err)
 			hasErrors = true
@@ -80,7 +91,7 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		case opts.write:
 			if formatted != string(content) {
-				if err := os.WriteFile(filePath, []byte(formatted), 0o644); err != nil {
+				if err := replaceFile(filePath, []byte(formatted)); err != nil {
 					fmt.Fprintf(stderr, "Error writing %s: %v\n", filePath, err)
 					hasErrors = true
 					continue
@@ -115,6 +126,62 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitFinding
 	}
 	return exitOK
+}
+
+// checkTextEncoding refuses input the formatter would corrupt. It works on
+// UTF-8 text: a byte that is not UTF-8 comes out as U+FFFD, which loses the
+// original for good, and UTF-16 has a NUL beside every ASCII character.
+func checkTextEncoding(content []byte) error {
+	if bytes.IndexByte(content, 0) >= 0 {
+		return errors.New("not formatted: the text holds NUL bytes (UTF-16?); convert it to UTF-8 first")
+	}
+	if !utf8.Valid(content) {
+		return errors.New("not formatted: the text is not valid UTF-8; convert it to UTF-8 first")
+	}
+	return nil
+}
+
+// replaceFile gives the file at path new content, all of it or none: the
+// content goes to a temporary file beside it, which then takes its place. A
+// full disk used to leave the script cut off where the write stopped.
+func replaceFile(path string, content []byte) error {
+	// Replace what a symbolic link points to, not the link.
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	// Renaming over a file needs no permission on the file itself, so ask
+	// for it: a read-only script must stay as it is.
+	existing, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	info, err := existing.Stat()
+	existing.Close()
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".starlims-lsp-*.tmp")
+	if errors.Is(err, fs.ErrPermission) {
+		// The file may be changed but the folder may not: write in place.
+		return os.WriteFile(target, content, info.Mode().Perm())
+	}
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // fails harmlessly once renamed
+	_, err = tmp.Write(content)
+	if err == nil {
+		err = tmp.Chmod(info.Mode().Perm())
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), target)
 }
 
 // parseFormatArgs parses --format's flags and file arguments.
@@ -230,8 +297,8 @@ func printFormatHelp(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit codes:")
 	fmt.Fprintln(w, "  0 - Success (with --check: every input is already formatted)")
-	fmt.Fprintln(w, "  1 - An input could not be read or written, the output could not be written,")
-	fmt.Fprintln(w, "      or --check found one to change")
+	fmt.Fprintln(w, "  1 - An input could not be read (or is not UTF-8) or written, the output could not")
+	fmt.Fprintln(w, "      be written, or --check found one to change")
 	fmt.Fprintln(w, "  2 - Usage error (unknown flag, bad value, conflicting modes, no inputs)")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Data sources (.ds/.ds.txt files, or any input under --ds) whose content")

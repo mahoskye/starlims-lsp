@@ -239,8 +239,10 @@ The default SQL style is `canonicalCompact`, which matches the compact reference
 - **INSERT** uses block-style parens: opening `(` on the `INSERT INTO` line, closing `)` on its own line
 - **UPDATE SET** stays on the same line as `UPDATE`; assignments indented below
 - **Set operations** (`UNION`, `INTERSECT`, `MINUS`) surrounded by blank lines
-- **SQL keywords and functions** UPPERCASE; identifiers lowercase
+- **SQL keywords and functions** UPPERCASE; identifiers keep the author's casing, including a column or alias spelled like a keyword (`t.Key`, `AS Level`)
 - **Trailing commas**, ~90 char line limit
+
+Layout never joins or splits a token: `#tmp`, `@x`, `[Order-Date]`, `=>` and `0x1F` stay as written. When a string is continued with `+`, its closing quote stays on its last character, so `"... FROM log_" + sYear` still names one table.
 
 ---
 

@@ -10,7 +10,8 @@ import (
 
 // Typed-receiver inference (issue #123 piece D2). Mirrors the UDObject
 // shape pass (udobject_shapes.go): a token scan over the file, fixpoint
-// iteration, last-write-wins, file-global. Where shapes track ad-hoc
+// iteration, last-write-wins. InferReceivers runs both passes with each
+// procedure's variables kept apart. Where shapes track ad-hoc
 // property sets, this tracks *named types* — built-in classes and
 // returns-category objects — so `oResp:StatusCode` resolves when oResp
 // came from a producer chain:
@@ -31,9 +32,13 @@ import (
 // canonical PascalCase type name of the class or returns object it holds.
 // endpointFile enables the ambient Request/Response receivers.
 func BuildTypedReceivers(tokens []lexer.Token, endpointFile bool) map[string]string {
+	return buildTypedReceivers(tokens, endpointFile, fileWideKey)
+}
+
+func buildTypedReceivers(tokens []lexer.Token, endpointFile bool, key receiverKey) map[string]string {
 	typed := make(map[string]string)
 	for iter := 0; iter < 8; iter++ {
-		if !typedReceiverPass(tokens, typed, endpointFile) {
+		if !typedReceiverPass(tokens, typed, endpointFile, key) {
 			break
 		}
 	}
@@ -42,7 +47,7 @@ func BuildTypedReceivers(tokens []lexer.Token, endpointFile bool) map[string]str
 
 // typedReceiverPass runs one assignment scan; reports whether any binding
 // changed (so the caller can iterate producer chains to a fixpoint).
-func typedReceiverPass(tokens []lexer.Token, typed map[string]string, endpointFile bool) bool {
+func typedReceiverPass(tokens []lexer.Token, typed map[string]string, endpointFile bool, key receiverKey) bool {
 	changed := false
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Type != lexer.TokenIdentifier {
@@ -62,10 +67,10 @@ func typedReceiverPass(tokens []lexer.Token, typed map[string]string, endpointFi
 		if rhsIdx < 0 {
 			continue
 		}
-		if typeName := resolveProducerExpr(tokens, rhsIdx, typed, endpointFile); typeName != "" {
-			key := strings.ToLower(tokens[i].Text)
-			if typed[key] != typeName {
-				typed[key] = typeName
+		if typeName := resolveProducerExpr(tokens, rhsIdx, typed, endpointFile, key); typeName != "" {
+			name := key(tokens[i].Text, tokens[i].Line)
+			if typed[name] != typeName {
+				typed[name] = typeName
 				changed = true
 			}
 		}
@@ -75,7 +80,7 @@ func typedReceiverPass(tokens []lexer.Token, typed map[string]string, endpointFi
 
 // resolveProducerExpr resolves the type produced by the expression starting
 // at rhsIdx, or "" when it isn't a recognized producer.
-func resolveProducerExpr(tokens []lexer.Token, rhsIdx int, typed map[string]string, endpointFile bool) string {
+func resolveProducerExpr(tokens []lexer.Token, rhsIdx int, typed map[string]string, endpointFile bool, key receiverKey) string {
 	if tokens[rhsIdx].Type != lexer.TokenIdentifier {
 		return ""
 	}
@@ -106,7 +111,7 @@ func resolveProducerExpr(tokens []lexer.Token, rhsIdx int, typed map[string]stri
 	case chainOpens:
 		// Member call on a typed variable or an endpoint ambient.
 		base := ""
-		if t, ok := typed[strings.ToLower(head)]; ok {
+		if t, ok := typed[key(head, tokens[rhsIdx].Line)]; ok {
 			base = t
 		} else if endpointFile && strings.EqualFold(head, "Request") {
 			base = "SSLRequest"

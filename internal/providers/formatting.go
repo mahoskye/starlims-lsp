@@ -3,6 +3,7 @@ package providers
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/constants"
@@ -1553,6 +1554,24 @@ func (s *formatState) updateSQLFunctionState(token lexer.Token) {
 	}
 }
 
+// joinsTextTo reports whether the string being written is the left side of a
+// concatenation that puts the next text directly after its last character.
+// With `+` a string that already ends in whitespace separates the two; `-`
+// trims trailing spaces first, so there the end is always open.
+func (s *formatState) joinsTextTo(content string) bool {
+	next := nextSignificantTokenIndex(s.tokens, s.tokenIndex+1)
+	if next < 0 || s.tokens[next].Type != lexer.TokenOperator {
+		return false
+	}
+	switch s.tokens[next].Text {
+	case "+":
+		return content == strings.TrimRightFunc(content, unicode.IsSpace)
+	case "-":
+		return true
+	}
+	return false
+}
+
 func (s *formatState) writeTokenWithSQLFormatting(token lexer.Token) bool {
 	if token.Type != lexer.TokenString {
 		return false
@@ -1612,7 +1631,7 @@ func (s *formatState) writeTokenWithSQLFormatting(token lexer.Token) bool {
 		baseIndent = strings.Repeat(" ", s.opts.IndentSize*s.indent)
 	}
 
-	formattedSQL := s.sqlFormatter.FormatSQLInString(innerContent, quoteChar, baseIndent)
+	formattedSQL := s.sqlFormatter.formatSQLInString(innerContent, quoteChar, baseIndent, s.joinsTextTo(innerContent))
 	s.builder.WriteString(formattedSQL)
 	// Rule E: after a multi-line SQL string, currentLineLen must reflect only
 	// the *last* physical line of the output (typically just the closing

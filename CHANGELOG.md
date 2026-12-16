@@ -7,7 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Fixes from an audit of 0.34.0. No diagnostic slug or severity is added, removed
+or changed.
+
+### Changed
+- **Fix All only applies repairs that keep what the script does**
+  ([feature.code_actions](catalog/features/code_actions.md)). The fixes for
+  `prefer_exitcase`, `unqualified_field_read` and
+  `unqualified_field_assignment` are still offered one at a time, but are no
+  longer preferred and no longer part of `source.fixAll`. Adding `:EXITCASE;`
+  ends a block that runs several matching branches, and adding `Me:` moves a
+  method from a local to the class field.
+- **Rename refuses a name that is already in use** where the symbol is used,
+  with an error that names it. The two symbols used to be merged silently.
+- **Labels, class names, module paths, and region and inline-code names are
+  no longer renameable.** `Branch("LABEL Done")` and `GetRegion("Sql")` refer
+  to them by name and were left behind.
+
 ### Fixed
+- **The class-field quick fix qualifies every use in the method.** It changed
+  only the reported assignment, so later reads lost their variable. It is not
+  offered for a `:FOR` loop variable, or when the field is used in a code block
+  or a `?name?` placeholder.
+- **Quick fixes no longer produce code that does not compile.**
+  `SSLRegex("a"):IsMatch("b")` is not rewritten to braces, a comment between
+  the arguments of a rewritten call is not dropped, and a data source that
+  holds a SQL query but reads as SSL gets no SSL edits.
+- **Suppressing `script_size_ceiling` or `script_size_review` works.** It
+  inserted a line comment that could not apply, and now inserts
+  `/* @ssl-disable ...;` at the top of the file.
+- **`doproc_in_class` no longer flags a method named `DoProc`** on another
+  object (`Me:oRunner:DoProc("Task")`).
+- **Rename, references and highlight find the right occurrences**
+  ([feature.references](catalog/features/references.md)):
+  - `?sId?` SQL placeholders count as uses of the variable. A rename left them
+    behind, which broke the query.
+  - Code blocks are read as code. Members and strings inside them are left
+    alone, and a block's own parameters hide an outer variable.
+  - The text of a `:REGION`, labels, and `:INCLUDE` / `:INHERIT` paths are not
+    uses of a variable with the same spelling.
+  - Renaming a procedure that declares a local of its own name now renames its
+    `DoProc` callers.
+- **A second rename reaches callers in other files.** A renamed procedure could
+  not be found under its new name until its file was closed. Saving now
+  re-indexes the file, and unsaved names resolve too.
+- **Copies no longer hide a procedure's callers.** Closing a file from
+  `.history`, or from outside the workspace, added it to the index and made
+  every call to its procedures ambiguous.
+- **`--format` no longer destroys text that is not UTF-8**
+  ([feature.cli_contract](catalog/features/cli_contract.md) A17). Each byte
+  that was not UTF-8 came out as `U+FFFD` with exit code 0, so `--write`
+  overwrote the accented text of a Windows-1252 script for good. Such
+  input is now refused in every mode: an error on stderr, the file left
+  alone, the other files still formatted, exit code 1. Convert the file to
+  UTF-8 first.
+- **`--format --write` replaces a file in one step.** It wrote over the
+  file in place, so a full disk left the script cut off. Permissions and
+  symbolic links are kept.
+- **SQL formatting no longer splits a name built with `+`**
+  ([fmt.sql_in_strings](catalog/formatting/sql_in_strings.md)).
+  `"... FROM log_" + sYear` got a line break before its closing quote,
+  which the statement then held in the middle of the table name. The quote
+  now stays on the last character when text is joined directly onto it.
+- **SQL formatting no longer joins or splits tokens.** It dropped the
+  space beside `#`, `$` and `@` (`JOIN #tmp` became `JOIN#tmp`,
+  `SELECT @x` became `SELECT@x`) and put spaces inside bracketed names
+  (`[Order-Date]`), `=>`, `->>`, `+=`, `0x1F`, `X'1F'`, and the end of a
+  nested block comment.
+- **SQL keyword casing leaves names alone**: a column after a `.`
+  (`t.Key`), a method (`doc.modify(...)`), and an alias after `AS`
+  (`AS Level`) keep the author's casing.
+- **Prose that ends a word with `?` or starts a list after a period**
+  (`"Delete from cart?"`) is no longer formatted as SQL, and neither is
+  SPARQL.
+- **`ssl.format.operatorSpacing: false` keeps `a - -b` apart in a code
+  block.** It wrote `a-- b`, a decrement.
+- **Inlay hints name the right parameter after a skipped argument**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md) A12).
+  `RunSQL(sSQL,, aValues)` labelled the values array `sConnectionName:`.
+- **Every element of a `DoProc`/`ExecFunction` array gets one hint**
+  (A13). A comma inside a subscript (`{aX[1,2], 5}`) counted as an
+  element, and an element that is an array got no hint.
+- **Hover shows the variable that is in scope**
+  ([feature.hover](catalog/features/hover.md) A28). It showed the first
+  declaration of the name in the file, often another procedure's. A name
+  that only another procedure declares now has no hover.
+- **Member hover, member completion and go to definition after `oX:` use
+  the procedure's own `oX`** (A29,
+  [feature.completion](catalog/features/completion.md) A20,
+  [feature.definition](catalog/features/definition.md) A22). An `Email` in
+  one procedure gave its members to a like-named object in another.
+- **Hover works inside a code block** (A30). Its parameters show as
+  `code block parameter`.
 - **A method that shares a built-in's name is no longer read as the
   built-in.** `oRunner:DoProc(...)`, `oLog:RunSQL("..." + sName)`,
   `oCalc:IIF(...)` and the like drew `branch_target_label`,

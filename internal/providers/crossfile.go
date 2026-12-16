@@ -354,9 +354,10 @@ func FindDefinitionCrossFile(text string, tokens []lexer.Token, line, column int
 	// never a UDObject, even when `oMail:Subject := …` would give it an
 	// augmentation shape: its members are the class's, not definitions in
 	// this file (D10, issue #255).
-	if recv, member, ok := MemberAccessAt(tokens, line, column); ok && !isBuiltinInstance(tokens, recv) {
-		shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
-		if shape, shaped := shapes[strings.ToLower(recv)]; shaped {
+	if recv, member, ok := MemberAccessAt(tokens, line, column); ok {
+		receivers := InferReceivers(tokens, procedures, variables, false)
+		shape, shaped := receivers.ShapeAt(recv, line)
+		if shaped && receivers.TypeAt(recv, line) == "" {
 			if prop := FindShapeProperty(shape, member); prop != nil && prop.Line > 0 {
 				return []Location{{
 					URI: uri,
@@ -374,13 +375,6 @@ func FindDefinitionCrossFile(text string, tokens []lexer.Token, line, column int
 		return []Location{*loc}
 	}
 	return nil
-}
-
-// isBuiltinInstance reports whether recv was assigned a built-in class
-// instance or a returns-category object (typed-receiver inference).
-func isBuiltinInstance(tokens []lexer.Token, recv string) bool {
-	_, typed := BuildTypedReceivers(tokens, false)[strings.ToLower(recv)]
-	return typed
 }
 
 func resolvedToLocations(targets []ResolvedTarget) []Location {

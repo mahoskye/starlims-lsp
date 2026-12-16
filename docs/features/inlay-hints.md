@@ -127,6 +127,15 @@ To disable inlay hints entirely:
 
 ## 4. Edge Cases & Special Handling
 
+### 4.0 Skipped Arguments
+
+A skipped argument gets no hint, and the arguments after it keep their own parameter names:
+
+```ssl
+RunSQL(sSQL,, aValues);
+/* Editor displays: RunSQL(sCommandString: sSQL,, aValues: aValues);
+```
+
 ### 4.1 Nested Function Calls
 
 Hints are shown for all function calls in an expression:
