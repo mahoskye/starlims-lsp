@@ -13,6 +13,7 @@ tests:
   - internal/providers/rename_test.go
   - internal/server/cross_file_test.go
   - internal/server/utf16_output_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2025-12-05
     ref: "vs-code-ssl-formatter#40"
@@ -93,6 +94,11 @@ history:
       procedure can be renamed again before its file is saved, and copies
       outside the workspace or in dot-directories no longer make its callers
       ambiguous (A31).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The byte-order mark of a closed file is not counted as a column (A32).
+      The edit landed one character late: `Calc;` became `CZed`.
 issues: ["#43", "#125"]
 ---
 
@@ -226,6 +232,7 @@ issues: ["#43", "#125"]
 - A29: Given the cursor on a `:LABEL` name, a `:CLASS` name, a word of an `:INCLUDE` or `:INHERIT` path, or a `:REGION` or `:BEGININLINECODE` name, when prepare-rename or rename is invoked, then it is rejected and no edits are produced.
 - A30: Given a procedure with locals `sId` and `sName`, when `sId` is renamed to `sName` (any casing), then the request fails with an error and no edits; renaming it to `SID`, or to a name only another procedure uses, succeeds; renaming a variable to the parameter name of a code block that uses it fails.
 - A31: Given a procedure renamed in an open document, saved or not, when it is renamed again, then its dispatch sites in other files are still edited; given a copy of the file under a dot-directory or outside the workspace that was opened and closed, when the procedure is renamed, then its dispatch sites are still edited.
+- A32: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when a cross-file rename edits it, then the edit range counts from the first character after the mark.
 
 ## Rationale
 

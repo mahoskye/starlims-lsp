@@ -163,6 +163,10 @@ type WorkspaceIndex struct {
 	// wait for it.
 	sem     chan struct{}
 	pending sync.WaitGroup
+	// onChange, when set before indexing starts, is called after the
+	// startup walk and after each later change to the index, from any
+	// goroutine and with no lock held.
+	onChange func()
 	// gen counts index mutations per URI, under mu. A parse commits only
 	// if its URI's generation is still the one it started with, so an
 	// in-flight parse cannot re-add a file removed (or re-queued) after it
@@ -183,9 +187,10 @@ const indexWorkers = 4
 // use it to inject a panic; it is nil in production.
 var indexFileHook func(uri string)
 
-// indexLog receives the background indexer's panic reports: stderr, which
-// is the editor's LSP output channel. Tests capture it.
-var indexLog io.Writer = os.Stderr
+// serverLog receives what the server has to report outside a request's
+// answer (a panic in background work, a setting it cannot use): stderr,
+// which is the editor's LSP output channel. Tests capture it.
+var serverLog io.Writer = os.Stderr
 
 // NewWorkspaceIndex creates a new workspace index for the given root URIs.
 func NewWorkspaceIndex(rootURIs []string) *WorkspaceIndex {
@@ -217,7 +222,15 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 				continue
 			}
 
-			filepath.WalkDir(rootPath, func(path string, d os.DirEntry, err error) error {
+			// A root that is a symbolic link is walked through its trailing
+			// separator: WalkDir does not follow the link itself, and the
+			// paths below it keep the name the client uses.
+			walkRoot := rootPath
+			if !os.IsPathSeparator(walkRoot[len(walkRoot)-1]) {
+				walkRoot += string(filepath.Separator)
+			}
+
+			filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, err error) error {
 				if err != nil {
 					return nil // skip errors, continue walking
 				}
@@ -233,7 +246,7 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 					// Dot-directories (.git, .claude, .history, ...) hold
 					// copies of scripts — history snapshots, worktrees —
 					// that would index every procedure twice (issue #255).
-					if path != rootPath && strings.HasPrefix(d.Name(), ".") {
+					if path != walkRoot && strings.HasPrefix(d.Name(), ".") {
 						return filepath.SkipDir
 					}
 					return nil
@@ -266,7 +279,15 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 		}
 
 		wg.Wait()
+		wi.changed()
 	}()
+}
+
+// changed reports a change to the index to onChange.
+func (wi *WorkspaceIndex) changed() {
+	if wi.onChange != nil {
+		wi.onChange()
+	}
 }
 
 // InHiddenDir reports whether uri lies inside a dot-directory below one of
@@ -398,6 +419,7 @@ func (wi *WorkspaceIndex) ReindexAsync(uri string) {
 		default:
 		}
 		wi.safeIndex(uri, gen)
+		wi.changed()
 	}()
 }
 
@@ -416,7 +438,7 @@ func (wi *WorkspaceIndex) nextGen(uri string) uint64 {
 func (wi *WorkspaceIndex) safeIndex(uri string, gen uint64) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			fmt.Fprintf(indexLog, "ssl-lsp: panic indexing %s, file skipped: %v\n%s\n", uri, rec, debug.Stack())
+			fmt.Fprintf(serverLog, "ssl-lsp: panic indexing %s, file skipped: %v\n%s\n", uri, rec, debug.Stack())
 		}
 	}()
 	_ = wi.indexFile(uri, gen)
@@ -439,7 +461,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		return nil
 	}
 
-	data, err := os.ReadFile(path)
+	content, err := readSource(path)
 	if err != nil {
 		return err
 	}
@@ -449,7 +471,6 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		return err
 	}
 
-	content := string(data)
 	lex := lexer.NewLexer(content)
 	tokens := lex.Tokenize()
 	p := parser.NewParser(tokens)
@@ -524,17 +545,33 @@ func dedupeVariableNames(vars []parser.VariableInfo) []string {
 	return names
 }
 
-// RemoveFile removes a file from the index. It also supersedes any parse
-// of the file still in flight, so that parse cannot add it back.
+// RemoveFile removes a file from the index, or every file below uri when it
+// names a directory: a client may report a deleted directory as one event.
+// It also supersedes any parse of the file still in flight, so that parse
+// cannot add it back.
 func (wi *WorkspaceIndex) RemoveFile(uri string) {
 	uri = canonicalURI(uri)
 	wi.mu.Lock()
+	wi.removeLocked(uri)
+	if !isSSLFile(uriToPath(uri)) {
+		prefix := strings.TrimSuffix(uri, "/") + "/"
+		// gen holds every URI ever queued, indexed or still in flight.
+		for below := range wi.gen {
+			if strings.HasPrefix(below, prefix) {
+				wi.removeLocked(below)
+			}
+		}
+	}
+	wi.mu.Unlock()
+	wi.changed()
+}
+
+func (wi *WorkspaceIndex) removeLocked(uri string) {
 	wi.gen[uri]++
 	if old, ok := wi.files[uri]; ok {
 		wi.removeFromLookupsLocked(old)
 	}
 	delete(wi.files, uri)
-	wi.mu.Unlock()
 }
 
 func (wi *WorkspaceIndex) addToLookupsLocked(fs *FileSymbols) {

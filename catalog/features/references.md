@@ -14,6 +14,7 @@ tests:
   - internal/server/handler_test.go
   - internal/server/cross_file_test.go
   - internal/server/utf16_output_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2026-01-10
     ref: "f27f727 (v0.2.0)"
@@ -89,6 +90,10 @@ history:
       text, labels, module paths and block names are not (A23). A procedure
       that declares a local of its own name is still the procedure from its
       header (A24).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      The byte-order mark of a closed file is not counted as a column (A25).
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -206,6 +211,7 @@ issues: ["#42", "#43", "#125"]
 - A22: Given a parameter `sId` and `SQLExecute("... where a = ?sId? and b = ?oRow:sId?")`, when references are requested on the parameter, then the first placeholder is returned and the member `sId` of the second is not; a `?sId?` in a `:REGION` is returned too.
 - A23: Given a variable spelled like a word of a `:REGION` payload, a `:LABEL` name, an `:INCLUDE` path or a `:BEGININLINECODE` name, when references are requested on the variable, then none of those are returned.
 - A24: Given `:PROCEDURE Calc;` that declares a local `Calc`, when references are requested from the header, then the header and every `DoProc("Calc")` are returned and the local is not; from the local, only the local's occurrences are returned.
+- A25: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when references are requested, then its range counts from the first character after the mark.
 
 ## Rationale
 

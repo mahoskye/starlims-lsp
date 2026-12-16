@@ -10,7 +10,7 @@
 
 ## 1. Overview
 
-The diagnostics provider analyzes SSL code and reports potential issues as squiggly underlines in the editor. Diagnostics are computed on document open, change, and save.
+The diagnostics provider analyzes SSL code and reports potential issues as squiggly underlines in the editor. Diagnostics are computed on document open, change, and save, and cleared on close. A finding that depends on another file, such as `execfunction_class_target`, is also updated when that file changes.
 
 ---
 

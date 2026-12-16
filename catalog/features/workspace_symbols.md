@@ -10,6 +10,7 @@ tests:
   - internal/server/index_freshness_test.go
   - internal/server/workspace_index_test.go
   - internal/server/handler_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 (v0.1.0)"
@@ -46,6 +47,11 @@ history:
       Saving a document re-indexes it, and closing one only does when the
       walk would have indexed it: a file opened from `.history` or another
       folder used to enter the index on close (A9).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A symbolic link as the workspace root gave an empty index (A10), and
+      the deletion of a directory left the symbols of its files (A11).
 issues: ["#45"]
 ---
 
@@ -62,7 +68,10 @@ Serves `workspace/symbol` across the entire workspace:
 - On initialization the server MUST index all workspace files with SSL
   extensions (`.srvscr`, `.ssl`, `.ssl.txt`, `.ds`, `.ds.txt`,
   case-insensitive) in the background, and register file watchers for those
-  globs so the index tracks creates, changes, and deletes without a restart.
+  globs, with a client that accepts dynamic registration, so the index
+  tracks creates, changes, and deletes without a restart. A root that is a
+  symbolic link is followed, and the files below it keep the name the
+  client gave the root.
   Dot-directories below a root (`.git`, `.claude`, `.history`, ...) are
   never indexed, by the walk or from watcher events — they hold copies of
   scripts that would list every procedure twice. The same holds for a
@@ -73,7 +82,8 @@ Serves `workspace/symbol` across the entire workspace:
   same procedure MUST NOT appear twice.
 - When a document is saved or closed it is re-indexed from disk; when a watched file
   is deleted, its symbols are removed from the index and MUST NOT appear in
-  later searches.
+  later searches. A deletion event for a directory removes every file below
+  it.
 - If the client provides no `workspaceFolders`/`rootURI`/`rootPath`,
   indexing is skipped and only open documents are searched; the request
   still succeeds.
@@ -91,6 +101,8 @@ Serves `workspace/symbol` across the entire workspace:
 - A7: Given a client that supplies no workspace root, when searching, then only open documents are consulted and the server does not error.
 - A8: Given copies of an SSL file under `.history/`, `.git/`, or `.claude/worktrees/…` below a workspace root, when the background index scans or a watcher event reports one, then the copies are not indexed and the procedure is listed once.
 - A9: Given a document opened from a dot-directory or from outside every workspace root, when it is saved or closed, then its procedures are not added to the index; given an indexed document saved with a new procedure, then the index has that procedure while the document is still open.
+- A10: Given a workspace root that is a symbolic link to a directory, when the background index runs, then the files below it are indexed under the URI of the link.
+- A11: Given indexed files in a directory, when a deletion event names the directory, then the symbols of all of them are gone and those of a sibling directory whose name starts the same way remain.
 
 ## Rationale
 

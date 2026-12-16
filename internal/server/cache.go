@@ -40,12 +40,12 @@ func (dm *DocumentManager) SetDocument(uri string, content string, version int) 
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
 
-	dm.documents[uri] = content
-
-	// Invalidate cache if version changed
-	if cached, ok := dm.cache[uri]; ok && cached.Version != version {
+	// Drop the parse of the old text. The version alone does not tell: a
+	// client may send new text under a version it already used.
+	if cached, ok := dm.cache[uri]; ok && (cached.Version != version || dm.documents[uri] != content) {
 		delete(dm.cache, uri)
 	}
+	dm.documents[uri] = content
 }
 
 // GetDocument returns the content of a document.

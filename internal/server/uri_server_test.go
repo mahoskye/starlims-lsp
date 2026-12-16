@@ -271,8 +271,8 @@ func TestWorkspaceIndex_PanickingFileSkipped(t *testing.T) {
 	}
 	t.Cleanup(func() { indexFileHook = nil })
 	log := &syncBuffer{}
-	indexLog = log
-	t.Cleanup(func() { indexLog = os.Stderr })
+	serverLog = log
+	t.Cleanup(func() { serverLog = os.Stderr })
 
 	wi := NewWorkspaceIndex([]string{pathToURI(dir)})
 	wi.StartBackgroundIndex()

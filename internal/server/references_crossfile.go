@@ -1,7 +1,6 @@
 package server
 
 import (
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -129,11 +128,10 @@ func (s *SSLServer) definitionFileSymbols(defURI string) (string, []parser.Proce
 	if path == "" {
 		return "", nil, nil, false
 	}
-	data, err := os.ReadFile(path)
+	content, err := readSource(path)
 	if err != nil {
 		return "", nil, nil, false
 	}
-	content := string(data)
 	tokens := lexer.NewLexer(content).Tokenize()
 	p := parser.NewParser(tokens)
 	ast := p.Parse()

@@ -16,6 +16,7 @@ tests:
   - internal/server/server_test.go
   - internal/server/utf16_output_test.go
   - cmd/starlims-lsp/validate_test.go
+  - internal/server/server_state_test.go
 history:
   - date: 2026-04-30
     ref: "LSP PR #3 (d744511, v0.4.0)"
@@ -215,6 +216,15 @@ history:
       `invalid_sql_param` one column to the right for each extra byte.
       The end of a `?name?` finding in a SQL data-source body is counted
       in characters too.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Diagnostics that depend on other files are brought up to date when the
+      workspace changes (A35): a document opened before indexing finished
+      kept its first result until the next edit. One mistyped setting no
+      longer discards all the others without a word (A36). Closing a
+      document clears its diagnostics (A37), as the LSP specification asks
+      of single-file diagnostics.
 issues: []
 ---
 
@@ -225,12 +235,24 @@ rules (those are `diag.*` entries).
 
 - Diagnostics are computed and published on document open, change, and
   save, and re-published for every open document when the configuration
-  changes. There is no debounce; validation runs synchronously on each
+  changes. Closing a document publishes an empty set for it, so an editor
+  does not keep showing the findings of a closed file. There is no debounce; validation runs synchronously on each
   event. At most 100 diagnostics are published per document (fixed
   MaxNumberOfProblems cap). Before the cap applies, the diagnostics are
   ordered by severity (errors, then warnings, info, and hints) and by
   position within a severity, so the cap drops the least severe findings
   and never an error while a warning is kept (issue #258).
+- Some diagnostics depend on other files: what the `:INCLUDE` targets
+  declare, and which dispatch targets are class files. When the workspace
+  index is complete, and when it or another document changes on disk, the
+  server resolves these again for each open document and re-publishes the
+  documents for which the result differs, and no others. A burst of changes
+  is handled once, a moment after it starts.
+- Settings are read one by one. A value of the wrong type, or a negative
+  indent size or blank-line count, is ignored as if it had not been sent;
+  the settings beside it still apply. In `ssl.diagnostics.rules` this holds
+  per entry. Each ignored value is named on stderr, the editor's output
+  channel for the server.
 - Every emitted diagnostic MUST carry a stable, machine-readable `Code`
   slug (canonical list in `internal/providers/diagnostic_codes.go`) and
   `Source: "ssl-lsp"`, propagated to the LSP wire.
@@ -376,6 +398,9 @@ rules (those are `diag.*` entries).
 - A32: Given a line holding an emoji (one character, two UTF-16 code units) before a flagged construct — an SSL finding such as `!==`, or an undeclared `@name` placeholder in a SQL data-source body — when diagnostics are published, then the range starts and ends at the construct's UTF-16 offsets, not one unit early; a line without such characters is unaffected (issue #307).
 - A33: Given a document producing more than 100 diagnostics, when they are published, then the published 100 are the most severe — errors first, then warnings, info, and hints, each severity in position order — so an error is never dropped while a less severe diagnostic is published, whatever order the checks emitted them in (issue #258).
 - A34: Given a finding located on a `?name?` placeholder after non-ASCII text in the same string — `?oX:aIds?` after `'°C → µg/L'` in a `SQLExecute` string, on the string's first line or on a later line of a multi-line string — when diagnostics are collected, then the range covers exactly the placeholder's characters, the same columns as with ASCII text of equal character length in its place (issue #379).
+- A35: Given an open document that dispatches to a class file through `ExecFunction`, opened before the workspace index is complete, when indexing finishes, then `execfunction_class_target` is published without an edit; when the target becomes a script on disk, then the finding is withdrawn; and a document whose workspace inputs did not change is not published again.
+- A36: Given settings in which some values have the wrong type (`indentSize: "8"`, a rule set to `false`) or are negative where a count is expected, when they are applied, then each such value is ignored and named on stderr and every other setting applies.
+- A37: Given an open document with diagnostics, when it is closed, then an empty diagnostic set is published for it.
 
 ## Rationale
 
