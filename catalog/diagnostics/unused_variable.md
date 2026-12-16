@@ -13,6 +13,7 @@ config:
 spec_options:
   check_unused_vars: true
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/providers/predefined_globals_test.go
   - internal/providers/providers_test.go
 history:
@@ -53,6 +54,11 @@ history:
       time; and a class-level :DECLARE in a class file is a field — part
       of the class's interface, read by callers in other files — so it is
       not reported.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A variable read only inside a code block counts as used. The block is
+      one token to the lexer, so its names were not seen.
 issues: ["#48"]
 ---
 
@@ -82,6 +88,9 @@ finding:
   property or array marker (`?oUser:ID?`, `?aIds[1]?`) uses its base
   variable, and a complex placeholder or call (`?sPrefix + sSuffix?`,
   `?Len(aIds)?`) uses every variable its expression reads (issue #328).
+- a read inside a code block (`{|x| x + nRate}`), in a nested block, or in a
+  `?name?` marker there. A parameter of the block hides the name: in
+  `{|nRate| nRate * 2}` no outer `nRate` is used.
 
 Class fields — names declared by a class-level `:DECLARE` in a class file,
 outside any procedure — are never reported: they are the class's
@@ -147,6 +156,25 @@ interface, read through instances in files this check cannot see
 	:DECLARE aRows;
 	aRows := SQLExecute("SELECT * FROM Orders WHERE Id = ?sId?");
 	:RETURN aRows;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+	:PARAMETERS aItems, nRate;
+	:RETURN AEval(aItems, {|nItem| nItem * nRate});
+:ENDPROC;
+```
+
+### Flags
+
+```ssl
+:PROCEDURE Demo;
+	:PARAMETERS aItems;
+	:DECLARE nRate;
+	:RETURN AEval(aItems, {|nRate| nRate * 2});
 :ENDPROC;
 ```
 

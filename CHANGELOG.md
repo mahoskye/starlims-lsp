@@ -153,6 +153,22 @@ or changed.
   accepts dynamic registration. New text sent under an old version number is
   parsed. An edit past the end of a CRLF line keeps the line ending. Keyword
   completion at the start of a line returns a valid range.
+- **Editor features work inside a code block** (`{|x| x * nRate}`), nested
+  blocks and blocks over several lines included:
+  - Go to definition ([feature.definition](catalog/features/definition.md)
+    A23), rename ([feature.rename](catalog/features/rename.md) A33) and
+    document highlight
+    ([feature.document_highlight](catalog/features/document_highlight.md) A8)
+    answered nothing there. A parameter of the block is found in its parameter
+    list and renamed in that block only.
+  - Calls there get inlay hints
+    ([feature.inlay_hints](catalog/features/inlay_hints.md) A14).
+  - `DoProc`, `ExecFunction` and `RunDS` calls there count as call sites
+    ([feature.references](catalog/features/references.md) A27), so references
+    and rename from another file, the call graph and the semantic tokens
+    include them.
+- **`unused_variable` counts a read inside a code block.** A variable used only
+  there was reported as unused.
 
 ## [0.34.0] - 2026-12-15
 

@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/code_block_names_test.go
   - internal/providers/occurrences_test.go
   - internal/providers/document_highlight_test.go
   - internal/server/document_highlight_test.go
@@ -22,6 +23,11 @@ history:
       Follows feature.references: code-block contents are highlighted by
       role, `?name?` placeholders are reads of the variable, and :REGION text
       is not highlighted (A7).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Answers with the cursor inside a code block, and classifies writes there
+      (A8). It returned nothing, and an assignment in a block was a `Read`.
 issues: []
 ---
 
@@ -40,8 +46,10 @@ occurrences of the symbol under the cursor, classifying each occurrence as
   - `Write` (`3`): `:PROCEDURE` name declarations, `:PARAMETERS` / `:DECLARE` /
     `:PUBLIC` / `:DEFAULT` target declarations, left-hand assignment targets
     (`:=`, `+=`, `-=`, `*=`, `/=`, `^=`, `%=`), `:FOR` loop variables, and
-    prefix/postfix `++`/`--` targets.
+    prefix/postfix `++`/`--` targets, and the parameter list of a code block.
   - `Read` (`2`): all other symbol references and procedure dispatch call sites.
+- **Code blocks** (`{|x| ...}`) are read as code: the cursor may be inside
+  one, and an occurrence there is classified by the code around it.
 - **Silence rules:** cursor inside a comment, inside a non-dispatch string, on a
   member after `:`, or on a keyword/literal/operator token (`.T.`, `.F.`,
   `.AND.`, `.OR.`, `.NOT.`) returns empty/nil. Unknown URIs return nil.
@@ -57,6 +65,7 @@ occurrences of the symbol under the cursor, classifying each occurrence as
 - A5: Given a cursor inside a comment, a non-dispatch string, a `:member` access, or a dotted literal/operator (`.T.`, `.F.`, `.AND.`, `.OR.`, `.NOT.`), when `textDocument/documentHighlight` is requested, then no highlights are returned.
 - A6: Given a line with non-ASCII and astral characters before highlighted occurrences, or an unopened URI, when `textDocument/documentHighlight` is requested, then ranges align in UTF-16 code units and unopened URIs return nil safely.
 - A7: Given a variable used in a `?name?` SQL placeholder and in a code block beside a like-named member, when `textDocument/documentHighlight` is requested on it, then the placeholder and the variable in the block are highlighted as `Read` and the member is not.
+- A8: Given the cursor inside a code block, when `textDocument/documentHighlight` is requested on a parameter of the block, then its parameter list is `Write` and its uses in the block are `Read`; on a variable declared outside, every occurrence is returned and an assignment in the block is `Write`; on a member or a string's text there, the result is empty.
 
 ## Rationale
 

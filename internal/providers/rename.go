@@ -47,8 +47,7 @@ func PrepareRename(text string, line, column int, uri string, procedures []parse
 	}
 
 	// Check if we're inside a string or comment
-	ctx := lexer.GetContextAtPosition(tokens, line, column)
-	if ctx == lexer.ContextString || ctx == lexer.ContextComment {
+	if cursorInText(tokens, line, column) {
 		return nil
 	}
 
@@ -105,7 +104,7 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	// names are never renamed, and neither are the letters of a keyword,
 	// literal or operator token (issue #378).
 	tokens := lexer.NewLexer(text).Tokenize()
-	if ctx := lexer.GetContextAtPosition(tokens, line, column); ctx == lexer.ContextString || ctx == lexer.ContextComment {
+	if cursorInText(tokens, line, column) {
 		return nil
 	}
 	if cursorOnMember(text, line, column) || cursorOnStatementName(text, line, column) {
