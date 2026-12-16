@@ -10,6 +10,7 @@ config:
   - ssl.inlayHints.minParameterCount
 tests:
   - internal/providers/inlayhints_test.go
+  - internal/providers/inlayhints_slots_test.go
   - internal/server/utf16_output_test.go
 history:
   - date: 2026-02-02
@@ -49,6 +50,14 @@ history:
       Hint positions count UTF-16 code units (A11): they carried rune
       columns, one unit early per emoji before the argument on its
       line.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A skipped argument keeps its slot (A12): `RunSQL(sSQL,, aValues)`
+      labelled the values array as the connection name. Every element of
+      a DoProc/ExecFunction array is hinted once (A13): a comma inside a
+      subscript counted as an element, and an element that is itself an
+      array got no hint.
 issues: ["#46"]
 ---
 
@@ -75,6 +84,12 @@ Serves `textDocument/inlayHint` with parameter-name hints:
   `{...}`, the procedure's own parameter names are additionally hinted
   inside the array; when the name is a variable, only the outer hints are
   shown.
+- A skipped argument (`RunSQL(sSQL,, aValues)`) gets no hint and keeps its
+  slot: the arguments after it are hinted with the parameters they bind to.
+  The same holds for a skipped element of a DoProc/ExecFunction array. A
+  skipped slot counts toward the argument count that selects a call form.
+- Each element of the array is hinted once, at its first character, however
+  deeply it nests arrays, subscripts, calls or code blocks.
 - Hints are emitted only for arguments that are actually present, and for
   every call in nested expressions independently.
 - No hints may be produced for function-like text inside string literals
@@ -102,6 +117,8 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - A9: Given `o := CreateUdObject("Cat.Cls", {1});`, when hints are requested, then `sClassName:` and `aArgs:` are hinted; given the one-argument `CreateUdObject(vDefs)` (property-definition or class-name form), then no hint is produced.
 - A10: Given `sOut := sName:Replace("a", "b");` or `x := Me:Left("abc", 2);`, when hints are requested, then no hints are produced for the member call, while a plain `Left("abc", 2)` call keeps its hints.
 - A11: Given `sX := "<emoji>" + Left(sX, 1);` with an emoji (one character, two UTF-16 code units) in the string, when hints are requested, then each hint sits at its argument's UTF-16 offset (issue #307).
+- A12: Given `RunSQL(s,, a);`, when hints are requested, then `s` is hinted `sCommandString:` and `a` is hinted `aValues:`, with no hint for the skipped connection name, whether or not a space separates the commas.
+- A13: Given `:PROCEDURE P;` with `:PARAMETERS nA, nB, nC;`, when hints are requested for `DoProc("P", {aX[1,2], 5, 6})`, then `nA:`, `nB:` and `nC:` precede `aX[1,2]`, `5` and `6`; for `DoProc("P", {x, {1,2}, y})` they precede `x`, `{1,2}` and `y`; and for `DoProc("P", {x,, y})` only `nA:` and `nC:` appear.
 
 ## Rationale
 

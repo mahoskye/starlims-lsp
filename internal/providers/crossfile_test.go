@@ -472,3 +472,26 @@ func TestDispatchTargetAt_MultiLineCall(t *testing.T) {
 		t.Fatalf("expected multi-line dispatch target, got %+v", dt)
 	}
 }
+
+// A member's receiver is the procedure's own variable.
+// [spec feature.definition/A22]
+func TestFindDefinitionCrossFile_MemberReceiverScope(t *testing.T) {
+	text := `:PROCEDURE First;
+:DECLARE oRow;
+oRow := CreateUdObject({{"Id", 1}});
+x := oRow:Id;
+:ENDPROC;
+:PROCEDURE Second;
+:DECLARE oRow;
+oRow := CreateUdObject({{"Id", 2}});
+x := oRow:Id;
+:ENDPROC;`
+	procedures, variables := symbolInfo(t, text)
+	tokens := lexer.NewLexer(text).Tokenize()
+	for line, want := range map[int]int{4: 2, 9: 7} {
+		locs := FindDefinitionCrossFile(text, tokens, line, 11, "file:///self.ssl", procedures, variables, nil)
+		if len(locs) != 1 || locs[0].Range.Start.Line != want {
+			t.Errorf("line %d: want the key on line index %d, got %+v", line, want, locs)
+		}
+	}
+}
