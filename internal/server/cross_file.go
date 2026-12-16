@@ -17,6 +17,18 @@ type liveResolver struct {
 	s *SSLServer
 }
 
+// syncLiveProcedures gives the index the procedures that open documents
+// have and their files on disk do not (WorkspaceIndex.SyncLiveProcedures).
+// The requests that resolve procedures across files call it first.
+func (s *SSLServer) syncLiveProcedures() {
+	if s.workspaceIndex == nil {
+		return
+	}
+	for uri := range s.documents.OpenURIs() {
+		s.workspaceIndex.SyncLiveProcedures(uri, s.documents.ParseDocument(uri, s.documentVersion[uri]).Procedures)
+	}
+}
+
 func (r liveResolver) ResolveDispatch(target string) []providers.ResolvedTarget {
 	if r.s.workspaceIndex == nil {
 		return nil

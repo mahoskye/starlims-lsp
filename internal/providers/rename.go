@@ -60,7 +60,7 @@ func PrepareRename(text string, line, column int, uri string, procedures []parse
 	// A member name belongs to its receiver's type, which is not resolved
 	// here: renaming it would edit every like-spelled member in the file,
 	// built-in .NET properties included (D10, issue #255).
-	if cursorOnMember(text, line, column) {
+	if cursorOnMember(text, line, column) || cursorOnStatementName(text, line, column) {
 		return nil
 	}
 
@@ -108,7 +108,7 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	if ctx := lexer.GetContextAtPosition(tokens, line, column); ctx == lexer.ContextString || ctx == lexer.ContextComment {
 		return nil
 	}
-	if cursorOnMember(text, line, column) {
+	if cursorOnMember(text, line, column) || cursorOnStatementName(text, line, column) {
 		return nil
 	}
 	if wordInKeywordOrOperatorToken(tokens, text, line, column) {
@@ -121,16 +121,16 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	}
 
 	// Find all references using scope-aware search (always include declaration)
-	locations := FindReferencesWithScope(text, line, column, uri, true, procedures, variables)
-	if len(locations) == 0 {
+	refs := findReferenceOccurrences(tokens, text, line, column, procedures, variables)
+	if len(refs.matches) == 0 || refs.conflictsWith(newName) {
 		return nil
 	}
 
-	// Convert locations to text edits
-	edits := make([]TextEdit, 0, len(locations))
-	for _, loc := range locations {
+	// Convert the occurrences to text edits
+	edits := make([]TextEdit, 0, len(refs.matches))
+	for _, o := range refs.matches {
 		edits = append(edits, TextEdit{
-			Range:   loc.Range,
+			Range:   o.Range,
 			NewText: newName,
 		})
 	}
@@ -140,6 +140,80 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 			uri: edits,
 		},
 	}
+}
+
+// RenameConflicts reports whether renaming the symbol at a 1-based
+// line/column to newName is refused because the name is already taken where
+// the symbol is used: the two would become one symbol. Rename answers no
+// edits then; the server uses this to say why.
+func RenameConflicts(text string, line, column int, newName string, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
+	if !isValidIdentifier(newName) {
+		return false
+	}
+	refs := findReferenceOccurrences(lexer.NewLexer(text).Tokenize(), text, line, column, procedures, variables)
+	return refs.conflictsWith(newName)
+}
+
+// conflictsWith reports whether newName already names another symbol of the
+// same kind in the subject's scope, or a parameter of a code block the
+// subject is used in. Changing only the case of the name never conflicts.
+func (r referenceSet) conflictsWith(newName string) bool {
+	if len(r.matches) == 0 {
+		return false
+	}
+	lower := strings.ToLower(newName)
+	if r.matches[0].lower == lower {
+		return false
+	}
+	for _, o := range r.matches {
+		if _, captured := o.blockParams[lower]; captured && symbolFamily(o.role) == familyVariable {
+			return true
+		}
+	}
+	for _, o := range r.all {
+		if o.lower != lower || o.binding != 0 {
+			continue
+		}
+		at := o.Range.Start.Line + 1
+		if r.scope != nil {
+			if at < r.scope.StartLine || at > r.scope.EndLine {
+				continue
+			}
+		} else if proc := parser.FindProcedureAtLine(r.procedures, at); proc != nil &&
+			symbolFamily(o.role) == familyVariable && declaresLocal(r.variables, proc, lower) && !r.usedIn(proc) {
+			// A local of a procedure the subject never appears in.
+			continue
+		}
+		if family := symbolFamily(o.role); family == r.family || r.family == familyNone && family == familyVariable {
+			return true
+		}
+	}
+	return false
+}
+
+// usedIn reports whether the subject occurs inside proc.
+func (r referenceSet) usedIn(proc *parser.ProcedureInfo) bool {
+	for _, o := range r.matches {
+		if at := o.Range.Start.Line + 1; at >= proc.StartLine && at <= proc.EndLine {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorOnStatementName reports whether the identifier at a 1-based
+// line/column names a label, a class, a :REGION or :BEGININLINECODE block,
+// or is part of an :INCLUDE or :INHERIT path. Other text refers to those by
+// name in ways no edit here can follow (`Branch("LABEL Done")`,
+// `GetRegion("Sql")`, the script a path names), so they are not renamed.
+func cursorOnStatementName(text string, line, column int) bool {
+	switch symbolFamily(roleAtTextPosition(text, line, column)) {
+	case familyLabel, familyModule, familyBlock:
+		return true
+	case familyClass:
+		return roleAtTextPosition(text, line, column) == parser.RoleClassName
+	}
+	return false
 }
 
 // isRenameableSymbol checks if the symbol at the given position can be renamed.

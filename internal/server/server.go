@@ -407,7 +407,7 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	delete(s.documentVersion, uri)
 
 	// Re-index from disk so the workspace index has the latest saved content
-	if s.workspaceIndex != nil {
+	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
 		s.workspaceIndex.ReindexAsync(uri)
 	}
 
@@ -416,8 +416,14 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 
 // handleDidSave handles document save.
 func (s *SSLServer) handleDidSave(context *glsp.Context, params *protocol.DidSaveTextDocumentParams) error {
+	uri := canonicalURI(params.TextDocument.URI)
+	// The file on disk is what other files dispatch to, and the next
+	// cross-file rename starts from its new procedure names.
+	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
+		s.workspaceIndex.ReindexAsync(uri)
+	}
 	// Re-validate on save
-	s.validateDocument(context, canonicalURI(params.TextDocument.URI))
+	s.validateDocument(context, uri)
 	return nil
 }
 
@@ -430,14 +436,16 @@ func (s *SSLServer) handleDidChangeWatchedFiles(context *glsp.Context, params *p
 		uri := canonicalURI(event.URI)
 		switch event.Type {
 		case protocol.FileChangeTypeCreated, protocol.FileChangeTypeChanged:
-			// Copies under dot-directories are never indexed (issue #255).
-			if s.workspaceIndex.InHiddenDir(uri) {
+			// Copies under dot-directories or outside the workspace are
+			// never indexed (issue #255).
+			if !s.workspaceIndex.Indexable(uri) {
 				continue
 			}
 			// Skip if file is currently open (open document is more
-			// up-to-date). Parsing runs on the background worker: a large
-			// checkout delivers thousands of events, and indexing them
-			// here would hold up every request behind them (issue #258).
+			// up-to-date; saving or closing it re-indexes). Parsing runs on
+			// the background worker: a large checkout delivers thousands of
+			// events, and indexing them here would hold up every request
+			// behind them (issue #258).
 			if _, open := s.documents.GetDocument(uri); !open {
 				s.workspaceIndex.ReindexAsync(uri)
 			}

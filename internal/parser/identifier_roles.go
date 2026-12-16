@@ -36,7 +36,26 @@ const (
 	RoleDeclaredName
 	// RoleProcedureName is the name in a `:PROCEDURE` header.
 	RoleProcedureName
+	// RoleLabelName is the name a `:LABEL` statement declares.
+	RoleLabelName
+	// RoleClassName is the name in a `:CLASS` header.
+	RoleClassName
+	// RoleModulePath is a word of an `:INCLUDE` or `:INHERIT` target.
+	RoleModulePath
+	// RoleBlockName is the name of a `:REGION` or `:BEGININLINECODE` block.
+	RoleBlockName
 )
+
+// statementNameRoles are the statements whose words are names of their own
+// kind, never a variable or a procedure of the file.
+var statementNameRoles = map[string]IdentifierRole{
+	"LABEL":           RoleLabelName,
+	"CLASS":           RoleClassName,
+	"INCLUDE":         RoleModulePath,
+	"INHERIT":         RoleModulePath,
+	"REGION":          RoleBlockName,
+	"BEGININLINECODE": RoleBlockName,
+}
 
 // String names the role for tests and debugging.
 func (r IdentifierRole) String() string {
@@ -53,6 +72,14 @@ func (r IdentifierRole) String() string {
 		return "declared"
 	case RoleProcedureName:
 		return "procedure"
+	case RoleLabelName:
+		return "label"
+	case RoleClassName:
+		return "class"
+	case RoleModulePath:
+		return "module"
+	case RoleBlockName:
+		return "block"
 	default:
 		return "unclassified"
 	}
@@ -78,8 +105,24 @@ func IdentifierRoles(tokens []lexer.Token) []IdentifierRole {
 	}
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
-		if t.Type != lexer.TokenKeyword ||
-			!strings.EqualFold(strings.TrimPrefix(t.Text, ":"), "PROCEDURE") {
+		if t.Type != lexer.TokenKeyword {
+			continue
+		}
+		keyword := strings.ToUpper(strings.TrimPrefix(t.Text, ":"))
+		if role, ok := statementNameRoles[keyword]; ok {
+			// The names end with the line as well as with the `;`: a
+			// statement still missing its terminator must not claim the
+			// words of the next one.
+			for j := i + 1; j < len(tokens) && tokens[j].Line == t.Line && tokens[j].Text != ";"; j++ {
+				// The lexer keeps a dotted tail (`.Util`) as one token that
+				// is no identifier; it is as much the name as the rest.
+				if tokens[j].Type == lexer.TokenIdentifier || tokens[j].Type == lexer.TokenUnknown {
+					roles[j] = role
+				}
+			}
+			continue
+		}
+		if keyword != "PROCEDURE" {
 			continue
 		}
 		end := statementEnd(tokens, i)

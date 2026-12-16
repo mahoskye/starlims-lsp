@@ -7,6 +7,8 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/server/index_freshness_test.go
+  - internal/providers/occurrences_test.go
   - internal/providers/identifier_roles_test.go
   - internal/providers/rename_test.go
   - internal/server/cross_file_test.go
@@ -81,6 +83,16 @@ history:
       `and`, `or` or `not` also rewrote the dotted token of that spelling
       (A26). The token under the cursor now decides, and a word match
       inside a keyword, literal or operator token is never an occurrence.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      Follows the reference search into code blocks and `?name?`
+      placeholders, and stays out of :REGION text, labels, module paths and
+      block names (A27, A28), which are not renameable themselves (A29). A
+      new name already in use where the symbol is used is refused (A30). A
+      procedure can be renamed again before its file is saved, and copies
+      outside the workspace or in dot-directories no longer make its callers
+      ambiguous (A31).
 issues: ["#43", "#125"]
 ---
 
@@ -117,6 +129,15 @@ issues: ["#43", "#125"]
   name, not a built-in class name, not `NIL`, and not
   `Me`/`Base`/`Constructor`; otherwise the rename MUST be rejected with no
   edits.
+- The new name MUST NOT already name another symbol of the same kind where
+  the renamed one is used: a variable in the same scope, a procedure of the
+  file, or a parameter of a code block that uses the variable. The two would
+  become one symbol. The server answers with an error that names the
+  conflict. Changing only the casing of a name is not a conflict.
+- Labels, class names, `:INCLUDE` / `:INHERIT` paths, and the names of
+  `:REGION` and `:BEGININLINECODE` blocks are not renameable: other text
+  refers to them by name (`Branch("LABEL Done")`, `GetRegion("Sql")`, a script
+  file) where no edit here reaches.
 - Edits MUST be scope-aware: renaming a local variable or parameter changes
   occurrences only within its declaring procedure; a same-named local in
   another procedure MUST NOT be touched. `:PUBLIC` variables, script-level
@@ -142,7 +163,9 @@ issues: ["#43", "#125"]
   search, which classifies each text match against the lexer tokens: comment
   matches are dropped, and string matches are dropped unless the string is
   the first argument of `DoProc`/`ExecFunction` (case-insensitive) and the
-  match spans the entire string content — the dispatch-target case above.
+  match spans the entire string content — the dispatch-target case above —
+  or the match is the variable of a `?name?` SQL placeholder, which
+  `SQLExecute` looks up by name: leaving it behind would break the query.
   A match inside a keyword, literal or operator token is dropped too:
   renaming a variable `t` leaves every `.T.` as it is.
 - Procedure renames extend cross-file: dotted `DoProc`/`ExecFunction`
@@ -198,6 +221,11 @@ issues: ["#43", "#125"]
 - A24: Given an emoji (one character, two UTF-16 code units) before an occurrence on the same line — in the current document, or in a closed caller file reached by a cross-file rename — when prepare-rename or rename runs, then the returned range and every edit start and end at the occurrence's UTF-16 offsets, not one unit early (issue #307).
 - A25: Given the cursor on any letter of `.T.`, `.F.`, `.AND.`, `.OR.` or `.NOT.` (either side of the letters, in any casing), when prepare-rename is invoked, then it is rejected, and a rename request at the same position produces no edits — `NIL` and `:IF` behave the same; a cursor at the end of `.NOT.` that is also the start of `bDone` in `.NOT.bDone` still renames `bDone` (issue #378).
 - A26: Given a variable spelled like the letters of a dotted token (`t`, `f`, `and`, `or`, `not`) used beside `.T.`, `.F.`, `.AND.`, `.OR.` and `.NOT.`, when the variable is renamed, then its declaration and uses are edited and no dotted token is — the result still compiles (issue #378).
+- A27: Given a variable used in a code block beside a like-named member and string (`{|o| o:Total + Total + Len("Total")}`), in `?Total?` placeholders, and spelled like a word of a `:REGION` payload, a label, and an `:INCLUDE` path, when the variable is renamed, then its declaration, uses and placeholders are edited and nothing else is.
+- A28: Given a procedure that declares a local of its own name, when it is renamed from its header, then the header and its `DoProc` targets are edited and the local is not.
+- A29: Given the cursor on a `:LABEL` name, a `:CLASS` name, a word of an `:INCLUDE` or `:INHERIT` path, or a `:REGION` or `:BEGININLINECODE` name, when prepare-rename or rename is invoked, then it is rejected and no edits are produced.
+- A30: Given a procedure with locals `sId` and `sName`, when `sId` is renamed to `sName` (any casing), then the request fails with an error and no edits; renaming it to `SID`, or to a name only another procedure uses, succeeds; renaming a variable to the parameter name of a code block that uses it fails.
+- A31: Given a procedure renamed in an open document, saved or not, when it is renamed again, then its dispatch sites in other files are still edited; given a copy of the file under a dot-directory or outside the workspace that was opened and closed, when the procedure is renamed, then its dispatch sites are still edited.
 
 ## Rationale
 

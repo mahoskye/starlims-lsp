@@ -75,6 +75,11 @@ func GetCodeActions(
 	if tokens == nil {
 		tokens = lexer.NewLexer(effectiveText).Tokenize()
 	}
+	// A data source can be SQL and still read as SSL, when comments hide the
+	// end of its header. SSL edits would rewrite the query (`t.a` to `t:a`).
+	if isDataSource && !inHybridSQLMode && hasBareSQLStatement(tokens) {
+		return nil
+	}
 	if ast == nil || procedures == nil {
 		p := parser.NewParser(tokens)
 		if ast == nil {
@@ -416,7 +421,7 @@ func buildDiagnosticFix(
 			return CodeAction{}, false
 		}
 		closeIdx := findMatchingDelimiter(tokens, openIdx, "(", ")")
-		if closeIdx < 0 {
+		if closeIdx < 0 || accessFollows(tokens, closeIdx) {
 			return CodeAction{}, false
 		}
 		return CodeAction{
@@ -484,17 +489,7 @@ func buildDiagnosticFix(
 		return buildDoProcInClassFix(d, text, tokens, tokIdx)
 
 	case CodeUnqualifiedFieldRead, CodeUnqualifiedFieldAssignment:
-		if tokIdx < 0 {
-			return CodeAction{}, false
-		}
-		insertPos := d.Range.Start
-		return CodeAction{
-			Title:       fmt.Sprintf("Qualify class field as 'Me:%s'", tokens[tokIdx].Text),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: Range{Start: insertPos, End: insertPos}, NewText: "Me:"}},
-		}, true
+		return buildQualifyFieldFix(d, tokens, procedures, tokIdx)
 
 	case CodePreferExitCase:
 		return buildPreferExitCaseFix(d, lines, docEOL, getTree())
@@ -529,7 +524,7 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 		return CodeAction{}, false
 	}
 	closeIdx := findMatchingDelimiter(tokens, openIdx, "(", ")")
-	if closeIdx < 0 {
+	if closeIdx < 0 || accessFollows(tokens, closeIdx) {
 		return CodeAction{}, false
 	}
 	className := strings.TrimSpace(unquoteSSLString(tokens[argTokIdx].Text))
@@ -540,6 +535,7 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 
 	nextIdx := nextSignificantToken(tokens, argTokIdx+1)
 	var newText string
+	keptFrom, keptTo := closeIdx, closeIdx // the arguments the rewrite copies
 	if nextIdx == closeIdx {
 		newText = canonicalClass + "{}"
 	} else if nextIdx >= 0 && tokens[nextIdx].Text == "," {
@@ -556,12 +552,16 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 		if afterArr != closeIdx {
 			return CodeAction{}, false
 		}
+		keptFrom, keptTo = arrOpen, arrClose
 		inner := strings.TrimSpace(sliceBetweenTokens(text, tokens[arrOpen], tokens[arrClose]))
 		newText = fmt.Sprintf("%s{%s}", canonicalClass, inner)
 	} else {
 		return CodeAction{}, false
 	}
 
+	if hasCommentBetween(tokens, calleeIdx, keptFrom, keptTo, closeIdx) {
+		return CodeAction{}, false
+	}
 	callRange := Range{
 		Start: tokenToRange(tokens[calleeIdx]).Start,
 		End:   tokenToRange(tokens[closeIdx]).End,
@@ -576,7 +576,7 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 }
 
 func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doProcIdx int) (CodeAction, bool) {
-	if doProcIdx < 0 || tokens[doProcIdx].Type != lexer.TokenIdentifier || !strings.EqualFold(tokens[doProcIdx].Text, "DoProc") {
+	if doProcIdx < 0 || tokens[doProcIdx].Type != lexer.TokenIdentifier || !strings.EqualFold(tokens[doProcIdx].Text, "DoProc") || isMemberName(tokens, doProcIdx) {
 		return CodeAction{}, false
 	}
 	openIdx := nextSignificantToken(tokens, doProcIdx+1)
@@ -598,6 +598,7 @@ func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doPr
 
 	nextIdx := nextSignificantToken(tokens, firstArg+1)
 	var newText string
+	keptFrom, keptTo := closeIdx, closeIdx // the arguments the rewrite copies
 	if nextIdx == closeIdx {
 		newText = fmt.Sprintf("Me:%s()", target)
 	} else if nextIdx >= 0 && tokens[nextIdx].Text == "," {
@@ -612,12 +613,16 @@ func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doPr
 		if nextSignificantToken(tokens, arrClose+1) != closeIdx {
 			return CodeAction{}, false
 		}
+		keptFrom, keptTo = arrOpen, arrClose
 		inner := strings.TrimSpace(sliceBetweenTokens(text, tokens[arrOpen], tokens[arrClose]))
 		newText = fmt.Sprintf("Me:%s(%s)", target, inner)
 	} else {
 		return CodeAction{}, false
 	}
 
+	if hasCommentBetween(tokens, doProcIdx, keptFrom, keptTo, closeIdx) {
+		return CodeAction{}, false
+	}
 	callRange := Range{
 		Start: tokenToRange(tokens[doProcIdx]).Start,
 		End:   tokenToRange(tokens[closeIdx]).End,
@@ -629,6 +634,107 @@ func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doPr
 		IsPreferred: true,
 		Edits:       []TextEdit{{Range: callRange, NewText: newText}},
 	}, true
+}
+
+// hasCommentBetween reports whether a comment lies between tokens from and
+// to but outside keptFrom..keptTo, where a rewrite of the call would drop it.
+func hasCommentBetween(tokens []lexer.Token, from, keptFrom, keptTo, to int) bool {
+	for i := from; i <= to; i++ {
+		if tokens[i].Type == lexer.TokenComment && (i < keptFrom || i > keptTo) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildQualifyFieldFix prefixes a class field with `Me:` at every bare use
+// in the method. Qualifying only the reported one splits the name in two: the
+// write would reach the field while the method's other uses still read the
+// local that the write no longer creates. It stays off source.fixAll because
+// the method then works on the field instead of a local.
+//
+// It is refused where `Me:name` cannot stand in for the bare name: a :FOR
+// loop variable, a use inside a code block, and a `?name?` placeholder.
+func buildQualifyFieldFix(d Diagnostic, tokens []lexer.Token, procedures []parser.ProcedureInfo, tokIdx int) (CodeAction, bool) {
+	if tokIdx < 0 || tokens[tokIdx].Type != lexer.TokenIdentifier {
+		return CodeAction{}, false
+	}
+	name := tokens[tokIdx].Text
+	method := parser.FindProcedureAtLine(procedures, tokens[tokIdx].Line)
+	if method == nil {
+		return CodeAction{}, false
+	}
+	plain := make(map[Position]int)
+	for i := range tokens {
+		if tokens[i].Type == lexer.TokenIdentifier {
+			plain[tokenToRange(tokens[i]).Start] = i
+		}
+	}
+	var edits []TextEdit
+	for _, o := range scanOccurrences(tokens) {
+		line := o.Range.Start.Line + 1
+		if o.lower != strings.ToLower(name) || o.binding != 0 || line < method.StartLine || line > method.EndLine {
+			continue
+		}
+		if family := symbolFamily(o.role); family != familyVariable && family != familyNone {
+			continue
+		}
+		i, isCode := plain[o.Range.Start]
+		if !isCode {
+			return CodeAction{}, false
+		}
+		if prev := prevSignificantToken(tokens, i-1); prev >= 0 && strings.EqualFold(tokens[prev].Text, ":FOR") {
+			return CodeAction{}, false
+		}
+		edits = append(edits, TextEdit{Range: Range{Start: o.Range.Start, End: o.Range.Start}, NewText: "Me:"})
+	}
+	if len(edits) == 0 {
+		return CodeAction{}, false
+	}
+	title := fmt.Sprintf("Qualify class field as 'Me:%s'", name)
+	if len(edits) > 1 {
+		title += fmt.Sprintf(" (%d uses in this method)", len(edits))
+	}
+	return CodeAction{
+		Title:       title,
+		Kind:        CodeActionKindQuickFix,
+		Diagnostics: []Diagnostic{d},
+		IsPreferred: false,
+		Edits:       edits,
+	}, true
+}
+
+// hasBareSQLStatement reports whether some statement is SQL text rather than
+// SSL: it opens with a query verb that a name, number or `*` follows, which
+// no SSL statement can.
+func hasBareSQLStatement(tokens []lexer.Token) bool {
+	opensStatement := true
+	for i, t := range tokens {
+		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
+			continue
+		}
+		if opensStatement && t.Type == lexer.TokenIdentifier {
+			switch strings.ToUpper(t.Text) {
+			case "SELECT", "WITH", "INSERT", "UPDATE", "DELETE":
+				next := nextSignificantToken(tokens, i+1)
+				if next >= 0 && (tokens[next].Type == lexer.TokenIdentifier ||
+					tokens[next].Type == lexer.TokenNumber || tokens[next].Text == "*") {
+					return true
+				}
+			}
+		}
+		opensStatement = t.Type == lexer.TokenPunctuation && t.Text == ";"
+	}
+	return false
+}
+
+// accessFollows reports whether a member access or subscript is applied to
+// the call that closes at closeIdx. A `Name{...}` literal cannot carry one
+// directly, so a call written that way has no brace form to offer.
+func accessFollows(tokens []lexer.Token, closeIdx int) bool {
+	next := nextSignificantToken(tokens, closeIdx+1)
+	return next >= 0 && (tokens[next].Text == "[" || strings.HasPrefix(tokens[next].Text, ":") && tokens[next].Text != ":=" ||
+		strings.HasPrefix(tokens[next].Text, "[") && tokens[next].Type == lexer.TokenString)
 }
 
 func buildPreferExitCaseFix(d Diagnostic, lines []string, docEOL string, tree []*SyntaxNode) (CodeAction, bool) {
@@ -671,7 +777,7 @@ func buildPreferExitCaseFix(d Diagnostic, lines []string, docEOL string, tree []
 			Title:       "Insert ':EXITCASE;'",
 			Kind:        CodeActionKindQuickFix,
 			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
+			IsPreferred: false, // Ends a multi-match block early: the author decides.
 			Edits:       []TextEdit{{Range: Range{Start: pos, End: pos}, NewText: " :EXITCASE;"}},
 		}, true
 	}
@@ -681,7 +787,7 @@ func buildPreferExitCaseFix(d Diagnostic, lines []string, docEOL string, tree []
 		Title:       "Insert ':EXITCASE;'",
 		Kind:        CodeActionKindQuickFix,
 		Diagnostics: []Diagnostic{d},
-		IsPreferred: true,
+		IsPreferred: false, // Ends a multi-match block early: the author decides.
 		Edits:       []TextEdit{{Range: Range{Start: pos, End: pos}, NewText: docEOL + indent + ":EXITCASE;"}},
 	}, true
 }
@@ -708,6 +814,17 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 	line := d.Range.Start.Line
 	if line < 0 || line >= len(lines) {
 		return CodeAction{}, false
+	}
+	// A size finding is about the whole file and is always reported on its
+	// first line, which no comment can precede: only the file form works.
+	if d.Code == CodeScriptSizeCeiling || d.Code == CodeScriptSizeReview {
+		return CodeAction{
+			Title:       fmt.Sprintf("Suppress '%s' in this file", d.Code),
+			Kind:        CodeActionKindQuickFix,
+			Diagnostics: []Diagnostic{d},
+			IsPreferred: false,
+			Edits:       []TextEdit{{NewText: fmt.Sprintf("/* @ssl-disable %s;%s", d.Code, docEOL)}},
+		}, true
 	}
 
 	// Never inject `/* @ssl-disable-next-line ...;` on an interior line of a
