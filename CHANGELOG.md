@@ -7,8 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Fixes from an audit of 0.34.0. No diagnostic slug or severity is added, removed
-or changed.
+## [0.35.0] - 2026-12-15
+
+The audit fixes release (#387, #388, #389, #390, #391, #392): defects found in
+an audit of 0.34.0, in rename, the code actions, SQL formatting, hover, inlay
+hints and the server itself, and editor features that now work inside code
+blocks. It is a minor release because formatted output changes (D18), so read
+**Formatting changes** first.
+
+No diagnostic slug or severity is added, removed or changed. On the production
+corpus, 240 false `comment_swallows_code` findings are gone by default, and 9
+false `unused_variable` findings with that check on. No finding is new.
+`--format` now exits 1 for input that is not UTF-8, which it used to damage.
+
+### Formatting changes
+
+On the production corpus, 501 of 6,228 files format differently from v0.34.0:
+2,734 lines become 1,490. Only SQL inside strings changes, and only its
+whitespace, line breaks and the casing of names. Formatting stays idempotent.
+
+- A string continued with `+` keeps its closing quote on the last line of the
+  text. This is most of the change (419 files).
+- `$`, `#` and `@` stay with the token they were written against, and bracketed
+  names and operators such as `=>` are not split.
+- Names after a `.` or `AS`, and `$name(...)`, keep the author's casing.
+- Queries on a temporary table (`#Work`) are formatted.
+
+Each is described under Fixed. To adopt them, reformat in one commit that
+contains nothing else and list it in `.git-blame-ignore-revs`.
 
 ### Changed
 - **Fix All only applies repairs that keep what the script does**
@@ -3644,7 +3670,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.32.0...v0.33.0
