@@ -1678,7 +1678,7 @@ func checkComplexSQLPlaceholders(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 
-		if !strings.EqualFold(token.Text, "SQLExecute") {
+		if !strings.EqualFold(token.Text, "SQLExecute") || isMemberName(tokens, i) {
 			continue
 		}
 
@@ -2061,7 +2061,7 @@ func unquotedPathTokens(tokens []lexer.Token) map[int]bool {
 			continue
 		}
 		upper := strings.ToUpper(token.Text)
-		if upper != "EXECFUNCTION" && upper != "DOPROC" {
+		if (upper != "EXECFUNCTION" && upper != "DOPROC") || isMemberName(tokens, i) {
 			continue
 		}
 		j := i + 1
@@ -2099,7 +2099,7 @@ func checkMissingQuotesInExecFunction(tokens []lexer.Token) []Diagnostic {
 
 		// Check if this is ExecFunction or DoProc
 		upper := strings.ToUpper(token.Text)
-		if upper != "EXECFUNCTION" && upper != "DOPROC" {
+		if (upper != "EXECFUNCTION" && upper != "DOPROC") || isMemberName(tokens, i) {
 			continue
 		}
 
@@ -5726,7 +5726,7 @@ func checkEmptyOptionalParamArrays(tokens []lexer.Token) []Diagnostic {
 		}
 
 		targetArgIndex, ok := targets[strings.ToUpper(token.Text)]
-		if !ok {
+		if !ok || isMemberName(tokens, i) {
 			continue
 		}
 
@@ -5782,7 +5782,7 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
-		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "Branch") {
+		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "Branch") || isMemberName(tokens, i) {
 			continue
 		}
 
@@ -6557,148 +6557,90 @@ func (f *nilFlowState) guarded(name string, idx int) bool {
 
 // nilConditionGuards reads an :IF/:WHILE condition starting at token
 // index start, through its terminating `;`. It returns the `;` index,
-// the variables the whole condition proves non-empty (a top-level
-// `.AND.` chain, no top-level `.OR.`, with an operand `!Empty(v)`,
-// `.NOT. Empty(v)`, or `v != NIL`), and, per later token index, the
-// variables proven by an earlier operand of the same `.AND.` chain —
-// `.AND.` short-circuits, so `!Empty(v) .AND. v:Prop` never reaches
-// `v:Prop` when v is empty (issue #304).
+// the variables the whole condition proves non-empty (an operand
+// `!Empty(v)`, `.NOT. Empty(v)`, or `v != NIL` that must hold for the
+// condition to hold), and, per later token index, the variables proven by
+// an earlier operand of the same `.AND.` chain — `.AND.` short-circuits, so
+// `!Empty(v) .AND. v:Prop` never reaches `v:Prop` when v is empty (issue
+// #304). Parentheses group without changing any of it.
 func nilConditionGuards(tokens []lexer.Token, start int) (int, map[string]bool, map[int]map[string]bool) {
+	end := start
+	for end < len(tokens) && (tokens[end].Type != lexer.TokenPunctuation || tokens[end].Text != ";") {
+		end++
+	}
+	cond, _ := parser.ParseExpression(tokens[:end], start)
+
 	inCond := map[int]map[string]bool{}
-	all := map[string]bool{}
-	chain := map[string]bool{}
-	hasOr := false
-	depth := 0
-	end := len(tokens)
-	operandStart := true
-	for j := start; j < len(tokens); j++ {
-		t := tokens[j]
-		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
-			continue
+	var walk func(e *parser.Expr, proven map[string]bool)
+	walk = func(e *parser.Expr, proven map[string]bool) {
+		if e == nil {
+			return
 		}
-		if t.Type == lexer.TokenPunctuation {
-			switch t.Text {
-			case "(", "[", "{":
-				depth++
-			case ")", "]", "}":
-				depth--
-			case ";":
-				if depth <= 0 {
-					end = j
-				}
-			}
-			if end == j {
-				break
-			}
+		if e.Kind == parser.ExprIdentifier && len(proven) > 0 {
+			inCond[e.Start] = proven
 		}
-		if depth == 0 && t.Type == lexer.TokenOperator {
-			switch strings.ToUpper(t.Text) {
-			case ".OR.":
-				hasOr = true
-				chain = map[string]bool{}
-				operandStart = true
-				continue
-			case ".AND.":
-				operandStart = true
-				continue
-			}
+		if e.Kind == parser.ExprBinary && strings.EqualFold(e.Op, ".AND.") && len(e.Children) == 2 {
+			walk(e.Children[0], proven)
+			walk(e.Children[1], unionNames(proven, provenNonEmpty(e.Children[0])))
+			return
 		}
-		atOperandStart := operandStart
-		operandStart = false
-		if depth == 0 && atOperandStart && t.Type != lexer.TokenPunctuation {
-			if name, next := nonEmptyOperand(tokens, j); name != "" {
-				chain[name] = true
-				all[name] = true
-				j = next - 1
-				continue
-			}
-		}
-		if t.Type == lexer.TokenIdentifier && len(chain) > 0 {
-			vars := make(map[string]bool, len(chain))
-			for name := range chain {
-				vars[name] = true
-			}
-			inCond[j] = vars
+		for _, child := range e.Children {
+			walk(child, proven)
 		}
 	}
-	if hasOr {
-		all = nil
-	}
-	return end, all, inCond
+	walk(cond, nil)
+	return end, provenNonEmpty(cond), inCond
 }
 
-// nonEmptyOperand matches a non-emptiness test starting at token index
-// idx — `!Empty(v)`, `.NOT. Empty(v)`, `v != NIL` (or `<>`, `#`, and
-// with NIL first) — and returns the upper-cased variable and the index
-// just past the operand, or "" when the tokens are anything else.
-func nonEmptyOperand(tokens []lexer.Token, idx int) (string, int) {
-	sig := func(from int) int { return nextSignificantTokenIndex(tokens, from) }
-	isNil := func(k int) bool {
-		return k >= 0 && strings.EqualFold(tokens[k].Text, "NIL") &&
-			(tokens[k].Type == lexer.TokenIdentifier || tokens[k].Type == lexer.TokenKeyword)
+// provenNonEmpty returns the upper-cased names of the variables that cannot
+// be empty when e is true.
+func provenNonEmpty(e *parser.Expr) map[string]bool {
+	e = unwrapGroup(e)
+	if e == nil {
+		return nil
 	}
-	isNotEqual := func(k int) bool {
-		if k < 0 || tokens[k].Type != lexer.TokenOperator {
-			return false
-		}
-		switch tokens[k].Text {
+	switch {
+	case e.Kind == parser.ExprBinary && len(e.Children) == 2:
+		left, right := unwrapGroup(e.Children[0]), unwrapGroup(e.Children[1])
+		switch strings.ToUpper(e.Op) {
+		case ".AND.":
+			return unionNames(provenNonEmpty(left), provenNonEmpty(right))
 		case "!=", "<>", "#":
-			return true
+			if isNilExpr(left) {
+				left, right = right, left
+			}
+			if isNilExpr(right) && left != nil && left.Kind == parser.ExprIdentifier {
+				return map[string]bool{strings.ToUpper(left.Name): true}
+			}
 		}
-		return false
-	}
-	bareIdent := func(k int) bool {
-		return k >= 0 && tokens[k].Type == lexer.TokenIdentifier && !strings.EqualFold(tokens[k].Text, "NIL")
-	}
-	// operandEnds requires the operand to finish at a top-level `.AND.`,
-	// `.OR.`, `)` or the statement's `;`, so `v != NIL + x` is not read
-	// as a test.
-	operandEnds := func(k int) bool {
-		if k < 0 {
-			return true
+	case e.Kind == parser.ExprUnary && len(e.Children) == 1 && (e.Op == "!" || strings.EqualFold(e.Op, ".NOT.")):
+		call := unwrapGroup(e.Children[0])
+		if call == nil || call.Kind != parser.ExprCall || len(call.Children) != 2 ||
+			call.Children[0].Kind != parser.ExprIdentifier || !strings.EqualFold(call.Children[0].Name, "Empty") {
+			return nil
 		}
-		t := tokens[k]
-		if t.Type == lexer.TokenOperator {
-			u := strings.ToUpper(t.Text)
-			return u == ".AND." || u == ".OR."
+		if arg := unwrapGroup(call.Children[1]); arg != nil && arg.Kind == parser.ExprIdentifier {
+			return map[string]bool{strings.ToUpper(arg.Name): true}
 		}
-		return t.Type == lexer.TokenPunctuation && (t.Text == ";" || t.Text == ")")
 	}
+	return nil
+}
 
-	t := tokens[idx]
-	if t.Type == lexer.TokenOperator && (t.Text == "!" || strings.EqualFold(t.Text, ".NOT.")) {
-		fn := sig(idx + 1)
-		open := sig(fn + 1)
-		if fn < 0 || open < 0 || !strings.EqualFold(tokens[fn].Text, "Empty") ||
-			tokens[open].Type != lexer.TokenPunctuation || tokens[open].Text != "(" {
-			return "", idx + 1
-		}
-		v := sig(open + 1)
-		closeIdx := sig(v + 1)
-		if !bareIdent(v) || closeIdx < 0 || tokens[closeIdx].Type != lexer.TokenPunctuation || tokens[closeIdx].Text != ")" {
-			return "", idx + 1
-		}
-		if !operandEnds(sig(closeIdx + 1)) {
-			return "", idx + 1
-		}
-		return strings.ToUpper(tokens[v].Text), closeIdx + 1
+func unionNames(a, b map[string]bool) map[string]bool {
+	if len(a) == 0 {
+		return b
 	}
-	if bareIdent(idx) {
-		op := sig(idx + 1)
-		n := sig(op + 1)
-		if isNotEqual(op) && isNil(n) && operandEnds(sig(n+1)) {
-			return strings.ToUpper(t.Text), n + 1
-		}
-		return "", idx + 1
+	if len(b) == 0 {
+		return a
 	}
-	if isNil(idx) {
-		op := sig(idx + 1)
-		v := sig(op + 1)
-		if isNotEqual(op) && bareIdent(v) && operandEnds(sig(v+1)) {
-			return strings.ToUpper(tokens[v].Text), v + 1
-		}
+	out := make(map[string]bool, len(a)+len(b))
+	for name := range a {
+		out[name] = true
 	}
-	return "", idx + 1
+	for name := range b {
+		out[name] = true
+	}
+	return out
 }
 
 func nextSignificantTokenIndex(tokens []lexer.Token, start int) int {
@@ -7496,7 +7438,7 @@ func checkNestedIIF(tokens []lexer.Token) []Diagnostic {
 		if token.Type != lexer.TokenIdentifier {
 			continue
 		}
-		if !strings.EqualFold(token.Text, "IIF") {
+		if !strings.EqualFold(token.Text, "IIF") || isMemberName(tokens, i) {
 			continue
 		}
 		// Check this is a function call (followed by `(`)
@@ -7516,7 +7458,7 @@ func checkNestedIIF(tokens []lexer.Token) []Diagnostic {
 					break
 				}
 			}
-			if parenDepth > 0 && tokens[j].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[j].Text, "IIF") {
+			if parenDepth > 0 && tokens[j].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[j].Text, "IIF") && !isMemberName(tokens, j) {
 				// Check it's a call
 				nIdx := nextSignificantTokenIndex(tokens, j+1)
 				if nIdx >= 0 && tokens[nIdx].Text == "(" && !reported[j] {
@@ -7990,7 +7932,7 @@ func checkSQLConcatenationInjection(tokens []lexer.Token, calls []parser.CallSit
 	var diagnostics []Diagnostic
 
 	for _, call := range calls {
-		if !constants.IsSQLFunction(strings.ToUpper(call.Name)) {
+		if call.Qualified() || !constants.IsSQLFunction(strings.ToUpper(call.Name)) {
 			continue
 		}
 		args := call.EffectiveArgs()
@@ -8423,7 +8365,7 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 	}
 
 	for i, token := range tokens {
-		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "LimsTypeEx") {
+		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "LimsTypeEx") || isMemberName(tokens, i) {
 			continue
 		}
 		openIdx := nextSignificantTokenIndex(tokens, i+1)
@@ -8478,11 +8420,12 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 // sqlCallFirstArgStrings iterates call sites of the recognized embedded-SQL
 // functions (SQLExecute plus the positional family) and yields the string
 // tokens that make up each call's first argument — including the pieces of a
-// concatenated SQL string. yield receives the call's function-name token
+// concatenated SQL string. A like-named method of an object (`oDb:RunSQL(...)`)
+// is not one of those functions (DECISIONS.md D10). yield receives the call's function-name token
 // index and the string token index.
 func sqlCallFirstArgStrings(tokens []lexer.Token, funcFilter func(string) bool, yield func(callIdx, strIdx int)) {
 	for i, token := range tokens {
-		if token.Type != lexer.TokenIdentifier || !funcFilter(strings.ToUpper(token.Text)) {
+		if token.Type != lexer.TokenIdentifier || !funcFilter(strings.ToUpper(token.Text)) || isMemberName(tokens, i) {
 			continue
 		}
 		openIdx := nextSignificantTokenIndex(tokens, i+1)
@@ -8837,7 +8780,7 @@ func checkSpacedSkipCommas(tokens []lexer.Token, trailing []skipCommaRun) []Diag
 // follows a `*/` inside a comment token, if any. It is what the comment
 // swallowed past the point the author thought it ended.
 func codeAfterCStyleCloser(commentText string) (string, bool) {
-	idx := strings.Index(commentText, "*/")
+	idx := cStyleCloserIndex(commentText)
 	if idx < 0 {
 		return "", false
 	}
@@ -8866,6 +8809,23 @@ func codeAfterCStyleCloser(commentText string) (string, bool) {
 	return "", false
 }
 
+// cStyleCloserIndex returns the index of the first `*/` in a comment's text
+// that its author can have meant as a closer, or -1. The `*/` in `/*/` is
+// not one: its `*` belongs to the `/*` before it. A line commented out with
+// `/*/`, or commented out again (`/*/*/* code;`), holds only those.
+func cStyleCloserIndex(text string) int {
+	for from := 0; ; {
+		i := strings.Index(text[from:], "*/")
+		if i < 0 {
+			return -1
+		}
+		if i += from; i == 0 || text[i-1] != '/' {
+			return i
+		}
+		from = i + 1
+	}
+}
+
 func checkCStyleCommentClosers(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
@@ -8873,8 +8833,8 @@ func checkCStyleCommentClosers(tokens []lexer.Token) []Diagnostic {
 		if token.Type != lexer.TokenComment {
 			continue
 		}
-		text := strings.TrimRight(strings.TrimSpace(token.Text), ";")
-		if strings.HasSuffix(strings.TrimRight(text, " \t"), "*/") {
+		text := strings.TrimRight(strings.TrimRight(strings.TrimSpace(token.Text), ";"), " \t")
+		if strings.HasSuffix(text, "*/") && cStyleCloserIndex(text) >= 0 {
 			// `/* ... */;` — the `*/` is the last thing before the real
 			// terminator, so it is inert text and nothing is hidden.
 			diagnostics = append(diagnostics, Diagnostic{

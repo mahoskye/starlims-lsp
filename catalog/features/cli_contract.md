@@ -61,6 +61,9 @@ history:
       each such byte with U+FFFD and exit 0, so --write destroyed the
       accented text of a Windows-1252 script. --write also replaces the
       file in one step, so a failed write no longer truncates it.
+      `--format` rejects a number with anything after it (A18): `4abc`
+      and `4.9` were read as 4. It also exits 1 when its output cannot
+      be written (A19); it exited 0 with the output cut off.
 issues: []
 ---
 
@@ -194,7 +197,7 @@ inputs are still validated.
 | Code | --validate | --format |
 |------|------------|----------|
 | 0 | Every object is `valid` | Success; with `--check`, every input is already formatted |
-| 1 | At least one object is not `valid` (including unreadable inputs). The JSON is still written | An input could not be read or written, is not UTF-8, or `--check` found one to change |
+| 1 | At least one object is not `valid` (including unreadable inputs). The JSON is still written | An input could not be read or written, or is not UTF-8, the output could not be written, or `--check` found one to change |
 | 2 | Usage error: unknown flag, no inputs. Nothing on stdout | Usage error: unknown flag, bad flag value, conflicting modes, no inputs |
 
 **Why the version is on each object.** The document's top level is an
@@ -323,6 +326,8 @@ baseline whenever any of the three rules changes.
 - A15: Given `--ds` and a file argument without a data-source extension, when the file is validated, then it is classified as a data-source document exactly as a `.ds` file would be — `--ds` applies to every input in the run, not only stdin.
 - A16: Given a dash-prefixed first argument that is not a mode, `--help`/`-h`, `--version`/`-v`, `--stdio`, or `--clientProcessId[=<pid>]` (for example `--valdiate`, or `--strict` without `--validate`), when the binary starts, then it exits 2 with an error on stderr naming the argument and writes nothing to stdout — it never starts the language server; given no arguments, `--stdio`, or `--clientProcessId`, the language server starts.
 - A17: Given `--format` input that is not UTF-8 (an invalid byte sequence, or a NUL byte), from a file or stdin and in any mode, when the run completes, then that input is left untouched and nothing is written to stdout for it, an error naming it is on stderr, the other inputs are still processed, and the exit code is 1.
+- A18: Given `--indent-size` or `--max-line-length` with a value that is not entirely an integer (`4abc`, `4.9`, `90px`), when `--format` starts, then it exits 2 naming the flag.
+- A19: Given `--format` writing to stdout, from files or `--stdin`, when the output cannot be written (a full disk), then it reports the error on stderr and exits 1.
 
 ## Rationale
 

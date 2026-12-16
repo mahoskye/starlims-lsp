@@ -15,6 +15,7 @@ spec_options:
 tests:
   - internal/providers/datasource_sql_content_test.go
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-08-28
     ref: "issue #220 (formatting-review info-tier proposals)"
@@ -37,6 +38,12 @@ history:
       +86 sql_comma_join, +164 sql_select_star, +16
       sql_inconsistent_alias, +1 sql_dialect_mix; no unicode or collate
       findings.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A string passed to a method of an object that shares a SQL
+      function's name (`oX:RunSQL(...)`) is no longer read as that
+      function's SQL.
 issues: []
 ---
 
@@ -53,6 +60,8 @@ concatenation is a fragment, not a statement, so it is left to
 
 It must NOT flag:
 
+- a string passed to a method of an object that shares a SQL function's
+  name (`oLog:RunSQL("...")`) — it is not the built-in function (D10);
 - anything when the info tier is off — the default (all seven SQL
   advisories are tier-gated);
 - ANSI `LEFT`/`RIGHT JOIN` — the suggested form;

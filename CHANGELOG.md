@@ -99,6 +99,33 @@ or changed.
   one procedure gave its members to a like-named object in another.
 - **Hover works inside a code block** (A30). Its parameters show as
   `code block parameter`.
+- **A method that shares a built-in's name is no longer read as the
+  built-in.** `oRunner:DoProc(...)`, `oLog:RunSQL("..." + sName)`,
+  `oCalc:IIF(...)` and the like drew `branch_target_label`,
+  `invalid_limstypeex_comparison`, `sql_injection`,
+  `execfunction_missing_quotes`, `empty_optional_param_array`,
+  `nested_iif`, `complex_sql_placeholder`, `sql_literal_splice` and the
+  SQL advisories.
+- **`comment_swallows_code` no longer reports lines commented out with
+  `/*/` or `/*/*`.** The `*/` inside `/*/` was taken for a close. On the
+  production corpus this was 240 of the rule's 248 findings; the 8 left
+  all hold a real `*/`. `c_style_comment_closer` likewise leaves `/*/;`
+  alone.
+- **`nil_method_call` sees guards in parentheses**: `:IF (!Empty(oRow));`
+  and `(oRow != NIL) .AND. (oRow:Name == "a")`.
+- **Range formatting keeps the indentation of lines that close a block
+  opened above the range.** `:ENDIF;` and the statements after it were
+  pushed in to the indentation of the first selected line. Of 36,960
+  random ranges of already formatted corpus code, 4,084 changed before
+  and 2 do now.
+- **SQL on a temporary table (`FROM #Work`, `INTO ##Shared`) is formatted.**
+  It was not recognized as SQL.
+- **A procedure whose name is on the line after `:PROCEDURE` is found.** It
+  was missing from the outline, hover, folding and go to definition.
+- **`--format` rejects a malformed number** (`--indent-size 4abc`,
+  `--max-line-length 90px`) with exit code 2; it read the leading digits.
+  It exits 1 when its output cannot be written, where it exited 0 with the
+  output cut off.
 
 ## [0.34.0] - 2026-12-15
 

@@ -14,6 +14,7 @@ spec_options:
   include_info_diagnostics: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-08-28
     ref: "issue #220 (formatting-review info-tier proposals)"
@@ -30,6 +31,12 @@ history:
       hid every other SQL advisory on that string. Authority style_only ->
       advisory (style guide prevent_sql_injection). The deliberate double
       emission with sql_injection is now stated. Corpus count unchanged.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A string passed to a method of an object that shares a SQL
+      function's name (`oX:RunSQL(...)`) is no longer read as that
+      function's SQL.
 issues: []
 ---
 
@@ -53,6 +60,8 @@ the spliced value is provably safe.
 
 It must NOT flag:
 
+- a string passed to a method of an object that shares a SQL function's
+  name (`oLog:RunSQL("...")`) — it is not the built-in function (D10);
 - anything when the info tier is off — the default (all seven SQL
   advisories are tier-gated);
 - balanced literals (`where kind = 'A'`) — complete in one string;

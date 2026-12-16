@@ -45,6 +45,18 @@ type FormattingOptions struct {
 	// alignCap overrides alignCap's half-the-limit default; range
 	// formatting sets it from the configured limit before narrowing it.
 	alignCap int
+	// start is the block structure the text is already inside of; range
+	// formatting sets it from the code above the range.
+	start blockDepth
+}
+
+// blockDepth is where a statement sits in the block structure, as the token
+// formatter tracks it.
+type blockDepth struct {
+	indent          int
+	inProcedure     bool
+	inErrorHandler  bool // Tracks :ERROR scope-based handler for indent
+	errorBodyIndent int  // indent level of the :ERROR / :RESUME body
 }
 
 // DefaultFormattingOptions returns default formatting options.
@@ -209,13 +221,28 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	for l, v := range planUnparsed(docTokens).verbatimLines(docTokens, len(lines)) {
 		docMask[l] = docMask[l] || v
 	}
-	var codeLines []string
+	firstCodeLine := -1
 	for i, line := range rangeLines {
-		if !docMask[startLine+i] {
-			codeLines = append(codeLines, line)
+		if !docMask[startLine+i] && strings.TrimSpace(line) != "" {
+			firstCodeLine = startLine + i
+			break
 		}
 	}
-	baseIndent := detectBaseIndent(codeLines)
+	// The range is laid out from the depth it has in the document, so a
+	// `:ENDIF` in it steps back out of a block opened above it. The base
+	// indent is only what the first line has beyond that depth.
+	var baseIndent, depthIndent string
+	var start blockDepth
+	var levels int
+	if firstCodeLine >= 0 {
+		at, depth := depthAtLines(docTokens, startLine+1, firstCodeLine+1)
+		baseIndent, depthIndent, levels = splitIndent(leadingIndentString(lines[firstCodeLine]), depth, opts)
+		// A first line indented less than its depth keeps its place, and
+		// the lines after it are laid out from there.
+		start = at
+		start.indent -= depth - levels
+		start.errorBodyIndent -= depth - levels
+	}
 	// The one line widening cannot anchor: the document's first code line
 	// led by a binary operator or a comma. The formatter gives it a continuation
 	// level of its own, which the base indent already holds (issue #325,
@@ -258,6 +285,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	// get back, in columns — the unit both the SSL fit test and the SQL
 	// engine count indentation in (issues #325, #327).
 	rangeOpts := opts
+	rangeOpts.start = start
 	// The alignment cap follows the configured limit, not the narrowed
 	// one, so a range aligns exactly where a full format does.
 	rangeOpts.alignCap = alignCap(opts)
@@ -280,6 +308,11 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	for l, v := range planUnparsed(outTokens).verbatimLines(outTokens, len(formattedLines)) {
 		outMask[l] = outMask[l] || v
 	}
+	// The levels the first line had are written back as it wrote them. A
+	// line that steps out of its block takes fewer; a continuation line as
+	// many as its statement, for the spaces after those are alignment.
+	starts := statementStartLines(outTokens, len(formattedLines))
+	lineLevels := 0
 	reindentedLines := make([]string, 0, len(formattedLines))
 	for i, line := range formattedLines {
 		if outMask[i] {
@@ -287,7 +320,15 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 		} else if strings.TrimSpace(line) == "" {
 			reindentedLines = append(reindentedLines, "")
 		} else {
-			reindentedLines = append(reindentedLines, baseIndent+line)
+			if n := indentLevels(line, levels, opts); starts[i] || n < lineLevels {
+				lineLevels = n
+			}
+			own := depthIndent
+			if lineLevels < levels {
+				own = indentPrefix(depthIndent, lineLevels*opts.IndentSize, opts)
+			}
+			line = line[lineLevels*len(oneIndentLevel(opts)):]
+			reindentedLines = append(reindentedLines, baseIndent+own+line)
 		}
 	}
 
@@ -527,60 +568,64 @@ func widenRangeToTokens(tokens []lexer.Token, startLine, endLine int) (int, int)
 	return startLine, endLine
 }
 
-// detectBaseIndent detects the common base indentation of the given lines.
-// When the lines mix tabs and spaces the common byte prefix collapses to ""
-// and the whole selection used to be re-anchored at column 0 (issue #98);
-// the first non-blank line's indent is the fallback anchor so the block
-// stays where it sits (feature.formatting A2).
-func detectBaseIndent(lines []string) string {
-	var baseIndent, firstIndent string
-	first := true
-
-	for _, line := range lines {
-		// Skip empty lines
-		if strings.TrimSpace(line) == "" {
-			continue
+// splitIndent splits a line's indentation into the base before its block
+// structure and the part that stands for the structure, with the number of
+// levels that part holds: depth, or fewer when the line is indented less
+// than that. Widths are measured in columns, so tabs and spaces may mix
+// (issue #98).
+func splitIndent(indent string, depth int, opts FormattingOptions) (base, depthIndent string, levels int) {
+	size := max(1, opts.IndentSize)
+	width := visualWidth(indent, opts)
+	if width < depth*size {
+		levels = min(depth, (width+size/2)/size)
+		if width != levels*size {
+			indent = strings.Repeat(oneIndentLevel(opts), levels)
 		}
-
-		// Extract leading whitespace
-		indent := ""
-		for _, r := range line {
-			if r == ' ' || r == '\t' {
-				indent += string(r)
-			} else {
-				break
-			}
-		}
-
-		if first {
-			baseIndent = indent
-			firstIndent = indent
-			first = false
-		} else {
-			// Find common prefix
-			baseIndent = commonPrefix(baseIndent, indent)
-		}
+		return "", indent, levels
 	}
-
-	if baseIndent == "" {
-		return firstIndent
-	}
-	return baseIndent
+	base = indentPrefix(indent, width-depth*size, opts)
+	return base, indent[len(base):], depth
 }
 
-// commonPrefix returns the common prefix of two strings.
-func commonPrefix(a, b string) string {
-	minLen := len(a)
-	if len(b) < minLen {
-		minLen = len(b)
+// indentPrefix returns the longest prefix of an indentation that is at most
+// width columns wide.
+func indentPrefix(indent string, width int, opts FormattingOptions) string {
+	end := 0
+	for end < len(indent) && visualWidth(indent[:end+1], opts) <= width {
+		end++
 	}
+	return indent[:end]
+}
 
-	for i := 0; i < minLen; i++ {
-		if a[i] != b[i] {
-			return a[:i]
+// indentLevels counts the indentation levels a line starts with, up to most.
+func indentLevels(line string, most int, opts FormattingOptions) int {
+	unit := oneIndentLevel(opts)
+	n := 0
+	for n < most && unit != "" && strings.HasPrefix(line, unit) {
+		line = line[len(unit):]
+		n++
+	}
+	return n
+}
+
+// statementStartLines marks the 0-based lines whose first token begins a
+// statement or is a comment. The others continue the statement above.
+func statementStartLines(tokens []lexer.Token, nLines int) []bool {
+	starts := make([]bool, nLines)
+	line, afterEnd := 0, true
+	for _, t := range tokens {
+		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenEOF {
+			continue
+		}
+		if t.Line > line && t.Line <= nLines {
+			starts[t.Line-1] = afterEnd || t.Type == lexer.TokenComment
+		}
+		line = t.Line + strings.Count(t.Text, "\n")
+		if t.Type != lexer.TokenComment {
+			afterEnd = t.Text == ";"
 		}
 	}
-	return a[:minLen]
+	return starts
 }
 
 // removeIndent removes the specified indentation prefix from a line.
@@ -592,15 +637,14 @@ func removeIndent(line, indent string) string {
 }
 
 type formatState struct {
-	builder               *strings.Builder
-	opts                  FormattingOptions
-	indent                int
+	builder *strings.Builder
+	opts    FormattingOptions
+	blockDepth
 	lineStart             bool
 	prevToken             lexer.Token
 	lastNonWSToken        lexer.Token
 	beforeLastNonWS       lexer.Token // the code token before lastNonWSToken
 	prevKeyword           string
-	inProcedure           bool
 	afterEndProc          bool
 	afterEndRegion        bool
 	currentLineLen        int
@@ -628,8 +672,6 @@ type formatState struct {
 	// #351).
 	unparsed              unparsedPlan
 	pendingStatementBreak bool
-	inErrorHandler        bool // Tracks :ERROR scope-based handler for indent
-	errorBodyIndent       int  // indent level of the :ERROR / :RESUME body
 	// commentBlockStart is the builder offset where the current run of
 	// standalone comment lines began, or -1 when the output does not
 	// currently end in such a run. A blank line or any non-comment content
@@ -670,6 +712,7 @@ func newFormatState(opts FormattingOptions) *formatState {
 	return &formatState{
 		builder:           &strings.Builder{},
 		opts:              opts,
+		blockDepth:        opts.start,
 		lineStart:         true,
 		sqlFormatter:      NewSQLFormatter(sqlOptsFor(opts)),
 		commentBlockStart: -1,
@@ -1609,18 +1652,52 @@ func (s *formatState) writeTokenWithSQLFormatting(token lexer.Token) bool {
 	return true
 }
 
-func (s *formatState) finalizeToken(token lexer.Token) {
-	if token.Type == lexer.TokenKeyword {
-		s.prevKeyword = strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
-		if constants.IsBlockStartKeyword(s.prevKeyword) {
-			s.indent++
-		}
-		// :ERROR and :RESUME are scope-based — indent body after them
-		if (s.prevKeyword == "ERROR" || s.prevKeyword == "RESUME") && !s.keywordInExpression() {
-			s.indent++
-			s.errorBodyIndent = s.indent
-		}
+// indentAfterKeyword raises the depth for the body a keyword opens.
+func (s *formatState) indentAfterKeyword(token lexer.Token) {
+	if token.Type != lexer.TokenKeyword {
+		return
 	}
+	s.prevKeyword = strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
+	if constants.IsBlockStartKeyword(s.prevKeyword) {
+		s.indent++
+	}
+	// :ERROR and :RESUME are scope-based — indent body after them
+	if (s.prevKeyword == "ERROR" || s.prevKeyword == "RESUME") && !s.keywordInExpression() {
+		s.indent++
+		s.errorBodyIndent = s.indent
+	}
+}
+
+// depthAtLines replays the block structure of a document's tokens and
+// returns where the code stands before the 1-based line start, and the depth
+// the first statement on line first or later is written at.
+func depthAtLines(tokens []lexer.Token, start, first int) (at blockDepth, firstIndent int) {
+	s := newFormatState(FormattingOptions{})
+	s.tokens = tokens
+	started := false
+	for i, token := range tokens {
+		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment && token.Line < first {
+			continue
+		}
+		if !started && token.Line >= start {
+			at, started = s.blockDepth, true
+		}
+		s.tokenIndex = i
+		s.updateForKeyword(token)
+		if token.Line >= first {
+			return at, s.indent
+		}
+		s.indentAfterKeyword(token)
+		s.lastNonWSToken = token
+	}
+	if !started {
+		at = s.blockDepth
+	}
+	return at, s.indent
+}
+
+func (s *formatState) finalizeToken(token lexer.Token) {
+	s.indentAfterKeyword(token)
 
 	if token.Text == ";" {
 		s.pendingStatementBreak = true

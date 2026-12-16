@@ -183,6 +183,9 @@ history:
       casing after a `.` or AS. A string continued with `+` got a line
       break before its closing quote, which split `"... FROM log_" +
       sYear` in two. Prose and SPARQL that passed for SQL is left alone.
+      `#Work` and `##Shared` are read as one name. A query whose first
+      table was a temporary table was not detected as SQL and kept its
+      layout.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -254,7 +257,8 @@ are considered. Within the exception:
   more prose all disqualify the string (issue #82). So does punctuation
   SQL does not have: a lone `?` written against a bare name
   (`Delete from cart?`), a `.` followed by an operator other than `*`
-  (`Select item. - first`), and `{?` (SPARQL).
+  (`Select item. - first`), and `{?` (SPARQL). A T-SQL temporary
+  table (`#Work`, `##Shared`) is a table name like any other.
 - Within a known SQL function call, only the SQL argument (position 0) is
   ever a candidate — friendly names, LSearch default values, and parameter
   arrays are byte-preserved even when they look like SQL (issue #82).
@@ -825,6 +829,29 @@ bOk := RunSQL("
             tgt.status = src.status
         DELETE WHERE tgt.status = 'X'
             AND tgt.cnt = 0
+");
+```
+
+A query on a temporary table is SQL like any other:
+
+### Before
+
+```ssl
+:DECLARE aRows;
+aRows := SQLExecute("select ORDNO, STATUS from #Work where STATUS = 'Logged' and ORDNO <> 'X' and OWNER = ?sOwner?");
+```
+
+### After
+
+```ssl
+:DECLARE aRows;
+
+aRows := SQLExecute("
+    SELECT ORDNO, STATUS
+    FROM #Work
+    WHERE STATUS = 'Logged'
+      AND ORDNO <> 'X'
+      AND OWNER = ?sOwner?
 ");
 ```
 

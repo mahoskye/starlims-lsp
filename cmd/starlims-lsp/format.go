@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/providers"
@@ -62,7 +63,10 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			return exitOK
 		}
-		fmt.Fprint(stdout, formatted)
+		if _, err := io.WriteString(stdout, formatted); err != nil {
+			fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+			return exitFinding
+		}
 		return exitOK
 	}
 
@@ -95,13 +99,20 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "formatted %s\n", filePath)
 			}
 		default:
+			var err error
 			if i > 0 {
-				fmt.Fprintln(stdout)
+				_, err = fmt.Fprintln(stdout)
 			}
 			if len(opts.files) > 1 {
 				fmt.Fprintf(stderr, "==> %s <==\n", filePath)
 			}
-			fmt.Fprint(stdout, formatted)
+			if err == nil {
+				_, err = io.WriteString(stdout, formatted)
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+				return exitFinding
+			}
 		}
 	}
 
@@ -219,8 +230,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 			if err != nil {
 				return opts, err
 			}
-			n := 0
-			if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n < 1 {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
 				return opts, fmt.Errorf("--indent-size must be a positive integer")
 			}
 			opts.fmt.IndentSize = n
@@ -229,8 +240,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 			if err != nil {
 				return opts, err
 			}
-			n := -1
-			if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n < 0 {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
 				return opts, fmt.Errorf("--max-line-length must be a non-negative integer (0 disables wrapping)")
 			}
 			opts.fmt.MaxLineLength = n
@@ -286,7 +297,8 @@ func printFormatHelp(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit codes:")
 	fmt.Fprintln(w, "  0 - Success (with --check: every input is already formatted)")
-	fmt.Fprintln(w, "  1 - An input could not be read (or is not UTF-8) or written, or --check found one to change")
+	fmt.Fprintln(w, "  1 - An input could not be read (or is not UTF-8) or written, the output could not")
+	fmt.Fprintln(w, "      be written, or --check found one to change")
 	fmt.Fprintln(w, "  2 - Usage error (unknown flag, bad value, conflicting modes, no inputs)")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Data sources (.ds/.ds.txt files, or any input under --ds) whose content")
