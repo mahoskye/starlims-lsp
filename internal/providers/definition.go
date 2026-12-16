@@ -43,7 +43,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 	// to consult (issue #184). Without it, `oRec:sName` jumped to a local
 	// variable named sName, and a variable jumped to a like-named
 	// procedure because procedures were searched first.
-	cursorRole := roleAtTextPosition(text, line-1, column-1)
+	cursorRole := roleAtTextPosition(text, line, column)
 	if cursorRole == parser.RoleMember {
 		// A property or method belongs to the receiver's type, which is
 		// not resolved here; jumping to a like-named local would be a
@@ -148,8 +148,6 @@ func FindReferencesWithScope(text string, line, column int, uri string, includeD
 		return nil
 	}
 
-	// Tokenize once so each text match can be classified: matches inside
-	// comments and non-dispatch strings are not references (issue #43).
 	tokens := lexer.NewLexer(text).Tokenize()
 
 	// The letters of `.T.`, `.AND.` or `:IF` are part of their token, not
@@ -158,38 +156,88 @@ func FindReferencesWithScope(text string, line, column int, uri string, includeD
 		return nil
 	}
 
-	wordLower := strings.ToLower(word)
-	lines := strings.Split(text, "\n")
-
-	// Determine scope of the symbol we're searching for
-	scopeStart := 0
-	scopeEnd := len(lines)
-	isLocalScope := false
-
-	// Find which procedure contains the cursor position
-	var cursorProc *parser.ProcedureInfo
-	if procedures != nil {
-		cursorProc = parser.FindProcedureAtLine(procedures, line)
+	var locations []Location
+	for _, o := range findReferenceOccurrences(tokens, text, line, column, procedures, variables).matches {
+		locations = append(locations, Location{URI: uri, Range: o.Range})
+	}
+	if includeDeclaration {
+		return locations
 	}
 
-	// Check if this is a local/parameter variable (scoped to a procedure)
-	if procedures != nil && variables != nil {
-		if cursorProc != nil {
-			// Check if this word is a local/parameter variable in this procedure
-			for _, v := range variables {
-				if strings.ToLower(v.Name) == wordLower {
-					// If it's a local or parameter variable, scope it to the procedure
-					if v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParameter {
-						// Check if this variable is declared within the cursor's procedure
-						if v.Line >= cursorProc.StartLine && v.Line <= cursorProc.EndLine {
-							scopeStart = cursorProc.StartLine - 1 // Convert to 0-based
-							scopeEnd = cursorProc.EndLine         // Keep as 1-based for comparison
-							isLocalScope = true
-							break
-						}
-					}
+	decl, found := declarationPosition(tokens, text, line, column, procedures, variables)
+	if !found {
+		return locations
+	}
+	var uses []Location
+	for _, loc := range locations {
+		if loc.Range.Start.Line != decl.Line || decl.Character < loc.Range.Start.Character || decl.Character >= loc.Range.End.Character {
+			uses = append(uses, loc)
+		}
+	}
+	return uses
+}
+
+// referenceSet is the outcome of one reference search.
+type referenceSet struct {
+	// all is every occurrence in the document, matches those of the symbol
+	// under the cursor.
+	all, matches []occurrence
+	// family is the cursor's symbol family, familyNone when the cursor's
+	// position says nothing about which symbol is meant.
+	family int
+	// scope is the procedure the symbol is local to, nil when file-wide.
+	scope *parser.ProcedureInfo
+
+	procedures []parser.ProcedureInfo
+	variables  []parser.VariableInfo
+}
+
+// declaresLocal reports whether proc declares name (in lower case) as a
+// local or parameter of its own.
+func declaresLocal(variables []parser.VariableInfo, proc *parser.ProcedureInfo, name string) bool {
+	for _, v := range variables {
+		if strings.EqualFold(v.Name, name) &&
+			(v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParameter) &&
+			v.Line >= proc.StartLine && v.Line <= proc.EndLine {
+			return true
+		}
+	}
+	return false
+}
+
+// findReferenceOccurrences resolves the symbol under a 1-based line/column
+// and collects its occurrences.
+func findReferenceOccurrences(tokens []lexer.Token, text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) referenceSet {
+	set := referenceSet{all: scanOccurrences(tokens), procedures: procedures, variables: variables}
+	word := strings.ToLower(lexer.GetWordAtPosition(text, line, column))
+	startCol, ok := wordStartColumn(text, line, column)
+	if word == "" || !ok {
+		return set
+	}
+
+	cursorRole := parser.RoleUnclassified
+	if cursor := occurrenceAt(set.all, Position{Line: line - 1, Character: startCol - 1}); cursor != nil && cursor.lower == word {
+		cursorRole = cursor.role
+		// A code-block parameter lives and dies with its block.
+		if cursor.binding != 0 {
+			set.family = familyVariable
+			for _, o := range set.all {
+				if o.binding == cursor.binding {
+					set.matches = append(set.matches, o)
 				}
 			}
+			return set
+		}
+	}
+	set.family = symbolFamily(cursorRole)
+
+	// Only a variable can be local to a procedure. A procedure that
+	// declares a local of its own name is still the procedure when the
+	// cursor is on its header, a call or a dispatch string.
+	mayBeVariable := set.family == familyVariable || set.family == familyNone
+	if mayBeVariable {
+		if proc := parser.FindProcedureAtLine(procedures, line); proc != nil && declaresLocal(variables, proc, word) {
+			set.scope = proc
 		}
 	}
 
@@ -198,135 +246,65 @@ func FindReferencesWithScope(text string, line, column int, uri string, includeD
 	// parameter — mirroring definition's local-over-global precedence
 	// (A4). Those procedures' variable occurrences belong to their own
 	// local (issue #258).
-	var shadowingProcs []parser.ProcedureInfo
-	if !isLocalScope && procedures != nil {
-		for _, proc := range procedures {
-			for _, v := range variables {
-				if strings.ToLower(v.Name) == wordLower &&
-					(v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParameter) &&
-					v.Line >= proc.StartLine && v.Line <= proc.EndLine {
-					shadowingProcs = append(shadowingProcs, proc)
-					break
-				}
+	var shadowing []parser.ProcedureInfo
+	if set.scope == nil {
+		for i := range procedures {
+			if declaresLocal(variables, &procedures[i], word) {
+				shadowing = append(shadowing, procedures[i])
 			}
 		}
 	}
-	inShadowingProc := func(lineNum int) bool {
-		for _, proc := range shadowingProcs {
-			if lineNum >= proc.StartLine && lineNum <= proc.EndLine {
-				return true
+
+	for _, o := range set.all {
+		if o.lower != word || o.binding != 0 || !rolesReferToSameSymbol(cursorRole, o.role) {
+			continue
+		}
+		at := o.Range.Start.Line + 1
+		if set.scope != nil && (at < set.scope.StartLine || at > set.scope.EndLine) {
+			continue
+		}
+		if f := symbolFamily(o.role); f == familyVariable || f == familyNone {
+			shadowed := false
+			for _, proc := range shadowing {
+				shadowed = shadowed || (at >= proc.StartLine && at <= proc.EndLine)
+			}
+			if shadowed {
+				continue
 			}
 		}
-		return false
+		set.matches = append(set.matches, o)
 	}
+	return set
+}
 
-	var locations []Location
-
-	// Simple text-based search for the word
+// declarationPosition resolves where the symbol under the cursor is
+// declared, from the parsed symbols so it can be excluded under
+// includeDeclaration=false regardless of where the request originated
+// (issue #42).
+func declarationPosition(tokens []lexer.Token, text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) (Position, bool) {
+	word := lexer.GetWordAtPosition(text, line, column)
+	lines := strings.Split(text, "\n")
 	wordRegex := regexp.MustCompile(`(?i)\b` + escapeRegex(word) + `\b`)
+	family := symbolFamily(roleAtTextPosition(text, line, column))
 
-	// Resolve the declaration position from the parsed symbol info so it can
-	// be excluded under includeDeclaration=false regardless of where the
-	// request originated (issue #42).
-	declarationLine, declarationChar, declarationFound := resolveDeclarationPosition(
-		wordLower, wordRegex, lines, procedures, variables, cursorProc)
+	if declLine, declChar, found := resolveDeclarationPosition(
+		strings.ToLower(word), wordRegex, lines, procedures, variables,
+		parser.FindProcedureAtLine(procedures, line), family); found {
+		return Position{Line: declLine, Character: declChar}, true
+	}
 
 	// Fallback: without parsed symbol info (or when the symbol has no known
 	// declaration), keep the original cursor-line heuristic — the declaration
 	// is only detected when the request position sits on it.
-	if !declarationFound && line > 0 && line <= len(lines) {
-		cursorLineLower := strings.ToLower(lines[line-1])
-		// Declaration keywords that indicate this is the definition site
-		if strings.Contains(cursorLineLower, ":declare") ||
-			strings.Contains(cursorLineLower, ":parameters") ||
-			strings.Contains(cursorLineLower, ":public") ||
-			strings.Contains(cursorLineLower, ":procedure") {
-			declarationLine = line - 1 // Convert to 0-based
-			declarationChar = column - 1
-			declarationFound = true
-		}
-	}
-
-	// Rune offset of the start of each line within text (tokens carry rune
-	// offsets, while regex matches are byte offsets within a line).
-	lineStartOffsets := make([]int, len(lines))
-	runeOffset := 0
-	for i, lineText := range lines {
-		lineStartOffsets[i] = runeOffset
-		runeOffset += utf8.RuneCountInString(lineText) + 1 // +1 for the split '\n'
-	}
-
-	// Classify what each identifier occurrence *is* (issue #184). Word
-	// matching cannot separate a variable `sName` from the property in
-	// `oRec:sName` or from a procedure of the same name; the expression
-	// tree can, so occurrences playing a different role than the symbol
-	// under the cursor are not references to it.
-	roles := parser.IdentifierRoles(tokens)
-	cursorRole := roleAtPosition(tokens, roles, lineStartOffsets, line-1, column-1)
-
-	for i, lineText := range lines {
-		// For local scope, skip lines outside the procedure
-		if isLocalScope {
-			lineNum := i + 1 // Convert to 1-based
-			if lineNum < scopeStart+1 || lineNum > scopeEnd {
-				continue
+	if line > 0 && line <= len(lines) {
+		cursorLine := strings.ToLower(lines[line-1])
+		for _, keyword := range []string{":declare", ":parameters", ":public", ":procedure"} {
+			if strings.Contains(cursorLine, keyword) {
+				return Position{Line: line - 1, Character: column - 1}, true
 			}
 		}
-
-		matches := wordRegex.FindAllStringIndex(lineText, -1)
-		for _, match := range matches {
-			// Regex matches are byte offsets; positions are rune columns
-			// like every other range the server emits (issue #258).
-			startChar := utf8.RuneCountInString(lineText[:match[0]])
-			matchLen := utf8.RuneCountInString(lineText[match[0]:match[1]])
-
-			// Skip declaration if not including it
-			if !includeDeclaration && declarationFound {
-				if i == declarationLine && startChar <= declarationChar && declarationChar < startChar+matchLen {
-					continue
-				}
-			}
-
-			// Skip matches inside comments and non-dispatch strings; keep
-			// DoProc/ExecFunction first-argument dispatch targets (issue #43).
-			matchOffset := lineStartOffsets[i] + startChar
-			if !isReferenceMatch(tokens, matchOffset, matchLen) {
-				continue
-			}
-
-			// Drop occurrences that name a different kind of symbol
-			// (issue #184). Unclassified positions keep the word-match
-			// behavior — the tree makes no claim there.
-			// A surviving string match is a DoProc/ExecFunction dispatch
-			// target, which names a procedure — never a member or a
-			// variable (issue #255).
-			matchRole := roleAtOffset(tokens, roles, matchOffset)
-			inString := offsetInString(tokens, matchOffset)
-			if matchRole == parser.RoleUnclassified && inString {
-				matchRole = parser.RoleCall
-			}
-			if !rolesReferToSameSymbol(cursorRole, matchRole) {
-				continue
-			}
-
-			// Variable occurrences inside a procedure that shadows a
-			// file-wide subject belong to that procedure's local.
-			if !inString && inShadowingProc(i+1) &&
-				(symbolFamily(matchRole) == 1 || matchRole == parser.RoleUnclassified) {
-				continue
-			}
-
-			locations = append(locations, Location{
-				URI: uri,
-				Range: Range{
-					Start: Position{Line: i, Character: startChar},
-					End:   Position{Line: i, Character: startChar + matchLen},
-				},
-			})
-		}
 	}
-
-	return locations
+	return Position{}, false
 }
 
 // resolveDeclarationPosition locates the symbol's declaration from the parsed
@@ -334,10 +312,11 @@ func FindReferencesWithScope(text string, line, column int, uri string, includeD
 // precedence mirrors FindDefinition: local/parameter in the cursor's
 // procedure, then public, then any declared variable. Returns found=false
 // when the symbol has no known declaration or no symbol info was provided.
-func resolveDeclarationPosition(wordLower string, wordRegex *regexp.Regexp, lines []string, procedures []parser.ProcedureInfo, variables []parser.VariableInfo, cursorProc *parser.ProcedureInfo) (int, int, bool) {
-	// Procedure declaration: the name on its :PROCEDURE line.
+func resolveDeclarationPosition(wordLower string, wordRegex *regexp.Regexp, lines []string, procedures []parser.ProcedureInfo, variables []parser.VariableInfo, cursorProc *parser.ProcedureInfo, family int) (int, int, bool) {
+	// Procedure declaration: the name on its :PROCEDURE line. A variable
+	// that shares a procedure's name has its own declaration.
 	for _, proc := range procedures {
-		if strings.ToLower(proc.Name) != wordLower {
+		if family == familyVariable || strings.ToLower(proc.Name) != wordLower {
 			continue
 		}
 		declLine := proc.StartLine - 1
@@ -380,36 +359,6 @@ func resolveDeclarationPosition(wordLower string, wordRegex *regexp.Regexp, line
 	}
 
 	return 0, 0, false
-}
-
-// isReferenceMatch reports whether a whole-word text match (rune offset and
-// rune length within the document) is a real reference. Matches inside
-// comment tokens never are; matches inside string tokens only count when the
-// string is the first argument of DoProc/ExecFunction and the match spans the
-// entire string content — the dispatch-target case (feature.references/A7).
-// Matches inside a keyword, literal or operator token never are either: the
-// `T` of `.T.` and the `AND` of `.AND.` are not occurrences of a variable
-// spelled that way (issue #378). Other matches in code (including code
-// blocks) always count. (issue #43)
-func isReferenceMatch(tokens []lexer.Token, matchOffset, matchLen int) bool {
-	for i := range tokens {
-		tok := &tokens[i]
-		if tok.Type == lexer.TokenEOF || tok.Offset > matchOffset {
-			break
-		}
-		if matchOffset >= tok.Offset+utf8.RuneCountInString(tok.Text) {
-			continue
-		}
-		switch tok.Type {
-		case lexer.TokenComment, lexer.TokenKeyword, lexer.TokenOperator:
-			return false
-		case lexer.TokenString:
-			return isDispatchTargetMatch(tokens, i, matchOffset, matchLen)
-		default:
-			return true
-		}
-	}
-	return true
 }
 
 // wordInKeywordOrOperatorToken reports whether the word at a 1-based
@@ -537,47 +486,6 @@ func procedureLocation(tokens []lexer.Token, name, uri string, procedures []pars
 	return nil
 }
 
-// roleAtOffset returns the identifier role of the token covering a rune
-// offset, or RoleUnclassified when no identifier token covers it.
-func roleAtOffset(tokens []lexer.Token, roles []parser.IdentifierRole, offset int) parser.IdentifierRole {
-	for i := range tokens {
-		tok := &tokens[i]
-		if tok.Type == lexer.TokenEOF || tok.Offset > offset {
-			break
-		}
-		if offset >= tok.Offset+utf8.RuneCountInString(tok.Text) {
-			continue
-		}
-		if i < len(roles) {
-			return roles[i]
-		}
-		return parser.RoleUnclassified
-	}
-	return parser.RoleUnclassified
-}
-
-// offsetInString reports whether a rune offset falls inside a string token.
-func offsetInString(tokens []lexer.Token, offset int) bool {
-	for i := range tokens {
-		tok := &tokens[i]
-		if tok.Type == lexer.TokenEOF || tok.Offset > offset {
-			break
-		}
-		if offset < tok.Offset+utf8.RuneCountInString(tok.Text) {
-			return tok.Type == lexer.TokenString
-		}
-	}
-	return false
-}
-
-// roleAtPosition returns the identifier role at a 0-based line/character.
-func roleAtPosition(tokens []lexer.Token, roles []parser.IdentifierRole, lineStartOffsets []int, line, character int) parser.IdentifierRole {
-	if line < 0 || line >= len(lineStartOffsets) || character < 0 {
-		return parser.RoleUnclassified
-	}
-	return roleAtOffset(tokens, roles, lineStartOffsets[line]+character)
-}
-
 // rolesReferToSameSymbol reports whether an occurrence playing role `other`
 // can be the same symbol as the one under the cursor playing role `cursor`.
 // Either role being unclassified means the tree makes no claim, so the
@@ -589,23 +497,42 @@ func rolesReferToSameSymbol(cursor, other parser.IdentifierRole) bool {
 	return symbolFamily(cursor) == symbolFamily(other)
 }
 
+// Symbol families, see symbolFamily.
+const (
+	familyNone = iota
+	familyVariable
+	familyProcedure
+	familyMember
+	familyClass
+	familyLabel
+	familyModule
+	familyBlock
+)
+
 // symbolFamily groups roles that can denote the same symbol. A variable
 // and its declaration are one symbol; a procedure and its call sites are
 // another; a member name belongs to whatever object supplies it, and a
 // class name to the inventory — neither can be the file's variable or
-// procedure of the same spelling.
+// procedure of the same spelling. Neither can a label, a word of an
+// :INCLUDE or :INHERIT path, or the name of a :REGION.
 func symbolFamily(role parser.IdentifierRole) int {
 	switch role {
 	case parser.RoleVariable, parser.RoleDeclaredName:
-		return 1
+		return familyVariable
 	case parser.RoleCall, parser.RoleProcedureName:
-		return 2
+		return familyProcedure
 	case parser.RoleMember:
-		return 3
-	case parser.RoleInstantiation:
-		return 4
+		return familyMember
+	case parser.RoleInstantiation, parser.RoleClassName:
+		return familyClass
+	case parser.RoleLabelName:
+		return familyLabel
+	case parser.RoleModulePath:
+		return familyModule
+	case parser.RoleBlockName:
+		return familyBlock
 	default:
-		return 0
+		return familyNone
 	}
 }
 
@@ -621,7 +548,7 @@ func CursorMayNameProcedure(text string, line, column int) bool {
 	if wordInKeywordOrOperatorToken(lexer.NewLexer(text).Tokenize(), text, line, column) {
 		return false
 	}
-	switch roleAtTextPosition(text, line-1, column-1) {
+	switch roleAtTextPosition(text, line, column) {
 	case parser.RoleUnclassified, parser.RoleProcedureName, parser.RoleCall:
 		return true
 	default:
@@ -632,19 +559,22 @@ func CursorMayNameProcedure(text string, line, column int) bool {
 // cursorOnMember reports whether the identifier at a 1-based line/column is
 // the member name of a `:` access.
 func cursorOnMember(text string, line, column int) bool {
-	return roleAtTextPosition(text, line-1, column-1) == parser.RoleMember
+	return roleAtTextPosition(text, line, column) == parser.RoleMember
 }
 
-// roleAtTextPosition classifies the identifier at a 0-based line/character
-// of a source text.
-func roleAtTextPosition(text string, line, character int) parser.IdentifierRole {
-	tokens := lexer.NewLexer(text).Tokenize()
-	lines := strings.Split(text, "\n")
-	lineStartOffsets := make([]int, len(lines))
-	runeOffset := 0
-	for i, lineText := range lines {
-		lineStartOffsets[i] = runeOffset
-		runeOffset += utf8.RuneCountInString(lineText) + 1
+// roleAtTextPosition classifies the identifier whose word touches a 1-based
+// line/column of a source text. The word is found first, so a cursor at its
+// end reads the same role as one inside it.
+func roleAtTextPosition(text string, line, column int) parser.IdentifierRole {
+	startCol, ok := wordStartColumn(text, line, column)
+	if !ok {
+		return parser.RoleUnclassified
 	}
-	return roleAtPosition(tokens, parser.IdentifierRoles(tokens), lineStartOffsets, line, character)
+	tokens := lexer.NewLexer(text).Tokenize()
+	for i := range tokens {
+		if tokens[i].Line == line && tokens[i].Column <= startCol && startCol < tokens[i].Column+tokens[i].RuneLen() {
+			return parser.IdentifierRoles(tokens)[i]
+		}
+	}
+	return parser.RoleUnclassified
 }

@@ -1,0 +1,240 @@
+package providers
+
+import (
+	"strings"
+	"testing"
+)
+
+func allDiagnosticOptions() DiagnosticOptions {
+	opts := DefaultDiagnosticOptions()
+	opts.IncludeInfoDiagnostics = true
+	return opts
+}
+
+func wholeText(src string) Range {
+	return Range{End: Position{Line: strings.Count(src, "\n") + 1}}
+}
+
+func fixesFor(actions []CodeAction, code string) []CodeAction {
+	var out []CodeAction
+	for _, a := range actions {
+		if a.Kind == CodeActionKindQuickFix && !strings.HasPrefix(a.Title, "Suppress") &&
+			len(a.Diagnostics) == 1 && a.Diagnostics[0].Code == code {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// behaviorChangingFixes are the samples whose fix is the author's decision.
+var behaviorChangingFixes = []struct {
+	name         string
+	code         string
+	src          string
+	wantContains string
+}{
+	{
+		name:         "unqualified_field_read",
+		code:         CodeUnqualifiedFieldRead,
+		src:          ":CLASS Box;\n:DECLARE nCount;\n\n:PROCEDURE GetCount;\n    :RETURN nCount;\n:ENDPROC;\n",
+		wantContains: ":RETURN Me:nCount;",
+	},
+	{
+		name:         "unqualified_field_assignment",
+		code:         CodeUnqualifiedFieldAssignment,
+		src:          ":CLASS Box;\n:DECLARE nCount;\n\n:PROCEDURE Reset;\n    nCount := 0;\n:ENDPROC;\n",
+		wantContains: "Me:nCount := 0;",
+	},
+	{
+		name:         "prefer_exitcase_case_branch",
+		code:         CodePreferExitCase,
+		src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1;\n    sLabel := \"one\";\n:OTHERWISE;\n    sLabel := \"other\";\n    :EXITCASE;\n:ENDCASE;\n",
+		wantContains: "    :EXITCASE;\n:OTHERWISE;",
+	},
+	{
+		name:         "prefer_exitcase_otherwise_branch",
+		code:         CodePreferExitCase,
+		src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1;\n    sLabel := \"one\";\n    :EXITCASE;\n:OTHERWISE;\n    sLabel := \"other\";\n:ENDCASE;\n",
+		wantContains: "    :EXITCASE;\n:ENDCASE;",
+	},
+	{
+		name:         "prefer_exitcase_single_line_endcase",
+		code:         CodePreferExitCase,
+		src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1; sLabel := \"one\"; :ENDCASE;\n",
+		wantContains: `:CASE nVal == 1; sLabel := "one"; :EXITCASE; :ENDCASE;`,
+	},
+	{
+		name:         "prefer_exitcase_single_line_next_case",
+		code:         CodePreferExitCase,
+		src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1; sLabel := \"one\"; :CASE nVal == 2; sLabel := \"two\"; :EXITCASE; :ENDCASE;\n",
+		wantContains: `:CASE nVal == 1; sLabel := "one"; :EXITCASE; :CASE nVal == 2;`,
+	},
+	{
+		name:         "unqualified_field_assignment_with_later_reads",
+		code:         CodeUnqualifiedFieldAssignment,
+		src:          ":CLASS Box;\n:DECLARE nCount;\n\n:PROCEDURE Reset;\n    nCount := 0;\n    nCount += 1;\n    :RETURN nCount + Me:nCount;\n:ENDPROC;\n",
+		wantContains: "    Me:nCount := 0;\n    Me:nCount += 1;\n    :RETURN Me:nCount + Me:nCount;\n",
+	},
+}
+
+// [spec feature.code_actions/A10]
+// [spec feature.code_actions/A11]
+func TestCodeActions_BehaviorChangingFixesStayOffFixAll(t *testing.T) {
+	for _, tc := range behaviorChangingFixes {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := allDiagnosticOptions()
+			target, diags := diagWithCode(t, tc.src, opts, tc.code)
+			fixes := fixesFor(GetCodeActions(tc.src, nil, nil, nil, diags, target.Range, CodeActionContext{}, false), tc.code)
+			if len(fixes) == 0 {
+				t.Fatalf("no quick fix offered for %s", tc.code)
+			}
+			if fixes[0].IsPreferred {
+				t.Errorf("%s must not be preferred: it changes what the script does", tc.code)
+			}
+			updated := applyProviderEdits(t, tc.src, fixes[0].Edits)
+			if !strings.Contains(updated, tc.wantContains) {
+				t.Errorf("expected %q in:\n%s", tc.wantContains, updated)
+			}
+			if hasDiagCode(GetDiagnostics(updated, opts), tc.code) {
+				t.Errorf("%s persisted after the fix:\n%s", tc.code, updated)
+			}
+			for _, a := range GetCodeActions(tc.src, nil, nil, nil, diags, wholeText(tc.src), CodeActionContext{Only: []string{CodeActionKindSourceFixAll}}, false) {
+				t.Errorf("source.fixAll must leave this code alone, got %+v", a.Edits)
+			}
+		})
+	}
+}
+
+// [spec feature.code_actions/A9]
+// [spec feature.code_actions/A11]
+func TestCodeActions_RefusesRewritesThatCannotStand(t *testing.T) {
+	cases := []struct{ name, code, src string }{
+		{"member access on a constructor call", CodeClassInstantiationCurly,
+			":DECLARE bOk;\nbOk := SSLRegex('a'):IsMatch(\"b\");\n"},
+		{"member access on CreateUdObject", CodeCreateUdObjectBuiltinMisuse,
+			":DECLARE sX;\nsX := CreateUdObject(\"Email\"):Subject;\n"},
+		{"comment beside the class name", CodeCreateUdObjectBuiltinMisuse,
+			":DECLARE oMail;\noMail := CreateUdObject(\"Email\" /* why this class;\n);\n"},
+		{"comment beside the method name", CodeDoProcInClass,
+			":CLASS Demo;\n:PROCEDURE Run;\n    DoProc(\"Helper\", /* why these;\n {1});\n:ENDPROC;\n:PROCEDURE Helper;\n:PARAMETERS nA;\n:ENDPROC;\n"},
+		{"field as loop variable", CodeUnqualifiedFieldAssignment,
+			":CLASS Box;\n:DECLARE i;\n:PROCEDURE Run;\n    :FOR i := 1 :TO 3;\n    :NEXT;\n:ENDPROC;\n"},
+		{"field in a placeholder", CodeUnqualifiedFieldAssignment,
+			":CLASS Box;\n:DECLARE sId;\n:PROCEDURE Run;\n    sId := \"1\";\n    :RETURN SQLExecute(\"select a from t where b = ?sId?\");\n:ENDPROC;\n"},
+		{"field in a code block", CodeUnqualifiedFieldAssignment,
+			":CLASS Box;\n:DECLARE nBy;\n:PROCEDURE Run;\n    nBy := 2;\n    :RETURN {|n| n * nBy};\n:ENDPROC;\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := diagWithCode(t, tc.src, allDiagnosticOptions(), tc.code)
+			actions := GetCodeActions(tc.src, nil, nil, nil, diags, wholeText(tc.src), CodeActionContext{}, false)
+			if fixes := fixesFor(actions, tc.code); len(fixes) != 0 {
+				t.Errorf("expected no fix, got %q %+v", fixes[0].Title, fixes[0].Edits)
+			}
+		})
+	}
+}
+
+// [spec feature.code_actions/A12]
+func TestCodeActions_SizeFindingSuppressedForTheFile(t *testing.T) {
+	src := ":DECLARE sX;\nsX := \"a\";\n"
+	for _, code := range []string{CodeScriptSizeCeiling, CodeScriptSizeReview} {
+		d := Diagnostic{Code: code, Severity: SeverityWarning}
+		actions := GetCodeActions(src, nil, nil, nil, []Diagnostic{d}, Range{}, CodeActionContext{}, false)
+		if len(actions) != 1 {
+			t.Fatalf("%s: expected only the suppression, got %+v", code, actions)
+		}
+		updated := applyProviderEdits(t, src, actions[0].Edits)
+		if want := "/* @ssl-disable " + code + ";\n" + src; updated != want {
+			t.Errorf("%s: got\n%s\nwant\n%s", code, updated, want)
+		}
+	}
+}
+
+// [spec feature.code_actions/A8]
+func TestCodeActions_DataSourceBehindBannerAndCommentedDirective(t *testing.T) {
+	src := "/*\nOrders by status\n*/\n/*:DSN := D;\n:TABLENAME := T1;\n:PARAMETERS sStatus := NIL;\nselect t.a from t1 t where t.a = 1 and t.b = 2\n/* and t.c = 3 */\n"
+	opts := allDiagnosticOptions()
+	opts.IsDataSourceFile = true
+	diags := GetDiagnostics(src, opts)
+	for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, true) {
+		for _, e := range a.Edits {
+			if e.Range.End.Line >= 6 {
+				t.Errorf("%q edits the SQL body: %+v", a.Title, e)
+			}
+		}
+	}
+}
+
+// fixSafetySamples covers every diagnostic that has a fix, alone and beside
+// code a careless edit would damage.
+var fixSafetySamples = []string{
+	":DECLARE bA, bB, sX, oObj, sVal;\nbA := .T.;\nbB := .F.;\n:if bA AND NOT bB;\n    sX := \"AND\";\n:ENDIF;\noObj := CreateUdObject();\nsVal := oObj.Prop;\nbA := sX = \"o\";\nbB := sX <> \"z\";\nbB := sX # \"z\";\n",
+	":DECLARE i, nX;\n:FOR i := 1 :TO 3;\n    nX := i;\n:ENDFOR;\n",
+	"/* note */;\n:DECLARE a;\na := {1, , 3};\nDoProc(\"P\", {a, , 1});\n:PROCEDURE P;\n:PARAMETERS x, y, z;\n:ENDPROC;\n",
+	":DECLARE sV;\nsV := LimsString(1,,);\n",
+	":DECLARE oA, oB, bOk;\noA := Email();\noB := CreateUdObject(\"email\", {\"x\"});\nbOk := SSLRegex('a'):IsMatch(\"b\");\nbOk := CreateUdObject(\"Email\"):Subject;\n",
+	":DECLARE nR;\nnR := AddOne(AddOne(1));\n:PROCEDURE AddOne;\n:PARAMETERS nX;\n:RETURN nX + 1;\n:ENDPROC;\n",
+	":CLASS Demo;\n:DECLARE oRunner, nCount, sId;\n:PROCEDURE Run;\n    DoProc(\"Helper\", {1, 2});\n    Me:oRunner:DoProc(\"Task\");\n    nCount := 1;\n    sId := LimsString(nCount);\n    :RETURN SQLExecute(\"select a from t where b = ?sId?\");\n:ENDPROC;\n:PROCEDURE Helper;\n:PARAMETERS a, b;\n:ENDPROC;\n",
+	":DECLARE n, s;\nn := 1;\n:BEGINCASE;\n:CASE n > 0;\n    s := \"pos\";\n:CASE n == 1;\n    s := \"one\";\n:OTHERWISE;\n    s := \"x\";\n:ENDCASE;\n",
+}
+
+// Applies every action the server offers and checks the result again.
+// [spec feature.code_actions/A13]
+func TestCodeActions_EveryFixLeavesNoNewError(t *testing.T) {
+	opts := allDiagnosticOptions()
+	errorCounts := func(diags []Diagnostic) map[string]int {
+		n := map[string]int{}
+		for _, d := range diags {
+			if d.Severity == SeverityError {
+				n[d.Code]++
+			}
+		}
+		return n
+	}
+	samples := append([]string(nil), fixSafetySamples...)
+	for _, tc := range behaviorChangingFixes {
+		samples = append(samples, tc.src)
+	}
+
+	fixed := map[string]bool{}
+	for _, src := range samples {
+		diags := GetDiagnostics(src, opts)
+		before := errorCounts(diags)
+		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
+			updated := applyProviderEdits(t, src, a.Edits)
+			after := GetDiagnostics(updated, opts)
+			for code, n := range errorCounts(after) {
+				if n > before[code] {
+					t.Errorf("%q adds %s.\nBefore:\n%s\nAfter:\n%s", a.Title, code, src, updated)
+				}
+			}
+			if a.Kind == CodeActionKindSourceFixAll {
+				// An edit inside another one waits for the next request.
+				again := []CodeAction{a}
+				for pass := 0; pass < 3 && len(again) != 0; pass++ {
+					again = GetCodeActions(updated, nil, nil, nil, GetDiagnostics(updated, opts), wholeText(updated), CodeActionContext{Only: []string{CodeActionKindSourceFixAll}}, false)
+					if len(again) != 0 {
+						updated = applyProviderEdits(t, updated, again[0].Edits)
+					}
+				}
+				if len(again) != 0 {
+					t.Errorf("source.fixAll never finishes on:\n%s", updated)
+				}
+			} else if !strings.HasPrefix(a.Title, "Suppress") {
+				fixed[a.Diagnostics[0].Code] = true
+			}
+		}
+	}
+	for _, code := range []string{
+		CodeKeywordUppercase, CodeBareLogicalOperator, CodeEndForInvalid, CodeDotPropertyAccess,
+		CodeNotPreferredOperator, CodeCStyleCommentCloser, CodeSpacedSkipCommas, CodeTrailingSkipCommas,
+		CodeClassInstantiationCurly, CodeCreateUdObjectBuiltinMisuse, CodeDirectProcedureCall,
+		CodeDoProcInClass, CodeUnqualifiedFieldRead, CodeUnqualifiedFieldAssignment, CodePreferExitCase,
+		CodeEqualsVsStrictEquals,
+	} {
+		if !fixed[code] {
+			t.Errorf("no sample exercises the %s fix", code)
+		}
+	}
+}

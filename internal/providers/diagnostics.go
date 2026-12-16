@@ -2239,6 +2239,11 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "DoProc") {
 			continue
 		}
+		// `oRunner:DoProc("Task")` calls a method of that object which
+		// happens to be named DoProc, not the function.
+		if isMemberName(tokens, i) {
+			continue
+		}
 
 		if !tokenInProcedureRange(token, classMethodRanges) {
 			continue

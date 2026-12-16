@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/occurrences_test.go
   - internal/providers/document_highlight_test.go
   - internal/server/document_highlight_test.go
 history:
@@ -15,6 +16,12 @@ history:
     note: >-
       Initial textDocument/documentHighlight reusing scope-aware reference
       resolution and identifier roles with Read/Write classification.
+  - date: 2026-12-15
+    ref: "v0.34.0 review"
+    note: >-
+      Follows feature.references: code-block contents are highlighted by
+      role, `?name?` placeholders are reads of the variable, and :REGION text
+      is not highlighted (A7).
 issues: []
 ---
 
@@ -49,6 +56,7 @@ occurrences of the symbol under the cursor, classifying each occurrence as
 - A4: Given a procedure declared with `:PROCEDURE` and called via `DoProc("Name", ...)`, when `textDocument/documentHighlight` is requested on either site, then the declaration is highlighted as `Write` and dispatch calls as `Read`, without highlighting like-named variables or `:Name` member accesses.
 - A5: Given a cursor inside a comment, a non-dispatch string, a `:member` access, or a dotted literal/operator (`.T.`, `.F.`, `.AND.`, `.OR.`, `.NOT.`), when `textDocument/documentHighlight` is requested, then no highlights are returned.
 - A6: Given a line with non-ASCII and astral characters before highlighted occurrences, or an unopened URI, when `textDocument/documentHighlight` is requested, then ranges align in UTF-16 code units and unopened URIs return nil safely.
+- A7: Given a variable used in a `?name?` SQL placeholder and in a code block beside a like-named member, when `textDocument/documentHighlight` is requested on it, then the placeholder and the variable in the block are highlighted as `Read` and the member is not.
 
 ## Rationale
 
