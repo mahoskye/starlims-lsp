@@ -31,7 +31,8 @@ The hover provider displays contextual information when the user hovers over ide
 | Literals (`.T.`, `.F.`, `NIL`) | Description of the literal value |
 | Operators (`.AND.`, `.OR.`, `+=`, `==`, `$`, …) | Description, usage, and type-behavior table for binary operators |
 | User Procedures | Signature with parameters from `:PARAMETERS` |
-| Variables | Declaration location and scope |
+| Variables | Location and scope of the declaration in force at the cursor |
+| Code block content | Same as other code; `{\|nK\| ...}` parameters show as `code block parameter` |
 
 ### 2.2 Hover Format
 

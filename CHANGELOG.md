@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Inlay hints name the right parameter after a skipped argument**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md) A12).
+  `RunSQL(sSQL,, aValues)` labelled the values array `sConnectionName:`.
+- **Every element of a `DoProc`/`ExecFunction` array gets one hint**
+  (A13). A comma inside a subscript (`{aX[1,2], 5}`) counted as an
+  element, and an element that is an array got no hint.
+- **Hover shows the variable that is in scope**
+  ([feature.hover](catalog/features/hover.md) A28). It showed the first
+  declaration of the name in the file, often another procedure's. A name
+  that only another procedure declares now has no hover.
+- **Member hover, member completion and go to definition after `oX:` use
+  the procedure's own `oX`** (A29,
+  [feature.completion](catalog/features/completion.md) A20,
+  [feature.definition](catalog/features/definition.md) A22). An `Email` in
+  one procedure gave its members to a like-named object in another.
+- **Hover works inside a code block** (A30). Its parameters show as
+  `code block parameter`.
+
 ## [0.34.0] - 2026-12-15
 
 The code actions, document highlight, and selection range release (#386). Adds three standard LSP 3.16 editor intelligence features backed by normative behavior catalog specs, regenerated feature docs, and 106 new provider and server tests (including a 7-case negative-safety suite verifying comments, SQL strings, `:REGION` raw payloads, codeblock literals, and `.ds` SQL bodies are never modified). Nothing in the CLI contract changes under D16: `--validate` and `--format` flags, diagnostic slugs, and severities are unchanged.

@@ -149,17 +149,16 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 				// tracked through producer chains (issue #123 D2); checked
 				// before UDObject shapes, with any ad-hoc shape-augmented
 				// properties of the same variable merged in.
-				typed := providers.BuildTypedReceivers(cache.Tokens, endpointFile)
-				shapes := providers.BuildUDObjectShapesWithProcedures(cache.Tokens, cache.Procedures)
-				if typeName, isTyped := typed[strings.ToLower(tok.Text)]; isTyped {
+				receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
+				shape, shaped := receivers.ShapeAt(tok.Text, tok.Line)
+				if typeName := receivers.TypeAt(tok.Text, tok.Line); typeName != "" {
 					if items := providers.GetTypedMemberCompletions(typeName); items != nil {
-						items = append(items, mergeShapeCompletions(items, tok.Text, shapes)...)
-						return items
+						return append(items, mergeShapeCompletions(items, shape)...)
 					}
 				}
 				// Issue #7: variable bound to an inferred UDObject shape.
-				if items := providers.GetUDObjectShapeCompletions(tok.Text, shapes); items != nil {
-					return items
+				if shaped {
+					return providers.ShapeCompletions(shape)
 				}
 			}
 		}
@@ -168,12 +167,12 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 	return nil
 }
 
-// mergeShapeCompletions returns the shape-augmented properties of varName
+// mergeShapeCompletions returns the shape-augmented properties of a variable
 // that aren't already present (by label, case-insensitive) in the typed
 // member list — a typed receiver can carry ad-hoc `oVar:prop := ...`
 // properties on top of its class/returns-object members.
-func mergeShapeCompletions(existing []providers.CompletionItem, varName string, shapes map[string]providers.UDObjectShape) []providers.CompletionItem {
-	shapeItems := providers.GetUDObjectShapeCompletions(varName, shapes)
+func mergeShapeCompletions(existing []providers.CompletionItem, shape providers.UDObjectShape) []providers.CompletionItem {
+	shapeItems := providers.ShapeCompletions(shape)
 	if len(shapeItems) == 0 {
 		return nil
 	}
@@ -343,8 +342,17 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	// line and rune column.
 	line, column := toInternalPosition(content, params.Position)
 
+	// The lexer keeps a code block as one token. Inside one, its content
+	// answers as any other code does.
+	tokens, procedures, variables := cache.Tokens, cache.Procedures, cache.Variables
+	block := providers.CodeBlockAt(tokens, line, column)
+	if block != nil {
+		tokens = block.Tokens
+		procedures, variables = block.Symbols(line, column, procedures, variables)
+	}
+
 	// Check if we're inside a string or comment
-	ctx := lexer.GetContextAtPosition(cache.Tokens, line, column)
+	ctx := lexer.GetContextAtPosition(tokens, line, column)
 	if ctx == lexer.ContextString {
 		// Dispatch-target strings are the second string-hover exception
 		// (after SQL placeholders): a dotted DoProc/ExecFunction target
@@ -354,8 +362,8 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 		// (feature.hover A17). A dispatch string is never an SQL string,
 		// so checking first is safe; unresolvable targets fall through
 		// to the suppression.
-		if isDoProcStringContext(cache.Tokens, line, column) {
-			if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil {
+		if isDoProcStringContext(tokens, line, column) {
+			if dt := providers.DispatchTargetAt(tokens, line, column); dt != nil {
 				var md string
 				if len(dt.Parts) >= 2 {
 					md = (liveResolver{s}).dispatchHoverMarkdown(dt.Raw)
@@ -375,7 +383,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 		// RunDS target strings show the resolved data-source summary
 		// (feature.hover A14); like dispatch targets, unresolvable ones
 		// fall through to the string suppression.
-		if dst := providers.DataSourceTargetAt(cache.Tokens, line, column); dst != nil {
+		if dst := providers.DataSourceTargetAt(tokens, line, column); dst != nil {
 			if md := (liveResolver{s}).dataSourceHoverMarkdown(dst.Raw); md != "" {
 				return &protocol.Hover{
 					Contents: protocol.MarkupContent{
@@ -386,7 +394,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 			}
 		}
 		// Inside a string - check for SQL placeholder hover
-		hover := providers.GetSQLPlaceholderHoverFromToken(cache.Tokens, line, column)
+		hover := providers.GetSQLPlaceholderHoverFromToken(tokens, line, column)
 		if hover != nil {
 			return &protocol.Hover{
 				Contents: protocol.MarkupContent{
@@ -403,7 +411,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	}
 
 	// :INCLUDE targets hover with the resolved script's summary.
-	if it := providers.IncludeTargetAt(cache.Tokens, line, column); it != nil {
+	if it := providers.IncludeTargetAt(tokens, line, column); it != nil {
 		if md := (liveResolver{s}).includeHoverMarkdown(it.Raw); md != "" {
 			return &protocol.Hover{
 				Contents: protocol.MarkupContent{
@@ -422,48 +430,33 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	// unrelated symbol. Typed receivers (ambient Request/Response, class
 	// instances, returns objects from producer chains) are checked before
 	// UDObject shapes.
-	if recv, member, ok := providers.MemberAccessAt(cache.Tokens, line, column); ok {
+	if recv, member, ok := providers.MemberAccessAt(tokens, line, column); ok && !block.HasParameter(recv) {
 		typeName := providers.AmbientReceiverType(recv, endpointFile)
+		receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
 		if typeName == "" {
-			typed := providers.BuildTypedReceivers(cache.Tokens, endpointFile)
-			typeName = typed[strings.ToLower(recv)]
+			typeName = receivers.TypeAt(recv, line)
 		}
-		if typeName != "" {
-			if md := providers.RenderTypedMemberHover(typeName, recv, member); md != "" {
-				return &protocol.Hover{
-					Contents: protocol.MarkupContent{
-						Kind:  protocol.MarkupKindMarkdown,
-						Value: md,
-					},
-				}, nil
+		shape, shaped := receivers.ShapeAt(recv, line)
+		if typeName != "" || shaped {
+			md := ""
+			if typeName != "" {
+				md = providers.RenderTypedMemberHover(typeName, recv, member)
 			}
 			// A typed receiver can still carry ad-hoc shape-augmented
 			// properties (`oClient:MyTag := ...`) — consult the shape
 			// before answering null.
-			shapes := providers.BuildUDObjectShapesWithProcedures(cache.Tokens, cache.Procedures)
-			if shape, shaped := shapes[strings.ToLower(recv)]; shaped {
-				if md := providers.RenderUDObjectMemberHover(shape, recv, member); md != "" {
-					return &protocol.Hover{
-						Contents: protocol.MarkupContent{
-							Kind:  protocol.MarkupKindMarkdown,
-							Value: md,
-						},
-					}, nil
-				}
+			if md == "" && shaped {
+				md = providers.RenderUDObjectMemberHover(shape, recv, member)
 			}
-			return nil, nil
-		}
-		shapes := providers.BuildUDObjectShapesWithProcedures(cache.Tokens, cache.Procedures)
-		if shape, shaped := shapes[strings.ToLower(recv)]; shaped {
-			if md := providers.RenderUDObjectMemberHover(shape, recv, member); md != "" {
-				return &protocol.Hover{
-					Contents: protocol.MarkupContent{
-						Kind:  protocol.MarkupKindMarkdown,
-						Value: md,
-					},
-				}, nil
+			if md == "" {
+				return nil, nil
 			}
-			return nil, nil
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: md,
+				},
+			}, nil
 		}
 	}
 
@@ -478,8 +471,8 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 			content,
 			line,
 			column,
-			cache.Procedures,
-			cache.Variables,
+			procedures,
+			variables,
 		)
 	}
 

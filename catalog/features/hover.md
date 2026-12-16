@@ -13,6 +13,7 @@ tests:
   - internal/providers/hover_reference_test.go
   - internal/providers/element_reference_test.go
   - internal/server/handler_test.go
+  - internal/server/hover_scope_test.go
 history:
   - date: 2026-02-02
     ref: "814b42d / d56cbfe (v0.2.0)"
@@ -114,6 +115,14 @@ history:
       SQL-placeholder hover answers on every line of a multi-line string
       (A27). Only the string's first line was searched, so a placeholder
       on the second or a later line hovered as null.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Variable hover answers for the cursor's scope (A28): it showed the
+      first declaration of the name in the file, so a local hovered as
+      another procedure's parameter. Member hover tells like-named
+      receivers in different procedures apart (A29). A code block's
+      content hovers (A30); the whole block was taken for a string.
 issues: ["#252"]
 ---
 
@@ -149,7 +158,15 @@ issues: ["#252"]
 - User-procedure hover MUST show the procedure name, its `:PARAMETERS` list,
   and the declaration location, weaving in a leading docblock
   (`Description:`/`Parameters:`/`Returns:`) when one precedes the procedure.
-- Variable hover MUST show the declaration location and scope.
+- Variable hover MUST show the declaration location and scope of the
+  declaration in force at the cursor: the enclosing procedure's own local
+  or parameter first, then a script-level or `:PUBLIC` one. A name that
+  only another procedure declares has no hover, as it has no definition
+  (feature.definition).
+- The content of a code block (`{|params| body}`) hovers as other code
+  does. A block parameter hovers as `code block parameter` with its
+  position in the header, and hides a like-named variable or procedure
+  within the block; the innermost block wins.
 - Lookup MUST be case-insensitive (`sqlexecute` resolves to `SQLExecute`).
 - Hover MUST NOT activate inside comments, and MUST NOT activate for general
   symbols inside string literals. String-context hover has exactly three
@@ -180,7 +197,10 @@ issues: ["#252"]
   type, receiver, and definition line. A shaped receiver whose shape
   lacks the member hovers as null — the shape is the best available
   knowledge, and hover must not fall back to unrelated same-named
-  symbols. Receivers with no inferred shape keep the prior word-based
+  symbols. Inference follows the same scope: a receiver is the variable in
+  force at the cursor, so a procedure's `oRow` never shows the members of
+  another procedure's `oRow`. A name with no declaration in reach belongs
+  to the procedure that assigns it. Receivers with no inferred shape keep the prior word-based
   behavior unchanged.
 
 - Hovering an `:INCLUDE` statement (keyword or path) shows the resolved
@@ -219,6 +239,9 @@ issues: ["#252"]
 - A25: Given a hover on `Me`, `Base`, or `Constructor`, when hover is requested, then the reference special-form summary, syntax, caveats, and don't-list are shown (e.g. `Me` names `Me:MethodName(args)` and that use outside a class method is a compile-time error).
 - A26: Given `SQLExecute("select * from RESULTS where UNITS = '°C → µg/L' and SAMPLE_ID = ?sId?")`, when the user hovers each of the five characters of `?sId?`, then the named-placeholder hover for `sId` is returned on all five, and the characters directly before and after the placeholder return null — the same answers as with `'ug/L'` in place of the non-ASCII text (issue #379).
 - A27: Given `aRows := SQLExecute("select c1` with the string continuing on the next line as `  from t1 where c2 = ?sId?");`, when the user hovers each of the five characters of `?sId?` on that second line, then the named-placeholder hover for `sId` is returned on all five, and the characters directly before and after the placeholder return null; the same holds for a placeholder on any later line, after non-ASCII text on earlier lines, and with CRLF line endings, and positional `?` placeholders are numbered across the whole string.
+- A28: Given `:PROCEDURE First;` with `:PARAMETERS sV;` and `:PROCEDURE Second;` with `:DECLARE sV;`, when the user hovers a use of `sV` in `Second`, then the hover names the local declared in `Second`, and in `First` the parameter; a name declared only in `First` hovers as null in `Second`, and a script-level variable hovers in both.
+- A29: Given one procedure with `:DECLARE oM;` and `oM := Email{};` and another with its own `:DECLARE oM;` and `oM := CreateUdObject({{"Subject", 1}});`, when the user hovers `Subject` in `oM:Subject`, then the first shows the `Email` property and the second the inferred object property; in a third procedure with an `:PARAMETERS oM;` nothing is known about, the member hovers as null. A `:PUBLIC` receiver assigned in one procedure is known in the others, and an object passed through `DoProc` is known by the callee's parameter.
+- A30: Given `fnA := {|nK| nK * nV + Len("nV")};` where the procedure declares `nV` and `nK`, when the user hovers inside the block, then `nK` hovers as the code block parameter, `nV` as the procedure's local, `Len` as the built-in function, and `nV` inside the string as null; in a nested block the innermost parameter of a name wins and the outer block's other parameters stay known.
 
 ## Rationale
 
