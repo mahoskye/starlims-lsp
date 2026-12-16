@@ -31,6 +31,7 @@ tests:
   - internal/server/handler_test.go
   - cmd/starlims-lsp/format_test.go
   - internal/server/utf16_output_test.go
+  - internal/providers/formatting_range_depth_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 (v0.1.0)"
@@ -120,6 +121,14 @@ history:
       statement's ';', so the range widened to the end of the file and
       the answer pushed every later line in under the bracket
       (fmt.indent_style).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      Range formatting starts from the range's block depth in the
+      document (A16). Lines that close a block opened above the range,
+      and the lines after it, were pushed in to the first line's
+      indentation. Of 36,960 random ranges of formatted corpus code,
+      4,084 changed before and 2 after.
 issues: ["#325"]
 ---
 
@@ -154,7 +163,13 @@ not restate them.
   bracket that is never closed widens a range no further than that `;`
   (issue #375). The interior lines of a
   multi-line token the formatter passes through unchanged keep their
-  text: they neither set nor take the base indentation. Because the range
+  text: they neither set nor take the base indentation. The range's lines
+  are laid out from the block depth they have in the document, so an
+  `:ENDIF;` in the range, or a statement after it, steps back out of a
+  block that opened above the range. The first line keeps its place: what
+  it is indented beyond its depth is the base indentation, and when it is
+  indented less than its depth the later lines are laid out from where it
+  is. Because the range
   is formatted dedented, its width budgets (`ssl.format.maxLineLength`
   and the SQL engine's) are narrowed by the base indentation, so it packs
   lines as a full format does. Like a document (A6), a range is formatted
@@ -225,6 +240,7 @@ not restate them.
 - A13: Given a range whose first or last line lies inside a multi-line comment or string literal, when range formatting runs, then the edit is widened to cover the whole token and the token's text is byte-identical in the result — no `;` or spacing change is ever written inside it (issue #258), and re-applying the base indentation never indents its interior lines (issue #325).
 - A14: Given the output of a full format of code that validates without errors, when any one of its lines is range-formatted under the same options, then the result is unchanged — and a range whose formatting does not converge is declined with no edit (issue #325).
 - A15: Given a statement that leaves a bracket open before its `;`, when a range on its lines is formatted, then the edit ends with that statement and does not reach the statements after it; a line after the `;` is range-formatted as a statement of its own; and a full format keeps the indentation of the statements after it (issue #375).
+- A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; and given a first line indented less than its depth, then it stays where it is and the closers after it step out from there.
 
 ## Rationale
 

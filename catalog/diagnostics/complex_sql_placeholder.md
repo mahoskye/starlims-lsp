@@ -14,6 +14,7 @@ spec_options:
   include_info_diagnostics: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-28
     ref: "commit be7a174"
@@ -36,6 +37,11 @@ history:
       authority corrected to advisory: the style-guide record
       complex_sql_placeholder (level advisory) names this rule in
       enforced_by, so the guide is not silent.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -58,7 +64,9 @@ It must NOT flag:
 - placeholders in SQL strings passed to functions other than `SQLExecute`
   (other rules cover those);
 - strings after the first string argument of the call — only the first
-  string is inspected.
+  string is inspected;
+- a method of an object with that name (`oDb:SQLExecute(...)`) — it is not
+  the built-in function (D10).
 
 ## Examples
 
@@ -86,6 +94,15 @@ It must NOT flag:
 :PROCEDURE Demo;
 	:DECLARE aRows;
 	aRows := SQLExecute("SELECT * FROM T WHERE Id = ?oUser:ID? AND D = ?Today()? AND N = ?aIds[1]?");
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+	:PARAMETERS oDb;
+	oDb:SQLExecute("SELECT * FROM T WHERE Code = ?sPrefix + sSuffix?");
 :ENDPROC;
 ```
 

@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-02-02
     ref: "commit 7261172"
@@ -31,6 +32,11 @@ history:
     note: >-
       The range spans the whole unquoted path, through its last segment
       (`Billing.Tax.Rate`); it stopped after the first `.segment.` token.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -50,7 +56,9 @@ It must NOT flag when:
   (e.g. a variable holding the path);
 - the dotted path appears in a later argument — only the first argument is
   inspected;
-- the identifier is neither `ExecFunction` nor `DoProc`.
+- the identifier is neither `ExecFunction` nor `DoProc`;
+- the call is a method of an object with that name
+  (`oRunner:DoProc(...)`) — it is not the built-in function (D10).
 
 Note: `dot_property_access` stays silent on that first `.Proc` fragment, so
 the defect reports once, here, with the call-specific fix (issue #255).
@@ -81,6 +89,15 @@ nResult := ExecFunction("Utils.Helper", {1});
 :DECLARE sPath;
 sPath := "Utils.Helper";
 nResult := ExecFunction(sPath, {1});
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:PARAMETERS oRunner;
+oRunner:DoProc(Reports.BuildSummary);
+:ENDPROC;
 ```
 
 ## Rationale

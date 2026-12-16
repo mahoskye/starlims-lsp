@@ -10,6 +10,7 @@ tests:
   - internal/providers/providers_test.go
   - internal/server/handler_test.go
   - internal/server/utf16_output_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 (v0.1.0)"
@@ -47,6 +48,12 @@ history:
     note: >-
       Symbol ranges count UTF-16 code units (A9): they carried rune
       columns, one unit early per emoji before the name on its line.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A procedure whose name is on the line after `:PROCEDURE` is found
+      (A10). It had no symbol, hover or folding range, and go to
+      definition on a call of it answered null.
 issues: ["#44"]
 ---
 
@@ -93,6 +100,7 @@ Serves `textDocument/documentSymbol` with a hierarchical symbol tree:
 - A7: Given an empty document, when symbols are requested, then the result is empty and the server does not error.
 - A8: Given `/* region Outer;` containing `/* region Inner;` that contains a procedure, when symbols are requested, then Inner is a child of Outer, the procedure appears exactly once (under Inner), and each region's selectionRange covers exactly its name.
 - A9: Given `:PUBLIC sTarget;` preceded on its line by a comment holding an emoji (one character, two UTF-16 code units), when symbols are requested, then the symbol's `selectionRange` starts and ends at the name's UTF-16 offsets (issue #307).
+- A10: Given `:PROCEDURE` with `Split;` on the next line, when symbols are requested, then the procedure `Split` is returned with its parameters and its `selectionRange` on the name; given `:PROCEDURE` followed by a line that is a statement (`nA := 1;`), then no symbol is made of it.
 
 ## Rationale
 

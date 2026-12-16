@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-28
     ref: "commit be7a174"
@@ -44,6 +45,11 @@ history:
       (`IN " + BuildStringForIn(a)`), as the function reference documents.
       Production corpus: 1,702 -> 1,652 (50 constant-only concatenations
       dropped, 2 newly caught, 4 ranges moved to the runtime operand's `+`).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -82,7 +88,9 @@ It must NOT flag:
   excuse a later runtime operand in the same chain;
 - concatenation outside a SQL function call, or in a later argument;
 - identifier `+` identifier in the first argument (no string literal
-  involved).
+  involved);
+- a method of an object with one of those names (`oLog:RunSQL("Ran " + sName)`)
+  — it is not the built-in function (D10).
 
 ## Examples
 
@@ -172,6 +180,15 @@ aRows := SQLExecute("SELECT ID FROM CUSTOMERS WHERE ID IN " + BuildStringForIn(a
 sSql := "SELECT ID FROM CUSTOMERS" + " WHERE STATUS = 'OPEN'";
 aRows := SQLExecute(sSql);
 :RETURN aRows;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:PARAMETERS oLog, sName;
+oLog:RunSQL("Ran the query " + sName);
 :ENDPROC;
 ```
 

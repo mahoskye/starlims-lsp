@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-08-26
     ref: "issue #187"
@@ -28,6 +29,11 @@ history:
       true'. authority corrected to authoritative: the style-guide
       record limstypeex_numeric_not_number (level authoritative) names
       this rule in enforced_by, so the guide is not silent.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -62,7 +68,9 @@ It must NOT flag:
 - `LimsTypeEx` results used in other operations (assignment, `IIf`,
   concatenation) — only direct comparisons are checked;
 - other functions compared against arbitrary strings — the fixed result
-  set is specific to `LimsTypeEx`.
+  set is specific to `LimsTypeEx`;
+- a method of an object with that name (`oInfo:LimsTypeEx(x) == "NUMBER"`) —
+  it is not the built-in function (D10).
 
 ## Examples
 
@@ -135,6 +143,15 @@ The result names are uppercase and the comparison is case-sensitive.
 :PROCEDURE Check;
 	:PARAMETERS uValue, sExpected;
 	:RETURN LimsTypeEx(uValue) == sExpected;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Check;
+	:PARAMETERS oInfo, uValue;
+	:RETURN oInfo:LimsTypeEx(uValue) == "NUMBER";
 :ENDPROC;
 ```
 

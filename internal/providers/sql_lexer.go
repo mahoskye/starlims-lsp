@@ -34,6 +34,9 @@ type SQLToken struct {
 	// Unterminated is set on a string, quoted identifier or block comment
 	// that ran to the end of the input without its closing delimiter.
 	Unterminated bool
+	// Glued is set by layoutSQLTokens on a token written directly after
+	// the one before it.
+	Glued bool
 }
 
 // SQLLexer tokenizes SQL strings.
@@ -85,13 +88,15 @@ func (l *SQLLexer) Tokenize() []SQLToken {
 			tokens = append(tokens, l.readBlockComment())
 		case char == '\'' || char == '"':
 			tokens = append(tokens, l.readString())
+		case char == '[' && l.bracketedNameEnd() > 0:
+			tokens = append(tokens, l.readBracketedName())
 		case l.atPrefixedString():
 			tokens = append(tokens, l.readPrefixedString())
 		case char == '?':
 			tokens = append(tokens, l.readSSLParameter())
 		case unicode.IsDigit(r):
 			tokens = append(tokens, l.readNumber())
-		case isSQLIdentRune(r) && !unicode.IsDigit(r):
+		case isSQLIdentRune(r) && !unicode.IsDigit(r), l.atTempName():
 			tokens = append(tokens, l.readIdentifierOrKeyword())
 		case strings.ContainsRune("(),;.{}", rune(char)):
 			tokens = append(tokens, l.readPunctuation())
@@ -117,6 +122,20 @@ func (l *SQLLexer) consumeRune(text *strings.Builder, size int) {
 	for i := 0; i < size; i++ {
 		l.advance()
 	}
+}
+
+// atTempName reports whether the cursor is on the `#` or `##` that starts a
+// T-SQL temporary object's name (`#Work`). A `#` after a name character
+// belongs to an Oracle name (`SERIAL#`) and starts nothing.
+func (l *SQLLexer) atTempName() bool {
+	if l.pos > 0 {
+		if r, _ := utf8.DecodeLastRuneInString(l.input[:l.pos]); isSQLIdentRune(r) || r == '#' {
+			return false
+		}
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(l.input[l.pos:], "#"), "#")
+	r, _ := utf8.DecodeRuneInString(name)
+	return len(name) < len(l.input)-l.pos && isSQLIdentRune(r) && !unicode.IsDigit(r)
 }
 
 // isSQLIdentRune reports whether r can continue a SQL identifier.
@@ -149,6 +168,35 @@ func (l *SQLLexer) advance() {
 		}
 		l.pos++
 	}
+}
+
+// bracketedNameEnd returns the offset just past the `]` that closes the
+// T-SQL quoted name at the cursor (`[Order-Date]`, `]]` standing for a `]`
+// in the name), or 0 when none does on the same line.
+func (l *SQLLexer) bracketedNameEnd() int {
+	for i := l.pos + 1; i < len(l.input) && l.input[i] != '\n'; i++ {
+		if l.input[i] != ']' {
+			continue
+		}
+		if i+1 < len(l.input) && l.input[i+1] == ']' {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return 0
+}
+
+// readBracketedName reads a bracketed name as one quoted token, like a
+// double-quoted one: every character in it is part of the name.
+func (l *SQLLexer) readBracketedName() SQLToken {
+	tok := SQLToken{Type: SQLTokenString, Line: l.line, Column: l.column}
+	end := l.bracketedNameEnd()
+	tok.Text = l.input[l.pos:end]
+	for l.pos < end {
+		l.advance()
+	}
+	return tok
 }
 
 func (l *SQLLexer) readWhitespace() SQLToken {
@@ -192,6 +240,8 @@ func (l *SQLLexer) readBlockComment() SQLToken {
 	col := l.column
 	var text strings.Builder
 
+	end := sqlBlockCommentEnd(l.input, l.pos)
+
 	// Read /*
 	text.WriteByte(l.input[l.pos])
 	l.advance()
@@ -202,23 +252,44 @@ func (l *SQLLexer) readBlockComment() SQLToken {
 	isHint := l.pos < len(l.input) && l.input[l.pos] == '+'
 
 	// Read until */
-	closed := false
-	for l.pos < len(l.input) {
-		char := l.input[l.pos]
-		text.WriteByte(char)
+	closed := end > 0
+	if !closed {
+		end = len(l.input)
+	}
+	for l.pos < end {
+		text.WriteByte(l.input[l.pos])
 		l.advance()
-		if char == '*' && l.pos < len(l.input) && l.input[l.pos] == '/' {
-			text.WriteByte(l.input[l.pos])
-			l.advance()
-			closed = true
-			break
-		}
 	}
 
 	if isHint {
 		return SQLToken{Type: SQLTokenHint, Text: text.String(), Line: line, Column: col, Unterminated: !closed}
 	}
 	return SQLToken{Type: SQLTokenComment, Text: text.String(), Line: line, Column: col, Unterminated: !closed}
+}
+
+// sqlBlockCommentEnd returns the offset just past the block comment that
+// opens at start, or 0 when nothing closes it. SQL Server nests block
+// comments and Oracle does not: the nested reading is used when every
+// opener is closed, the first `*/` otherwise.
+func sqlBlockCommentEnd(input string, start int) int {
+	first, depth := 0, 1
+	for i := start + 2; i+1 < len(input); i++ {
+		switch input[i : i+2] {
+		case "/*":
+			depth++
+			i++
+		case "*/":
+			depth--
+			i++
+			if first == 0 {
+				first = i + 1
+			}
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return first
 }
 
 func (l *SQLLexer) readString() SQLToken {
@@ -377,6 +448,11 @@ func (l *SQLLexer) readIdentifierOrKeyword() SQLToken {
 	col := l.column
 	var text strings.Builder
 
+	if l.atTempName() {
+		for l.input[l.pos] == '#' {
+			l.consumeRune(&text, 1)
+		}
+	}
 	for l.pos < len(l.input) {
 		r, size := l.current()
 		if !isSQLIdentRune(r) {

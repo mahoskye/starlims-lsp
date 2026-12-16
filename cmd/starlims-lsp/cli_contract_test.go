@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -611,5 +612,42 @@ func TestCLIContract_FirstArgument(t *testing.T) {
 	out.Reset()
 	if code, serve := cliMain([]string{"--validate", "--stdin"}, strings.NewReader(cleanSSL), &out, &errOut); serve || code != exitOK || !strings.Contains(out.String(), `"valid": true`) {
 		t.Errorf("--validate: serve=%v code=%d stdout=%q", serve, code, out.String())
+	}
+}
+
+// [spec feature.cli_contract/A18]
+func TestCLIContract_FormatNumberMustBeWhole(t *testing.T) {
+	for _, flag := range []string{"--indent-size", "--max-line-length"} {
+		for _, v := range []string{"4abc", "4.9", "90px", "", " 4", "-1"} {
+			var out, errOut bytes.Buffer
+			code := formatMain([]string{"--stdin", flag, v}, strings.NewReader("nA := 1;\n"), &out, &errOut)
+			if code != exitUsage || out.Len() != 0 || !strings.Contains(errOut.String(), flag) {
+				t.Errorf("%s %q: exit %d, stdout %q, stderr %q", flag, v, code, out.String(), errOut.String())
+			}
+		}
+		var out, errOut bytes.Buffer
+		if code := formatMain([]string{"--stdin", flag, "90"}, strings.NewReader("nA := 1;\n"), &out, &errOut); code != exitOK {
+			t.Errorf("%s 90: exit %d, stderr %q", flag, code, errOut.String())
+		}
+	}
+}
+
+// fullDisk is a stdout that takes nothing.
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// [spec feature.cli_contract/A19]
+func TestCLIContract_FormatReportsUnwritableOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.ssl")
+	if err := os.WriteFile(path, []byte("nA := 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--stdin"}, {path}, {path, path}} {
+		var errOut bytes.Buffer
+		code := formatMain(args, strings.NewReader("nA := 1;\n"), fullDisk{}, &errOut)
+		if code != exitFinding || !strings.Contains(errOut.String(), "no space left") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errOut.String())
+		}
 	}
 }
