@@ -14,6 +14,7 @@ spec_options:
   include_info_diagnostics: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-08-28
     ref: "issue #220 (formatting-review info-tier proposals)"
@@ -28,6 +29,12 @@ history:
       schema key covers this rule, so it is an LSP product decision. Behavior
       now states that each concatenated piece is judged alone and that
       literal-splice fragments are skipped.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A string passed to a method of an object that shares a SQL
+      function's name (`oX:RunSQL(...)`) is no longer read as that
+      function's SQL.
 issues: []
 ---
 
@@ -45,6 +52,8 @@ concatenation is a fragment, not a statement, so it is left to
 
 It must NOT flag:
 
+- a string passed to a method of an object that shares a SQL function's
+  name (`oLog:RunSQL("...")`) — it is not the built-in function (D10);
 - anything when the info tier is off — the default (all seven SQL
   advisories are tier-gated);
 - plain named placeholders (`?sName?`) — the supported shape;

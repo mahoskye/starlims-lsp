@@ -11,6 +11,7 @@ suppressible: true
 tests:
   - internal/providers/providers_test.go
   - internal/providers/fp_triage_304_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-28
     ref: "commit be7a174"
@@ -46,6 +47,11 @@ history:
       reports nil_method_call alone; the lexer read `:ToString` as an
       unknown keyword, adding unknown_keyword and unexpected_token, and
       the formatter upper-cased it.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A guard inside parentheses (`:IF (!Empty(v));`, `(v != NIL) .AND.
+      (v:Prop > 0)`) is recognized; only an unparenthesized one was.
 issues: []
 ---
 
@@ -69,9 +75,11 @@ structure in two ways only (issue #304):
 - **Emptiness guards.** A use is not flagged when the same variable was
   tested non-empty — `!Empty(v)`, `.NOT. Empty(v)`, or `v != NIL` (also
   `<>`, `#`, and NIL on the left) — either in an enclosing `:IF`/`:WHILE`
-  condition that is a top-level `.AND.` chain with no top-level `.OR.`,
-  or in an earlier `.AND.` operand of the same condition, since `.AND.`
-  short-circuits (`!Empty(v) .AND. v:Prop > 0`). A NIL assignment to the
+  condition that cannot be true unless the test is — the test alone, or an
+  operand of an `.AND.` chain, but not of an `.OR.` — or in an earlier
+  operand of the same `.AND.`, since `.AND.` short-circuits
+  (`!Empty(v) .AND. v:Prop > 0`). Parentheses around any part change
+  nothing: `(v != NIL) .AND. (v:Prop > 0)` is the same guard. A NIL assignment to the
   variable inside the guarded branch ends the guard, and an `:ELSE`
   branch is not guarded.
 - **Branches.** A NIL assignment inside an `:IF` branch does not reach
@@ -204,6 +212,19 @@ oRecord:Refresh();
 	:DECLARE oPrev;
 	oPrev := NIL;
 	:IF bChanged .AND. !Empty(oPrev) .AND. oPrev:Name != "";
+		oPrev:Reset();
+	:ENDIF;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Compare;
+	:PARAMETERS bChanged;
+	:DECLARE oPrev;
+	oPrev := NIL;
+	:IF (bChanged) .AND. (oPrev != NIL) .AND. (oPrev:Name != "");
 		oPrev:Reset();
 	:ENDIF;
 :ENDPROC;

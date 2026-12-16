@@ -53,6 +53,12 @@ history:
       used to start the server, which then waited on stdin and hung the
       CI job that ran it. No arguments, `--stdio`, and
       `--clientProcessId` still start the server.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      `--format` rejects a number with anything after it (A18): `4abc`
+      and `4.9` were read as 4. It also exits 1 when its output cannot
+      be written (A19); it exited 0 with the output cut off.
 issues: []
 ---
 
@@ -186,7 +192,7 @@ inputs are still validated.
 | Code | --validate | --format |
 |------|------------|----------|
 | 0 | Every object is `valid` | Success; with `--check`, every input is already formatted |
-| 1 | At least one object is not `valid` (including unreadable inputs). The JSON is still written | An input could not be read or written, or `--check` found one to change |
+| 1 | At least one object is not `valid` (including unreadable inputs). The JSON is still written | An input could not be read or written, the output could not be written, or `--check` found one to change |
 | 2 | Usage error: unknown flag, no inputs. Nothing on stdout | Usage error: unknown flag, bad flag value, conflicting modes, no inputs |
 
 **Why the version is on each object.** The document's top level is an
@@ -309,6 +315,8 @@ baseline whenever any of the three rules changes.
 - A14: Given the result and diagnostic JSON objects, when their field names are enumerated, then they equal exactly the field sets in this entry's tables — adding a field requires updating this entry; renaming or removing one is breaking (D16).
 - A15: Given `--ds` and a file argument without a data-source extension, when the file is validated, then it is classified as a data-source document exactly as a `.ds` file would be — `--ds` applies to every input in the run, not only stdin.
 - A16: Given a dash-prefixed first argument that is not a mode, `--help`/`-h`, `--version`/`-v`, `--stdio`, or `--clientProcessId[=<pid>]` (for example `--valdiate`, or `--strict` without `--validate`), when the binary starts, then it exits 2 with an error on stderr naming the argument and writes nothing to stdout — it never starts the language server; given no arguments, `--stdio`, or `--clientProcessId`, the language server starts.
+- A18: Given `--indent-size` or `--max-line-length` with a value that is not entirely an integer (`4abc`, `4.9`, `90px`), when `--format` starts, then it exits 2 naming the flag.
+- A19: Given `--format` writing to stdout, from files or `--stdin`, when the output cannot be written (a full disk), then it reports the error on stderr and exits 1.
 
 ## Rationale
 

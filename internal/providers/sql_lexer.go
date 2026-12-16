@@ -91,7 +91,7 @@ func (l *SQLLexer) Tokenize() []SQLToken {
 			tokens = append(tokens, l.readSSLParameter())
 		case unicode.IsDigit(r):
 			tokens = append(tokens, l.readNumber())
-		case isSQLIdentRune(r) && !unicode.IsDigit(r):
+		case isSQLIdentRune(r) && !unicode.IsDigit(r), l.atTempName():
 			tokens = append(tokens, l.readIdentifierOrKeyword())
 		case strings.ContainsRune("(),;.{}", rune(char)):
 			tokens = append(tokens, l.readPunctuation())
@@ -117,6 +117,20 @@ func (l *SQLLexer) consumeRune(text *strings.Builder, size int) {
 	for i := 0; i < size; i++ {
 		l.advance()
 	}
+}
+
+// atTempName reports whether the cursor is on the `#` or `##` that starts a
+// T-SQL temporary object's name (`#Work`). A `#` after a name character
+// belongs to an Oracle name (`SERIAL#`) and starts nothing.
+func (l *SQLLexer) atTempName() bool {
+	if l.pos > 0 {
+		if r, _ := utf8.DecodeLastRuneInString(l.input[:l.pos]); isSQLIdentRune(r) || r == '#' {
+			return false
+		}
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(l.input[l.pos:], "#"), "#")
+	r, _ := utf8.DecodeRuneInString(name)
+	return len(name) < len(l.input)-l.pos && isSQLIdentRune(r) && !unicode.IsDigit(r)
 }
 
 // isSQLIdentRune reports whether r can continue a SQL identifier.
@@ -377,6 +391,11 @@ func (l *SQLLexer) readIdentifierOrKeyword() SQLToken {
 	col := l.column
 	var text strings.Builder
 
+	if l.atTempName() {
+		for l.input[l.pos] == '#' {
+			l.consumeRune(&text, 1)
+		}
+	}
 	for l.pos < len(l.input) {
 		r, size := l.current()
 		if !isSQLIdentRune(r) {

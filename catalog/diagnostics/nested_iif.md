@@ -15,6 +15,7 @@ spec_options:
 tests:
   - internal/providers/providers_test.go
   - internal/providers/diagnostics_audit_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-28
     ref: "commit be7a174"
@@ -31,6 +32,11 @@ history:
       call had been reported once per enclosing IIF, as identical
       diagnostics on one range. Authority corrected advisory ->
       style_only to mirror the style guide record (no_nested_iif).
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -47,7 +53,9 @@ It must NOT flag:
 - a single, un-nested `IIF()` call, however complex its arguments;
 - sibling `IIF()` calls in the same statement that are not inside one
   another (`sA := IIF(b1, "x", "y") + IIF(b2, "u", "v");`);
-- other function calls nested inside an `IIF()`.
+- other function calls nested inside an `IIF()`;
+- a method of an object named `IIF`, as the outer or the inner call
+  (`oCalc:IIF(...)`) — it is not the built-in function (D10).
 
 Each nested call is reported once, however many `IIF` calls enclose it:
 `IIF(a, IIF(b, IIF(c, 1, 2), 3), 4)` produces two diagnostics, one per
@@ -76,6 +84,13 @@ sResult := IIF(bCond1, "Yes", "No");
 :DECLARE sFirst, sSecond;
 sFirst := IIF(bCond1, "A", "B");
 sSecond := IIF(bCond2, "C", "D");
+```
+
+### Does not flag
+
+```ssl
+:DECLARE oCalc, sResult;
+sResult := IIF(bCond1, oCalc:IIF(bCond2, "A", "B"), "C");
 ```
 
 ## Rationale

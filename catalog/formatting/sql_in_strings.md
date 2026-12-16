@@ -172,6 +172,12 @@ history:
       like UPDATE SET and INSERT; the WHERE used to break to column 0, where
       it read as a top-level clause of the MERGE. Its AND/OR conditions sit
       one level past the DELETE.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      `#Work` and `##Shared` are read as one name. A query whose first
+      table was a temporary table was not detected as SQL and kept its
+      layout.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -220,7 +226,8 @@ are considered. Within the exception:
   SQL trigger words: a run of three or more consecutive bare words, a
   SELECT list that is not `*` / a single expression / comma-separated, a
   SET clause with no `ident =` shape, or a FROM/INTO target followed by
-  more prose all disqualify the string (issue #82).
+  more prose all disqualify the string (issue #82). A T-SQL temporary
+  table (`#Work`, `##Shared`) is a table name like any other.
 - Within a known SQL function call, only the SQL argument (position 0) is
   ever a candidate — friendly names, LSearch default values, and parameter
   arrays are byte-preserved even when they look like SQL (issue #82).
@@ -750,6 +757,29 @@ bOk := RunSQL("
             tgt.status = src.status
         DELETE WHERE tgt.status = 'X'
             AND tgt.cnt = 0
+");
+```
+
+A query on a temporary table is SQL like any other:
+
+### Before
+
+```ssl
+:DECLARE aRows;
+aRows := SQLExecute("select ORDNO, STATUS from #Work where STATUS = 'Logged' and ORDNO <> 'X' and OWNER = ?sOwner?");
+```
+
+### After
+
+```ssl
+:DECLARE aRows;
+
+aRows := SQLExecute("
+    SELECT ORDNO, STATUS
+    FROM #Work
+    WHERE STATUS = 'Logged'
+      AND ORDNO <> 'X'
+      AND OWNER = ?sOwner?
 ");
 ```
 

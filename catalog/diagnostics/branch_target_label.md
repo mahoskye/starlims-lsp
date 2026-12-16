@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/fp_audit_v034_test.go
 history:
   - date: 2026-03-21
     ref: "commit cdbfee6"
@@ -30,6 +31,11 @@ history:
       to authoritative: the style-guide record branch_target_label
       (level authoritative) names this rule in enforced_by, so the guide
       is not silent.
+  - date: 2026-12-15
+    ref: "v0.34.0 audit"
+    note: >-
+      A method of an object that shares the built-in's name
+      (`oX:Name(...)`) is no longer read as the built-in.
 issues: []
 ---
 
@@ -63,7 +69,9 @@ prove the target misses:
 - a scope that pulls code in with `:INCLUDE` — a label may arrive from
   the included file;
 - calls to anything other than `Branch` (case-insensitive), or `Branch`
-  without a call's parentheses.
+  without a call's parentheses;
+- a method of an object with that name (`oTree:Branch("SKIP")`) — it is not
+  the built-in function (D10).
 
 ## Examples
 
@@ -132,6 +140,15 @@ Branch(sTarget);
 :PROCEDURE Demo;
 :INCLUDE Shared.Labels;
 Branch("LABEL FROM_INCLUDE");
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:PARAMETERS oTree;
+oTree:Branch("SKIP");
 :ENDPROC;
 ```
 
