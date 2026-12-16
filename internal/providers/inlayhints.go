@@ -58,7 +58,7 @@ type FunctionCall struct {
 	NameLine int
 	// NameColumn is the column of the function name (1-based).
 	NameColumn int
-	// Arguments is the list of argument positions.
+	// Arguments is the list of argument positions, one per parameter slot.
 	Arguments []ArgumentPosition
 	// OpenParenColumn is the column of the opening parenthesis.
 	OpenParenColumn int
@@ -71,9 +71,15 @@ type ArgumentPosition struct {
 	// Column is the 1-based column where the argument starts.
 	Column int
 	// TokenIndex is the index of the argument's first token in the token
-	// stream the call was parsed from.
+	// stream the call was parsed from, -1 for a skipped argument.
 	TokenIndex int
 }
+
+// skippedArgument holds the place of an argument left out between commas
+// (`RunSQL(sSQL,, aValues)`), so those after it keep their position.
+var skippedArgument = ArgumentPosition{TokenIndex: -1}
+
+func (a ArgumentPosition) skipped() bool { return a.TokenIndex < 0 }
 
 // doProcPattern matches DoProc or ExecFunction calls to extract the procedure name.
 var inlayDoProcPattern = regexp.MustCompile(`(?i)^(DoProc|ExecFunction)$`)
@@ -140,12 +146,6 @@ func findFunctionCalls(tokens []lexer.Token, roles []parser.IdentifierRole, star
 			continue
 		}
 
-		// Check if this is inside a string or comment
-		ctx := lexer.GetContextAtPosition(tokens, token.Line, token.Column)
-		if ctx == lexer.ContextString || ctx == lexer.ContextComment {
-			continue
-		}
-
 		// Found a function call - extract arguments
 		call := FunctionCall{
 			Name:            token.Text,
@@ -174,7 +174,9 @@ func followsMemberColon(tokens []lexer.Token, i int) bool {
 	return prev >= 0 && tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":"
 }
 
-// parseArguments extracts argument positions from tokens starting after the opening parenthesis.
+// parseArguments extracts argument positions from tokens starting after the
+// opening parenthesis. A skipped argument is listed too; an empty list is no
+// argument at all.
 func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 	var args []ArgumentPosition
 	parenDepth := 1
@@ -211,6 +213,8 @@ func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 							Column:     argToken.Column,
 							TokenIndex: argStart,
 						})
+					} else if len(args) > 0 {
+						args = append(args, skippedArgument)
 					}
 					return args
 				}
@@ -241,6 +245,8 @@ func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 							Column:     argToken.Column,
 							TokenIndex: argStart,
 						})
+					} else {
+						args = append(args, skippedArgument)
 					}
 					argStart = -1
 				}
@@ -287,6 +293,9 @@ func generateHintsForCall(tokens []lexer.Token, call FunctionCall, procedures []
 	for i, arg := range call.Arguments {
 		if i >= len(names) {
 			break
+		}
+		if arg.skipped() {
+			continue
 		}
 		hints = append(hints, InlayHint{
 			Line:      arg.Line,
@@ -343,6 +352,9 @@ func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []p
 	for i, arg := range call.Arguments {
 		if i >= len(doProcParams) {
 			break
+		}
+		if arg.skipped() {
+			continue
 		}
 		hints = append(hints, InlayHint{
 			Line:      arg.Line,
@@ -423,38 +435,28 @@ func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, proc parse
 	}
 
 	var hints []InlayHint
-	braceDepth := 1
-	parenDepth := 0
+	depth := 0 // nesting inside the current element
 	elem := 0
 	expectElement := true
 
-	for i := start + 1; i < len(tokens) && braceDepth > 0; i++ {
+	for i := start + 1; i < len(tokens); i++ {
 		token := tokens[i]
 		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
 			continue
 		}
 
-		if token.Type == lexer.TokenPunctuation {
-			switch token.Text {
-			case "{":
-				braceDepth++
-			case "}":
-				braceDepth--
+		if depth == 0 && token.Type == lexer.TokenPunctuation {
+			if token.Text == "}" {
+				return hints
+			}
+			if token.Text == "," {
+				elem++
+				expectElement = true
 				continue
-			case "(":
-				parenDepth++
-			case ")":
-				parenDepth--
-			case ",":
-				if braceDepth == 1 && parenDepth == 0 {
-					elem++
-					expectElement = true
-					continue
-				}
 			}
 		}
 
-		if expectElement && braceDepth == 1 && parenDepth == 0 {
+		if expectElement {
 			expectElement = false
 			if elem < len(proc.Parameters) {
 				hints = append(hints, InlayHint{
@@ -463,6 +465,15 @@ func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, proc parse
 					Label:     proc.Parameters[elem],
 					Kind:      InlayHintKindParameter,
 				})
+			}
+		}
+
+		if token.Type == lexer.TokenPunctuation {
+			switch token.Text {
+			case "{", "(", "[":
+				depth++
+			case "}", ")", "]":
+				depth--
 			}
 		}
 	}

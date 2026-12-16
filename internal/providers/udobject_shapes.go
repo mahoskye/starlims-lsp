@@ -41,8 +41,8 @@ type UDObjectProperty struct {
 //  1. <var> := CreateUDObject({{"key1", val1}, {"key2", val2}, ...})
 //  2. <var> := <other>:clone()  — inherits shape from <other>.
 //
-// On reassignment, the last write wins. SSL has no static scoping rich
-// enough to disambiguate inside a single file, so this is file-global.
+// On reassignment, the last write wins. Names are matched across the whole
+// file here; InferReceivers keeps each procedure's variables apart.
 // API (no production caller): the single-file form of BuildUDObjectShapesWithProcedures, kept for tests and embedders.
 func BuildUDObjectShapes(tokens []lexer.Token) map[string]UDObjectShape {
 	return BuildUDObjectShapesWithProcedures(tokens, nil)
@@ -60,13 +60,17 @@ func BuildUDObjectShapes(tokens []lexer.Token) map[string]UDObjectShape {
 // Passes are run to a fixpoint so a procedure that itself builds out an
 // object and passes it onward gets fully propagated.
 func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser.ProcedureInfo) map[string]UDObjectShape {
+	return buildShapes(tokens, procedures, fileWideKey)
+}
+
+func buildShapes(tokens []lexer.Token, procedures []parser.ProcedureInfo, key receiverKey) map[string]UDObjectShape {
 	shapes := make(map[string]UDObjectShape)
 
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Type != lexer.TokenIdentifier {
 			continue
 		}
-		lhs := tokens[i].Text
+		lhs := tokens[i]
 		opIdx := nextSignificantTokenIndex(tokens, i+1)
 		if opIdx < 0 {
 			continue
@@ -82,14 +86,14 @@ func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser
 		// Pattern 1: CreateUDObject({...})
 		if tokens[rhsIdx].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[rhsIdx].Text, "CreateUDObject") {
 			if shape := parseCreateUDObjectShape(tokens, rhsIdx); shape != nil {
-				shapes[strings.ToLower(lhs)] = *shape
+				shapes[key(lhs.Text, lhs.Line)] = *shape
 			}
 			continue
 		}
 
 		// Pattern 2: <other>:clone(...)
 		if tokens[rhsIdx].Type == lexer.TokenIdentifier {
-			other := tokens[rhsIdx].Text
+			other := tokens[rhsIdx]
 			colonIdx := nextSignificantTokenIndex(tokens, rhsIdx+1)
 			if colonIdx < 0 || tokens[colonIdx].Text != ":" {
 				continue
@@ -99,10 +103,10 @@ func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser
 				continue
 			}
 			if tokens[methodIdx].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[methodIdx].Text, "clone") {
-				if src, ok := shapes[strings.ToLower(other)]; ok {
+				if src, ok := shapes[key(other.Text, other.Line)]; ok {
 					// Shallow shape copy. Future mutations on the clone are
 					// not tracked yet — see issue #7 task list.
-					shapes[strings.ToLower(lhs)] = src
+					shapes[key(lhs.Text, lhs.Line)] = src
 				}
 			}
 		}
@@ -112,8 +116,8 @@ func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser
 	// until no new property/binding is added. Bound by a small iteration cap
 	// to avoid pathological loops on malformed input.
 	for iter := 0; iter < 8; iter++ {
-		changed := augmentShapesFromPropertyAssignments(tokens, shapes)
-		if propagateShapesAcrossProcedures(tokens, shapes, procedures) {
+		changed := augmentShapesFromPropertyAssignments(tokens, shapes, key)
+		if propagateShapesAcrossProcedures(tokens, shapes, procedures, key) {
 			changed = true
 		}
 		if !changed {
@@ -127,7 +131,7 @@ func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser
 // augmentShapesFromPropertyAssignments scans for `oVar:prop := …` and adds
 // `prop` to oVar's shape. Returns true if any shape gained a property (or a
 // new shape was created), so the caller can iterate to a fixpoint.
-func augmentShapesFromPropertyAssignments(tokens []lexer.Token, shapes map[string]UDObjectShape) bool {
+func augmentShapesFromPropertyAssignments(tokens []lexer.Token, shapes map[string]UDObjectShape, key receiverKey) bool {
 	changed := false
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Type != lexer.TokenIdentifier {
@@ -153,7 +157,7 @@ func augmentShapesFromPropertyAssignments(tokens []lexer.Token, shapes map[strin
 			continue
 		}
 
-		lhs := strings.ToLower(tokens[i].Text)
+		lhs := key(tokens[i].Text, tokens[i].Line)
 		propName := tokens[propIdx].Text
 
 		shape := shapes[lhs]
@@ -183,7 +187,7 @@ func augmentShapesFromPropertyAssignments(tokens []lexer.Token, shapes map[strin
 // shape: `DoProc("Name", {arg1, arg2, ...})`. The function-name token may be
 // either an identifier or a punctuation chain — only the canonical SSL form
 // is handled.
-func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDObjectShape, procedures []parser.ProcedureInfo) bool {
+func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDObjectShape, procedures []parser.ProcedureInfo, key receiverKey) bool {
 	if len(procedures) == 0 {
 		return false
 	}
@@ -234,11 +238,11 @@ func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDO
 			if argName == "" {
 				continue
 			}
-			argShape, has := shapes[strings.ToLower(argName)]
+			argShape, has := shapes[key(argName, tokens[i].Line)]
 			if !has || len(argShape.Properties) == 0 {
 				continue
 			}
-			paramKey := strings.ToLower(target.Parameters[pos])
+			paramKey := key(target.Parameters[pos], target.StartLine)
 			existing := shapes[paramKey]
 			merged, mergedChanged := mergeShapes(existing, argShape)
 			if mergedChanged {
@@ -543,6 +547,11 @@ func GetUDObjectShapeCompletions(varName string, shapes map[string]UDObjectShape
 	if !ok {
 		return nil
 	}
+	return ShapeCompletions(shape)
+}
+
+// ShapeCompletions returns the property completions of an inferred shape.
+func ShapeCompletions(shape UDObjectShape) []CompletionItem {
 	items := make([]CompletionItem, 0, len(shape.Properties))
 	for _, prop := range shape.Properties {
 		detail := "UDObject property"

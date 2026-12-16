@@ -82,6 +82,23 @@ or changed.
   SPARQL.
 - **`ssl.format.operatorSpacing: false` keeps `a - -b` apart in a code
   block.** It wrote `a-- b`, a decrement.
+- **Inlay hints name the right parameter after a skipped argument**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md) A12).
+  `RunSQL(sSQL,, aValues)` labelled the values array `sConnectionName:`.
+- **Every element of a `DoProc`/`ExecFunction` array gets one hint**
+  (A13). A comma inside a subscript (`{aX[1,2], 5}`) counted as an
+  element, and an element that is an array got no hint.
+- **Hover shows the variable that is in scope**
+  ([feature.hover](catalog/features/hover.md) A28). It showed the first
+  declaration of the name in the file, often another procedure's. A name
+  that only another procedure declares now has no hover.
+- **Member hover, member completion and go to definition after `oX:` use
+  the procedure's own `oX`** (A29,
+  [feature.completion](catalog/features/completion.md) A20,
+  [feature.definition](catalog/features/definition.md) A22). An `Email` in
+  one procedure gave its members to a like-named object in another.
+- **Hover works inside a code block** (A30). Its parameters show as
+  `code block parameter`.
 
 ## [0.34.0] - 2026-12-15
 
