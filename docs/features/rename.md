@@ -34,6 +34,9 @@ The following symbols cannot be renamed:
 | `Constructor` keyword | Reserved constructor method name inside `:CLASS` |
 | Content inside strings | You cannot start rename from inside a string literal |
 | Content inside comments | You cannot start rename from inside a comment |
+| Labels, class names, `:INCLUDE` / `:INHERIT` paths, `:REGION` and `:BEGININLINECODE` names | Other text refers to them by name (`Branch("LABEL Done")`, `GetRegion("Sql")`) |
+
+A new name that is already used where the symbol is used (another local of the procedure, another procedure of the file) is refused with an error.
 
 ## How It Works
 

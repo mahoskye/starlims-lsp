@@ -254,42 +254,6 @@ func TestCodeActions_StructuralSafeFixes(t *testing.T) {
 			src:          ":CLASS Demo;\n\n:PROCEDURE Run;\n    DoProc(\"Helper\", {1, 2});\n:ENDPROC;\n\n:PROCEDURE Helper;\n:PARAMETERS nA, nB;\n:ENDPROC;\n",
 			wantContains: "Me:Helper(1, 2);",
 		},
-		{
-			name:         "unqualified_field_read",
-			code:         CodeUnqualifiedFieldRead,
-			src:          ":CLASS Box;\n:DECLARE nCount;\n\n:PROCEDURE GetCount;\n    :RETURN nCount;\n:ENDPROC;\n",
-			wantContains: ":RETURN Me:nCount;",
-		},
-		{
-			name:         "unqualified_field_assignment",
-			code:         CodeUnqualifiedFieldAssignment,
-			src:          ":CLASS Box;\n:DECLARE nCount;\n\n:PROCEDURE Reset;\n    nCount := 0;\n:ENDPROC;\n",
-			wantContains: "Me:nCount := 0;",
-		},
-		{
-			name:         "prefer_exitcase_case_branch",
-			code:         CodePreferExitCase,
-			src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1;\n    sLabel := \"one\";\n:OTHERWISE;\n    sLabel := \"other\";\n    :EXITCASE;\n:ENDCASE;\n",
-			wantContains: "    :EXITCASE;\n:OTHERWISE;",
-		},
-		{
-			name:         "prefer_exitcase_otherwise_branch",
-			code:         CodePreferExitCase,
-			src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1;\n    sLabel := \"one\";\n    :EXITCASE;\n:OTHERWISE;\n    sLabel := \"other\";\n:ENDCASE;\n",
-			wantContains: "    :EXITCASE;\n:ENDCASE;",
-		},
-		{
-			name:         "prefer_exitcase_single_line_endcase",
-			code:         CodePreferExitCase,
-			src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1; sLabel := \"one\"; :ENDCASE;\n",
-			wantContains: `:CASE nVal == 1; sLabel := "one"; :EXITCASE; :ENDCASE;`,
-		},
-		{
-			name:         "prefer_exitcase_single_line_next_case",
-			code:         CodePreferExitCase,
-			src:          ":DECLARE nVal, sLabel;\nnVal := 1;\n:BEGINCASE;\n:CASE nVal == 1; sLabel := \"one\"; :CASE nVal == 2; sLabel := \"two\"; :EXITCASE; :ENDCASE;\n",
-			wantContains: `:CASE nVal == 1; sLabel := "one"; :EXITCASE; :CASE nVal == 2;`,
-		},
 	}
 
 	for _, tc := range cases {

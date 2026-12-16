@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"strings"
 
 	"starlims-lsp/internal/constants"
@@ -501,6 +502,7 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
 
+	s.syncLiveProcedures()
 	locations := providers.FindDefinitionCrossFile(
 		content,
 		cache.Tokens,
@@ -540,6 +542,7 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
+	s.syncLiveProcedures()
 
 	// Cursor on a dotted dispatch string: the subject is the resolved
 	// procedure, wherever it lives — same-file word matches would name an
@@ -989,6 +992,7 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
+	s.syncLiveProcedures()
 
 	if s.workspaceIndex != nil {
 		// Subject: dotted dispatch string under the cursor. Conservative
@@ -1027,6 +1031,11 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	)
 
 	if result == nil {
+		// Say why when the name is taken: an editor shows the message,
+		// where a null answer looks like a rename that did nothing.
+		if providers.RenameConflicts(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
+			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+		}
 		return nil, nil
 	}
 

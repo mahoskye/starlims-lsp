@@ -56,7 +56,7 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	// the file's like-named procedure or variable (issue #184). Reporting
 	// the local `sName` for `oRec:sName` is a wrong answer; the earlier
 	// providers above answer from published inventory data and stay.
-	if roleAtTextPosition(text, line-1, column-1) == parser.RoleMember {
+	if roleAtTextPosition(text, line, column) == parser.RoleMember {
 		return nil
 	}
 	if hover := getProcedureHover(word, procedures); hover != nil {
