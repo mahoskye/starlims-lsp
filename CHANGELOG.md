@@ -7,9 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Safety fixes for the code actions added in 0.34.0, and for rename. Nothing in
-the CLI contract changes: no diagnostic slug or severity is added, removed or
-changed, and one false positive is gone.
+Fixes from an audit of 0.34.0. No diagnostic slug or severity is added, removed
+or changed.
 
 ### Changed
 - **Fix All only applies repairs that keep what the script does**
@@ -55,6 +54,34 @@ changed, and one false positive is gone.
 - **Copies no longer hide a procedure's callers.** Closing a file from
   `.history`, or from outside the workspace, added it to the index and made
   every call to its procedures ambiguous.
+- **`--format` no longer destroys text that is not UTF-8**
+  ([feature.cli_contract](catalog/features/cli_contract.md) A17). Each byte
+  that was not UTF-8 came out as `U+FFFD` with exit code 0, so `--write`
+  overwrote the accented text of a Windows-1252 script for good. Such
+  input is now refused in every mode: an error on stderr, the file left
+  alone, the other files still formatted, exit code 1. Convert the file to
+  UTF-8 first.
+- **`--format --write` replaces a file in one step.** It wrote over the
+  file in place, so a full disk left the script cut off. Permissions and
+  symbolic links are kept.
+- **SQL formatting no longer splits a name built with `+`**
+  ([fmt.sql_in_strings](catalog/formatting/sql_in_strings.md)).
+  `"... FROM log_" + sYear` got a line break before its closing quote,
+  which the statement then held in the middle of the table name. The quote
+  now stays on the last character when text is joined directly onto it.
+- **SQL formatting no longer joins or splits tokens.** It dropped the
+  space beside `#`, `$` and `@` (`JOIN #tmp` became `JOIN#tmp`,
+  `SELECT @x` became `SELECT@x`) and put spaces inside bracketed names
+  (`[Order-Date]`), `=>`, `->>`, `+=`, `0x1F`, `X'1F'`, and the end of a
+  nested block comment.
+- **SQL keyword casing leaves names alone**: a column after a `.`
+  (`t.Key`), a method (`doc.modify(...)`), and an alias after `AS`
+  (`AS Level`) keep the author's casing.
+- **Prose that ends a word with `?` or starts a list after a period**
+  (`"Delete from cart?"`) is no longer formatted as SQL, and neither is
+  SPARQL.
+- **`ssl.format.operatorSpacing: false` keeps `a - -b` apart in a code
+  block.** It wrote `a-- b`, a decrement.
 
 ## [0.34.0] - 2026-12-15
 
