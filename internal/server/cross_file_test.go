@@ -1672,6 +1672,140 @@ func TestResolveDispatch_FoundScriptLackingProc_NoFallback(t *testing.T) {
 	}
 }
 
+const saveOrderScript = `/* saves one order;
+:PARAMETERS sOrderId;
+:RETURN DoProc("WriteOrder", {sOrderId});
+
+:PROCEDURE WriteOrder;
+:PARAMETERS sOrderId;
+:RETURN sOrderId;
+:ENDPROC;`
+
+// [spec feature.cross_file_resolution/A26] — outside the canonical layout,
+// Folder.Script names the script's entry point.
+func TestResolveDispatch_TwoPart_ParentFolder_EntryPoint(t *testing.T) {
+	wi, dir := newResolverIndex(t)
+	uri := writeAndIndex(t, wi, dir, "src/Orders/SaveOrder.ssl", saveOrderScript)
+	noParams := writeAndIndex(t, wi, dir, "src/Orders/Nightly.ssl", ":DECLARE nCount;")
+	// Neither a data source beside the script nor the same script name in
+	// another folder is a second candidate.
+	writeAndIndex(t, wi, dir, "src/Orders/SaveOrder.ds", "SELECT 1 FROM DUAL")
+	writeAndIndex(t, wi, dir, "src/Returns/SaveOrder.ssl", saveOrderScript)
+
+	for _, target := range []string{"Orders.SaveOrder", "ORDERS.saveorder"} {
+		res := wi.ResolveDispatchTarget(target)
+		if len(res) != 1 || res[0].URI != uri || !res[0].IsEntry || res[0].Anchored || res[0].Line != 1 {
+			t.Errorf("%s: expected the entry of %s at line 1, got %+v", target, uri, res)
+		}
+	}
+	if res := wi.ResolveDispatchTarget("Orders.Nightly"); len(res) != 1 || res[0].URI != noParams || res[0].Line != 0 {
+		t.Errorf("expected line 0 of a script without :PARAMETERS, got %+v", res)
+	}
+	// Only the folder that holds the file counts, and only for 2 parts.
+	for _, target := range []string{"src.SaveOrder", "Orders.Missing", "src.Orders.SaveOrder"} {
+		if res := wi.ResolveDispatchTarget(target); len(res) != 0 {
+			t.Errorf("%s: expected nothing, got %+v", target, res)
+		}
+	}
+}
+
+// [spec feature.cross_file_resolution/A27] — the folder reading is not
+// guessed between several files, and a canonical category's folder is not
+// read a second time.
+func TestResolveDispatch_ParentFolder_SeveralMatchesYieldNothing(t *testing.T) {
+	wi, dir := newResolverIndex(t)
+	writeAndIndex(t, wi, dir, "src/Orders/SaveOrder.ssl", saveOrderScript)
+	second := writeAndIndex(t, wi, dir, "tests/Orders/SaveOrder.ssl", saveOrderScript)
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 0 {
+		t.Errorf("two folders of the same name must not be guessed between, got %+v", res)
+	}
+	wi.RemoveFile(second)
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 1 {
+		t.Errorf("expected the remaining script once the other is gone, got %+v", res)
+	}
+
+	writeAndIndex(t, wi, dir, "tests/Orders/SaveOrder.ssl", saveOrderScript)
+	anchored := writeAndIndex(t, wi, dir, "Server Scripts/Orders/SaveOrder.srvscr", saveOrderScript)
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 1 || res[0].URI != anchored {
+		t.Errorf("expected the canonical category alone, got %+v", res)
+	}
+}
+
+// [spec feature.cross_file_resolution/A28] — the folder reading answers
+// only where nothing else did: an earlier reading stays the only candidate.
+func TestResolveDispatch_ParentFolder_EarlierReadingsKept(t *testing.T) {
+	wi, dir := newResolverIndex(t)
+	writeAndIndex(t, wi, dir, "src/Orders/SaveOrder.ssl", saveOrderScript)
+
+	// The unique-procedure fallback, which A10 already promised.
+	other := writeAndIndex(t, wi, dir, "lib/Util.ssl", ":PROCEDURE SaveOrder;\n:ENDPROC;")
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 1 || res[0].URI != other || res[0].IsEntry {
+		t.Errorf("expected the unique procedure as before, got %+v", res)
+	}
+
+	// Script.Procedure, when a script is named like the folder.
+	script := writeAndIndex(t, wi, dir, "lib/Orders.ssl", ":PROCEDURE SaveOrder;\n:ENDPROC;")
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 1 || res[0].URI != script || res[0].IsEntry {
+		t.Errorf("expected the procedure of script Orders alone, got %+v", res)
+	}
+
+	// That script without the procedure is a truthful null (A7).
+	wi.RemoveFile(other)
+	writeAndIndex(t, wi, dir, "lib/Orders.ssl", ":PROCEDURE CloseOrder;\n:ENDPROC;")
+	if res := wi.ResolveDispatchTarget("Orders.SaveOrder"); len(res) != 0 {
+		t.Errorf("a found script lacking the procedure must be null, got %+v", res)
+	}
+}
+
+// [spec feature.cross_file_resolution/A26] — definition and the call graph
+// both reach the script, and a class file is classified as one (A20).
+func TestParentFolderTarget_DefinitionAndCallGraph(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	target := writeAndIndex(t, wi, dir, "src/Orders/SaveOrder.ssl", saveOrderScript)
+	writeAndIndex(t, wi, dir, "src/Orders/OrderRule.ssl", ":CLASS OrderRule;\n:PROCEDURE Apply;\n:ENDPROC;")
+	source := `sId := ExecFunction("Orders.SaveOrder", {"A-1"});`
+	caller := writeAndIndex(t, wi, dir, "src/Orders/Receive.ssl", source)
+	s.documents.SetDocument(caller, source, 1)
+	s.documentVersion[caller] = 1
+
+	result, err := s.handleDefinition(nil, &protocol.DefinitionParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: caller},
+			Position:     protocol.Position{Line: 0, Character: 25},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, ok := result.(protocol.Location)
+	if !ok || string(loc.URI) != target || loc.Range.Start.Line != 1 {
+		t.Errorf("expected line 1 of %s, got %+v", target, result)
+	}
+
+	graph, err := s.handleCallGraph(&CallGraphParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range graph.Edges {
+		if e.Target == "Orders.SaveOrder" {
+			found = true
+			if e.To != target || !e.Resolved || e.Ambiguous {
+				t.Errorf("expected one resolved edge to %s, got %+v", target, e)
+			}
+		}
+	}
+	if !found {
+		t.Error("the call has no edge")
+	}
+
+	if !wi.DispatchResolvesToClassOnly("Orders.OrderRule") {
+		t.Error("expected a class reached through its folder to classify as class-only")
+	}
+}
+
 // [spec feature.cross_file_resolution/A20] — a target whose candidates mix
 // a class file and an ordinary script is not class-only.
 func TestDispatchResolvesToClassOnly_MixedCandidates(t *testing.T) {

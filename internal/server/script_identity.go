@@ -66,3 +66,14 @@ func deriveScriptIdentity(path string) (category, script string, anchored bool) 
 
 	return "", script, false
 }
+
+// parentFolderName is the name of the folder that holds path, "" when path
+// names none. For a file without a layout anchor it is the category a
+// 2-part dispatch target may name (feature.cross_file_resolution/A26).
+func parentFolderName(path string) string {
+	comps := strings.FieldsFunc(filepath.ToSlash(path), func(r rune) bool { return r == '/' })
+	if len(comps) < 2 {
+		return ""
+	}
+	return comps[len(comps)-2]
+}

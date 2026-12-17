@@ -97,6 +97,16 @@ history:
       overlay could drop a procedure the buffer no longer has, but never add
       one, so after a rename the new name resolved nowhere until the file
       was closed.
+  - date: 2026-12-17
+    ref: "SSL Studio QA round"
+    note: >-
+      A 2-part target reaches a script through its parent folder (A26-A28).
+      A project kept as `src/Orders/SaveOrder.ssl` calls the script as
+      `Orders.SaveOrder`, but a category came only from a canonical anchor,
+      so definition was null and the call graph showed an existing script as
+      unresolved; 3-part targets already worked by degrading to the
+      basename. The reading runs last and only for a target nothing else
+      resolved, so no target that resolved before resolves elsewhere.
 issues: []
 ---
 
@@ -137,10 +147,17 @@ Windows-style `/C:/...` paths):
   the named script and exactly one candidate exists. Two or more
   candidates yield nothing (the uniqueness gate keeps flat-layout guessing
   quiet).
+- **Parent-folder reading**, for a 2-part `A.B` that nothing above resolved:
+  the one unanchored script `B` whose parent folder is named `A` → its entry
+  point. Only the folder that holds the file counts. Two or more such scripts
+  yield nothing. Because it runs last, it never adds a candidate to a target
+  another reading resolved: unlike rules 1 and 2, it is not returned beside
+  them. The folder is not a category: the file's identity, its display name
+  and category completion do not change.
 - **Truthful null**: a resolved script that lacks the named procedure
   contributes nothing, and its presence stops the later rules — neither
-  the degradation nor the fallback runs — so resolution never lands
-  "near" a target in some other script.
+  the degradation, the fallback nor the parent-folder reading runs — so
+  resolution never lands "near" a target in some other script.
 - **Class-only classification** (for `diag.execfunction_class_target`):
   a dotted target is class-only when it has at least one candidate and
   every candidate is a `:CLASS` file.
@@ -230,7 +247,7 @@ so a stale parse cannot re-add a deleted file.
 - A7: Given a target whose script resolves but whose procedure does not exist in it, when it resolves, then NO result is returned — even when another script defines a workspace-unique procedure of that name.
 - A8: Given targets differing from the indexed names only by case, when they resolve, then they resolve identically to the exact-case forms.
 - A9: Given two files matching the same target (one anchored, one flat), when it resolves, then both candidates are returned with the anchored match first.
-- A10: Given a target matching no category or script rule whose last segment names a procedure found in exactly one workspace file, when it resolves, then that procedure is returned; given the same shape with the procedure in two files, then nothing is returned.
+- A10: Given a target matching no category or script rule whose last segment names a procedure found in exactly one workspace file, when it resolves, then that procedure is returned; given the same shape with the procedure in two files, then nothing is returned (unless A26 applies).
 - A11: Given `:INCLUDE` targets `SharedLib` (bare) and `LIMS_UTILS.HELPERS` (dotted), when they resolve, then each yields the target file at line 0, with dotted targets degrading to a basename match when the category is unknown.
 - A12: Given a resolution into a document that is open with unsaved edits, when it resolves, then the target line reflects the live buffer, and a procedure no longer present in the buffer is dropped from the candidates.
 - A13: Given a `/*@private;`-annotated procedure, when a dispatch target names it, then it still resolves (navigation is not filtered).
@@ -246,6 +263,9 @@ so a stale parse cannot re-add a deleted file.
 - A23: Given a document with `:INCLUDE B;` and a name declared nowhere, when diagnostics run with undeclared checking on, then `undeclared_variable` flags the name only when B resolves through the workspace index (the closure is complete); when B does not resolve, or there is no workspace index, then the document gets no `undeclared_variable` finding, and a document without an `:INCLUDE` is checked as before (issue #304).
 - A24: Given a class file in a canonical layout, a class file in a flat folder, and a script and a data source that share their names, when a class target resolves, then `Category.Class` and the bare `Class` give the class file at line 0, a dotted target whose category matches nothing degrades to the basename, matching is case-insensitive, and a target that names only a script, a data source, nothing, or has an empty segment gives no candidate.
 - A25: Given an open document whose buffer renames or adds a procedure the file on disk does not have, when a dispatch target naming it resolves for definition, references or rename, then it resolves to the buffer's procedure; when the buffer drops the name again, then it no longer resolves.
+- A26: Given an unanchored script `src/Orders/SaveOrder.ssl`, when the 2-part target `Orders.SaveOrder` (any casing) resolves, then the result is that script's entry point (the `:PARAMETERS` line, line 0 when it has none), for definition and the call graph alike; a data source of the same name in the folder and a script of the same name in another folder are no candidates; and a folder further up (`src.SaveOrder`) or a 3-part `src.Orders.SaveOrder` does not match this way.
+- A27: Given two unanchored scripts `SaveOrder`, each in a folder named `Orders`, when `Orders.SaveOrder` resolves, then nothing is returned; given also a canonical `Server Scripts/Orders/SaveOrder.srvscr`, then that script alone is returned.
+- A28: Given a script A26 would return, when the target also names a procedure `SaveOrder` in a script `Orders`, or a workspace-unique procedure `SaveOrder` in any script, then only that procedure is returned; when a script `Orders` exists without such a procedure, then nothing is returned (A7).
 
 ## Rationale
 
@@ -254,9 +274,12 @@ this entry gives it the identity layer that dispatch strings and
 `:INCLUDE` targets actually name. The degradation chain exists because
 the maintainer's real workspaces are frequently flat checkouts, not
 canonical STARLIMS export trees — the canonical anchors are authoritative
-when present, but resolution must not depend on them. The uniqueness gate
-on the procedure-name fallback, the truthful-null rule, and the candidate
-cap all guard the same value: navigation must never guess loudly. The
+when present, but resolution must not depend on them. The uniqueness gates
+on the procedure-name fallback and the parent-folder reading, the
+truthful-null rule, and the candidate cap all guard the same value:
+navigation must never guess loudly. The parent-folder reading gives way to
+every other one so that a call with one target keeps it: a second candidate
+would make the call ambiguous, and rename skips ambiguous calls. The
 1-part `ExecFunction` fallback and any `ssl.workspace.*` layout settings
 were considered and deferred until real usage argues for them;
 `/*@protected;` is collapsed into the private flag until a reachability

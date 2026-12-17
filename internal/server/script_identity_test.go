@@ -36,3 +36,21 @@ func TestDeriveScriptIdentity(t *testing.T) {
 		})
 	}
 }
+
+// The parent folder is kept beside the identity, which stays without a
+// category. [spec feature.cross_file_resolution/A26]
+func TestParentFolderName(t *testing.T) {
+	cases := []struct{ path, folder string }{
+		{"/repo/src/Orders/SaveOrder.ssl", "Orders"},
+		{"/repo/src//Orders/SaveOrder.ssl", "Orders"},
+		{"/C:/repo/Orders/SaveOrder.ssl", "Orders"},
+		{"/SaveOrder.ssl", ""},
+		{"SaveOrder.ssl", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := parentFolderName(tc.path); got != tc.folder {
+			t.Errorf("parentFolderName(%q) = %q, want %q", tc.path, got, tc.folder)
+		}
+	}
+}

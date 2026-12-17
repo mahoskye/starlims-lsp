@@ -56,6 +56,10 @@ type FileSymbols struct {
 	ScriptName      string
 	Category        string
 	HasLayoutAnchor bool
+	// ParentFolder names the folder that holds the file. Without an anchor
+	// it stands in for the category in a 2-part dispatch target (A26); it
+	// is never part of the file's identity or display name.
+	ParentFolder string
 	// EntryParameters/EntryParamsLine describe the script's top-level
 	// :PARAMETERS (the 2-part ExecFunction entry-point signature).
 	// EntryParamsLine is 1-based; -1 when the script has none.
@@ -501,6 +505,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		ScriptName:      scriptName,
 		Category:        category,
 		HasLayoutAnchor: anchored,
+		ParentFolder:    parentFolderName(path),
 		EntryParameters: entryParams,
 		EntryParamsLine: entryLine,
 		DeclaredVars:    dedupeVariableNames(variables),
@@ -775,7 +780,8 @@ func orderResolutions(res []IndexResolution) []IndexResolution {
 // script-basename degradation ignoring the category when the chain found
 // no script. Final fallback for either shape: a workspace-unique procedure
 // name (last segment) when no rule found the named script — a found script
-// lacking the procedure is a truthful null.
+// lacking the procedure is a truthful null. A 2-part target nothing above
+// resolved may still name a folder and a script in it (folderScriptLocked).
 func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution {
 	parts := strings.Split(target, ".")
 	if len(parts) < 2 {
@@ -856,7 +862,34 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 		}
 	}
 
+	// Last, so that it only answers where there was no answer: Folder.Script
+	// for a script outside the canonical layout.
+	if len(parts) == 2 && !scriptMatched && len(results) == 0 {
+		if fs := wi.folderScriptLocked(parts[0], parts[1]); fs != nil {
+			results = append(results, entryResolutionLocked(fs))
+		}
+	}
+
 	return orderResolutions(results)
+}
+
+// folderScriptLocked returns the one unanchored script named script whose
+// parent folder is named folder, case-insensitively, or nil when there is
+// none or more than one: folders of the same name in different places are
+// not guessed between.
+func (wi *WorkspaceIndex) folderScriptLocked(folder, script string) *FileSymbols {
+	var found *FileSymbols
+	for _, uri := range wi.byScriptName[strings.ToLower(script)] {
+		fs := wi.files[uri]
+		if fs == nil || fs.IsDataSource || fs.HasLayoutAnchor || !strings.EqualFold(fs.ParentFolder, folder) {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = fs
+	}
+	return found
 }
 
 // DispatchResolvesToClassOnly reports whether a dotted dispatch target has
