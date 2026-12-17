@@ -84,8 +84,9 @@ Dotted `DoProc`/`ExecFunction` targets, `RunDS` data-source targets, and
 `:INCLUDE` paths resolve across the workspace through the workspace index
 (normative contract: `catalog/features/cross_file_resolution.md`).
 Resolution is layout-flexible — canonical `Category.Script[.Proc]` anchors
-first, flat-layout basename degradation, and a workspace-unique-procedure
-fallback with a uniqueness gate. Open documents overlay live-buffer
+first, flat-layout basename degradation, a workspace-unique-procedure
+fallback with a uniqueness gate, and last, for `Folder.Script`, the script's
+parent folder. Open documents overlay live-buffer
 positions so unsaved edits never produce stale jump targets.
 
 ### 4.6 DoProc/ExecFunction String Targets

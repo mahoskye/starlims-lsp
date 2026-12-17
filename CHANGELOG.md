@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`Folder.Script` finds a script outside the canonical layout**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A26-A28). `ExecFunction("Orders.SaveOrder")` now reaches
+  `src/Orders/SaveOrder.ssl` in definition, hover and `ssl/callGraph`, which
+  showed the script as unresolved. It applies only to a 2-part target nothing
+  else resolves, and to exactly one matching script, so targets that resolved
+  before are unchanged. An `ExecFunction` that reaches a class file this way
+  is now reported by `execfunction_class_target`.
+
 ## [0.35.0] - 2026-12-15
 
 The audit fixes release (#387, #388, #389, #390, #391, #392): defects found in

@@ -138,7 +138,8 @@ issues: ["#41"]
   flat-layout `"Script.Proc"`) and `:INCLUDE` paths (bare, dotted, or
   quoted; cursor on the keyword or the path) resolve through the
   workspace resolver (`feature.cross_file_resolution`): 2-part
-  category.script targets land on the target script's entry point
+  category.script targets (outside a canonical layout, the script's parent
+  folder and its name) land on the target script's entry point
   (file-level `:PARAMETERS` line), procedure targets land on the
   procedure, includes land on the file. Ambiguous targets return
   multiple Locations, anchored-layout candidates first.
