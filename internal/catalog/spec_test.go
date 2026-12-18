@@ -148,7 +148,7 @@ func indent(code string) string {
 // applySpecOptions sets the entry's spec_options onto a DiagnosticOptions or
 // FormattingOptions struct by (case-insensitive) snake_case field matching,
 // so entries can enable opt-in checks like check_undeclared_vars or
-// is_endpoint_file.
+// is_endpoint_file. A dotted key reaches into a nested struct.
 func applySpecOptions(t *testing.T, e *Entry, target any) {
 	t.Helper()
 	if len(e.SpecOptions) == 0 {
@@ -157,7 +157,20 @@ func applySpecOptions(t *testing.T, e *Entry, target any) {
 	v := reflect.ValueOf(target).Elem()
 	vt := v.Type()
 	for key, raw := range e.SpecOptions {
-		camel := strings.ReplaceAll(key, "_", "")
+		// A dotted key names a field of a nested options struct:
+		// sql.detect_sql_strings is FormattingOptions.SQL.DetectSQLStrings.
+		v, vt := v, vt
+		parts := strings.Split(key, ".")
+		for _, part := range parts[:len(parts)-1] {
+			inner := v.FieldByNameFunc(func(name string) bool {
+				return strings.EqualFold(name, strings.ReplaceAll(part, "_", ""))
+			})
+			if !inner.IsValid() || inner.Kind() != reflect.Struct {
+				t.Fatalf("%s: spec_options key %q: %q is no options struct on %s", e.Path, key, part, vt.Name())
+			}
+			v, vt = inner, inner.Type()
+		}
+		camel := strings.ReplaceAll(parts[len(parts)-1], "_", "")
 		var field reflect.Value
 		for i := 0; i < vt.NumField(); i++ {
 			if strings.EqualFold(vt.Field(i).Name, camel) {

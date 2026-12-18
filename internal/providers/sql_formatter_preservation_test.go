@@ -7,6 +7,17 @@ import (
 	"starlims-lsp/internal/lexer"
 )
 
+// sqlDetecting is the default options with ssl.format.sql.detectSQLStrings
+// on: a string is read for SQL wherever it stands, not only where a SQL
+// function takes it. A test of the SQL engine or of the guard that tells a
+// message from a query asks for it by name, since by default a string in a
+// variable is never read and such a test would pass without testing.
+func sqlDetecting() FormattingOptions {
+	opts := DefaultFormattingOptions()
+	opts.SQL.DetectSQLStrings = true
+	return opts
+}
+
 // formatOnce formats an SSL document and fails when a second pass changes
 // the result.
 func formatOnce(t *testing.T, input string, opts FormattingOptions) string {
@@ -60,7 +71,7 @@ func TestSQLFormatting_PreservesTokens(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// A line break makes every one a candidate for reflow.
 			input := "sSQL := \"" + strings.Replace(sql, " ", "\n", 1) + "\";\n"
-			out := formatOnce(t, input, DefaultFormattingOptions())
+			out := formatOnce(t, input, sqlDetecting())
 			before, after := stringTexts(input), stringTexts(out)
 			if len(after) != 1 {
 				t.Fatalf("string count changed:\n%s", out)
@@ -98,7 +109,7 @@ func TestSQLReadingChange(t *testing.T) {
 
 // Keyword casing applies to keywords, not to names spelled like one.
 func TestSQLFormatting_NamesKeepCasing(t *testing.T) {
-	out := formatOnce(t, "sSQL := \"select a as Level, t.Key, doc.modify('x'), cast(b as date), s.nextval\nfrom t\";\n", DefaultFormattingOptions())
+	out := formatOnce(t, "sSQL := \"select a as Level, t.Key, doc.modify('x'), cast(b as date), s.nextval\nfrom t\";\n", sqlDetecting())
 	for _, want := range []string{"AS Level,", "t.Key,", "doc.modify('x')", "CAST(b AS DATE)", "s.NEXTVAL"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("want %q in:\n%s", want, out)
@@ -119,7 +130,7 @@ func TestSQLFormatting_ConcatenatedFragmentEnds(t *testing.T) {
 		"whole statement": {"s := \"SELECT a\nFROM t\";\n", "FROM t\n\";"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if out := formatOnce(t, c.input, DefaultFormattingOptions()); !strings.Contains(out, c.want) {
+			if out := formatOnce(t, c.input, sqlDetecting()); !strings.Contains(out, c.want) {
 				t.Errorf("want %q in:\n%s", c.want, out)
 			}
 		})
@@ -133,7 +144,7 @@ func TestSQLFormatting_ProseIsNotSQL(t *testing.T) {
 		"SELECT ?v\nWHERE {?v   <",
 	} {
 		input := "s := \"" + text + "\";\n"
-		if out := formatOnce(t, input, DefaultFormattingOptions()); out != input {
+		if out := formatOnce(t, input, sqlDetecting()); out != input {
 			t.Errorf("changed %q to %q", input, out)
 		}
 	}

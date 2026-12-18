@@ -139,7 +139,7 @@ starlims-lsp --format --write script.ssl
 starlims-lsp --format --check *.ssl
 
 # Format stdin; layout flags: --indent-style, --indent-size,
-# --max-line-length, --no-sql
+# --max-line-length, --no-sql, --detect-sql-strings
 cat script.ssl | starlims-lsp --format --stdin
 
 # Get format-specific help
@@ -284,7 +284,8 @@ Behavior changes start in the catalog: write or update the entry under [`catalog
 |------|----------|
 | `cmd/starlims-lsp/` | The binary: LSP server and the `--validate` / `--format` / `--export-signatures` CLI modes |
 | `cmd/gen-inventory/`, `cmd/gen-catalog-docs/` | Code and doc generators |
-| `dev/exprcoverage/` | Expression-AST coverage harness, run after grammar work: `go run ./dev/exprcoverage <files>`. The rest of `dev/` is ignored, for local copies of sibling repos |
+| `dev/exprcoverage/` | Expression-AST coverage harness, run after grammar work: `go run ./dev/exprcoverage <files>` |
+| `dev/breaks/` | Proof that the tests notice a break: `go run ./dev/breaks` breaks one thing a developer relies on at a time and runs the test named for it ([docs/qa](docs/qa/README.md)). The rest of `dev/` is ignored, for local copies of sibling repos |
 | `internal/server/` | LSP handlers, document cache, settings, workspace index, cross-file references and rename |
 | `internal/providers/` | Feature logic: diagnostics, completion, hover, navigation, formatting |
 | `internal/parser/`, `internal/lexer/` | Tokenizer, statement tree, and expression AST |

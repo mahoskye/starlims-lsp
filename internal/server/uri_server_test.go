@@ -431,3 +431,37 @@ func TestWorkspaceIndex_DeleteSupersedesInFlightReindex(t *testing.T) {
 		t.Fatal("fixture vanished")
 	}
 }
+
+// [spec feature.cross_file_resolution/A21] A client need not spell a URI
+// as the server does: one that leaves a parenthesis unescaped, or writes
+// its escapes in lower case, still names the same file. The other tests
+// here use the spelling the server itself produces, so they pass with no
+// canonical form at all.
+func TestOtherSpelling_IsTheSameFile(t *testing.T) {
+	s, defURI, callerURI := escapedWorkspace(t)
+	other := strings.Replace(defURI, "Server%20Scripts", "%53erver%20Scripts", 1)
+	other = strings.Replace(other, "LIMS_UTILS", "LIMS%5fUTILS", 1)
+	if other == defURI || canonicalURI(other) != canonicalURI(defURI) {
+		t.Fatalf("test spelling %q must differ from %q and name the same file", other, defURI)
+	}
+	openClientDoc(t, s, other, renameDefScript)
+
+	if n := calcTotalEntries(s); n != 1 {
+		t.Errorf("a file opened under another spelling of its URI is listed %d times, want once", n)
+	}
+	syms, err := s.handleWorkspaceSymbol(nil, &protocol.WorkspaceSymbolParams{Query: "CalcTotal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syms) != 1 {
+		t.Errorf("workspace symbols list CalcTotal %d times, want once: %+v", len(syms), syms)
+	}
+
+	edit, err := s.handleRename(nil, renameParamsAt(other, 1, 14, "ComputeTotal"))
+	if err != nil || edit == nil {
+		t.Fatalf("rename from the other spelling: %v, %v", edit, err)
+	}
+	if len(edit.Changes) != 2 || len(edit.Changes[protocol.DocumentUri(callerURI)]) != 1 {
+		t.Errorf("rename from the other spelling must edit the definition and its one caller, got keys %v", keys(edit.Changes))
+	}
+}

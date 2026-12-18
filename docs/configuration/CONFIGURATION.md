@@ -502,10 +502,12 @@ Maximum line length for SQL before wrapping. Used with `canonicalCompact` and `e
 | Property | Value |
 |----------|-------|
 | **Type** | `boolean` |
-| **Default** | `true` |
+| **Default** | `false` |
 | **File** | `internal/providers/sql_formatter.go` |
 
-When enabled, SQL strings are automatically detected and formatted in any string literal, not just those passed to SQL functions. Detection uses structural patterns to distinguish SQL from English sentences.
+By default a string is formatted as SQL only where a SQL function takes it (`SQLExecute("...")`, `LSearch("...")`, `RunSQL("...")`). When enabled, SQL is also detected and formatted in any other string literal, such as a query held in a variable. Detection uses structural patterns to distinguish SQL from English sentences. It is a guess: a message that starts with a SQL verb and has the shape of a query (`"Select date from calendar"`) is rewritten as one, which is why the setting is off unless asked for (it was on by default up to v0.35.0).
+
+On the command line: `starlims-lsp --format --detect-sql-strings`.
 
 **Detected SQL Patterns:**
 - `SELECT` with content (expression or FROM clause)
@@ -519,17 +521,17 @@ When enabled, SQL strings are automatically detected and formatted in any string
 
 **Example:**
 ```ssl
-/* With detectSQLStrings: true (default);
+/* With detectSQLStrings: false (default);
+sSQL := "select * from users";
+/* Stays unchanged (only SQL function args are formatted);
+
+/* With detectSQLStrings: true;
 sSQL := "select * from users";
 /* Becomes:;
 sSQL := "
     SELECT *
     FROM users
 ";
-
-/* With detectSQLStrings: false;
-sSQL := "select * from users";
-/* Stays unchanged (only SQL function args are formatted);
 ```
 
 ---
@@ -1172,7 +1174,7 @@ the names a VS Code user writes in `settings.json`. Mapping as of extension
 Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
 `ssl.format.blankLinesBetweenSections` (`true`) and
-`ssl.format.sql.detectSQLStrings` (`true`).
+`ssl.format.sql.detectSQLStrings` (`false`).
 
 Extension-only settings, never sent to the server:
 `ssl.format.formatOnSave`, `ssl.editor.autoInsertBlockClosers`,
@@ -1213,7 +1215,7 @@ Settings changed in VS Code are sent to the server immediately, except
 from the server defaults and takes flags instead (`--info`, `--hungarian`,
 `--hungarian-types`, `--strict`, `--ds`); `--format` starts from the
 formatting defaults and takes `--indent-style`, `--indent-size`,
-`--max-line-length`, `--no-sql`, and `--ds`. See `starlims-lsp --validate --help`
+`--max-line-length`, `--no-sql`, `--detect-sql-strings`, and `--ds`. See `starlims-lsp --validate --help`
 and `starlims-lsp --format --help`.
 
 ---
@@ -1240,7 +1242,7 @@ and `starlims-lsp --format --help`.
 | `ssl.format.sql.identifierCase` | `"preserve"` |
 | `ssl.format.sql.indentSize` | `4` |
 | `ssl.format.sql.maxLineLength` | `90` |
-| `ssl.format.sql.detectSQLStrings` | `true` |
+| `ssl.format.sql.detectSQLStrings` | `false` |
 | `ssl.diagnostics.hungarianNotation` | `false` |
 | `ssl.diagnostics.hungarianTypes` | `false` |
 | `ssl.diagnostics.unusedVariables` | `false` |

@@ -18,7 +18,7 @@ type SQLFormattingOptions struct {
 	KeywordCase      string // "upper", "lower", "preserve"
 	IndentSize       int    // Spaces per indent level
 	MaxLineLength    int    // Max line length for wrapping
-	DetectSQLStrings bool   // Auto-detect SQL in any string literal
+	DetectSQLStrings bool   // Also read SQL in a string no SQL function takes (off by default)
 	// TabWidth is the column width of a tab in the SSL indent the SQL
 	// sits at — ssl.format.indentSize, set by the SSL formatter, not a
 	// user setting of its own. 0 means 4. A tab used to count as one
@@ -38,13 +38,16 @@ type SQLFormattingOptions struct {
 // Default follows the official STARLIMS Style Guide.
 func DefaultSQLFormattingOptions() SQLFormattingOptions {
 	return SQLFormattingOptions{
-		Enabled:          true,
-		Style:            "canonicalCompact",
-		IdentifierCase:   "preserve",
-		KeywordCase:      "upper",
-		IndentSize:       4,
-		MaxLineLength:    90,
-		DetectSQLStrings: true,
+		Enabled:        true,
+		Style:          "canonicalCompact",
+		IdentifierCase: "preserve",
+		KeywordCase:    "upper",
+		IndentSize:     4,
+		MaxLineLength:  90,
+		// Off: a message that starts with a SQL verb cannot be told from a
+		// query by its shape, and reformatting it changes text the user
+		// reads. A string a SQL function takes is SQL without guessing.
+		DetectSQLStrings: false,
 	}
 }
 

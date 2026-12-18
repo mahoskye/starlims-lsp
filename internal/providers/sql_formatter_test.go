@@ -2773,7 +2773,7 @@ func TestSQLLexer_NonASCIIRoundTrip(t *testing.T) {
 	}
 
 	in := `sSQL := [SELECT a, b, c, d, e, f FROM some_table WHERE café = 1 AND other_column = 1 ORDER BY ünï, b];`
-	out := formatAll(in, DefaultFormattingOptions())
+	out := formatAll(in, sqlDetecting())
 	for _, word := range []string{"café", "ünï"} {
 		if !strings.Contains(out, word) {
 			t.Errorf("reflowed SQL lost %q:\n%s", word, out)

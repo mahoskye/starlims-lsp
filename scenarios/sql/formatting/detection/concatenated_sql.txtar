@@ -16,6 +16,18 @@ follows its closing quote.
 	:DECLARE sSQL, sLong;
 
 	sSQL := "select ordno, status from orders " + sWhere;
+	sLong :=
+		"select ordno, custid, logdate, duedate, status, site, priority from orders o "
+		+ sWhere;
+
+	:RETURN {sSQL, sLong};
+:ENDPROC;
+-- format [--detect-sql-strings] --
+:PROCEDURE Build;
+	:PARAMETERS sWhere;
+	:DECLARE sSQL, sLong;
+
+	sSQL := "select ordno, status from orders " + sWhere;
 	sLong := "
 	    SELECT ordno, custid, logdate, duedate, status, site, priority
 	    FROM orders o

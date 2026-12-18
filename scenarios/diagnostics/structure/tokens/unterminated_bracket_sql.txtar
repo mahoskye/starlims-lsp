@@ -1,6 +1,8 @@
 A bracket-quoted SQL string whose `]` was lost. `[` after `:=` opens a
 string, so this is unterminated_string naming `]`, not
 unclosed_delimiter (diag.unterminated_string bracket rules).
+Formatting leaves the file alone, also with --detect-sql-strings, where
+the open string would otherwise be read as SQL and grow on every pass.
 -- input.ssl --
 :PROCEDURE OpenOrders;
 	:DECLARE sSQL, aRows;
@@ -9,6 +11,13 @@ unclosed_delimiter (diag.unterminated_string bracket rules).
 	:RETURN aRows;
 :ENDPROC;
 -- format --
+:PROCEDURE OpenOrders;
+	:DECLARE sSQL, aRows;
+	sSQL := [SELECT ORDERID FROM ORDERS WHERE STATUS = 'OPEN';
+	aRows := SQLExecute(sSQL);
+	:RETURN aRows;
+:ENDPROC;
+-- format [--detect-sql-strings] --
 :PROCEDURE OpenOrders;
 	:DECLARE sSQL, aRows;
 	sSQL := [SELECT ORDERID FROM ORDERS WHERE STATUS = 'OPEN';
