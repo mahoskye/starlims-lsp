@@ -21,6 +21,30 @@ formatting rewrote an English message that starts with a SQL verb as SQL
 it, unless `ssl.format.sql.detectSQLStrings` is turned on). One is open,
 because the maintainer has to choose first.
 
+The nine `P2` of the round were mended after it, each with a test and a
+break: mixed line endings after formatting (formatting A10), Format
+Selection reaching the line after whole lines (formatting A18), completion
+forgetting the colon while a member name is typed (completion A21), the
+Suppress fix disconnecting `/*@private;` (code actions A14), signature
+help counting the comma of a subscript (signature help A12), two false
+reports after a declaration list with no `;` (unexpected_token), a SQL
+data source with a comment or a directive above `:PARAMETERS` showing "No
+parameters" (cross-file A29), a byte-order mark on the command line (CLI
+contract A20), and the call graph keeping a procedure the unsaved text no
+longer has (call graph A21). Each was done again against the built server
+after its mend.
+
+A fourth checker, not told what the mends were for, then tried the nine
+changed behaviours. Four gaps next to the mends were mended with them: a
+`--` or `/* */` comment in a SQL string laid out again kept its CR
+(formatting A10); a member name typed a space or a line from its receiver,
+or after a string or a constructor, got the general list (completion A21);
+in a class file the Suppress fix took the whole-file form although the
+annotation has no effect there (code actions A14); and hover on a `RunDS`
+or `ExecFunction` target named the saved file's parameters while
+definition followed the open buffer (cross-file A29). What it found that
+was there before the mends is below, marked *checker 4*.
+
 ### P1
 
 - **The always-on rules do not look inside a code block.**
@@ -35,62 +59,41 @@ because the maintainer has to choose first.
 
 ### P2
 
-- **A file with Windows line endings is formatted into one with both.**
-  Code lines get LF; the line breaks inside a multi-line comment or string
-  stay CR LF. Every script with a header comment is one. *Should:*
-  formatting A10, "the output uses LF exclusively". *Seen by:* server and
-  `--format --write`. An editor that normalises line endings hides it; the
-  command line does not. A CR inside a string is part of its value, so A10
-  may be the thing to change for strings.
-- **Format Selection on whole lines also formats the line after.** A
-  selection from 2:0 to 4:0 (lines 2 and 3, as Shift+Down makes it) returns
-  an edit that runs to the end of line 4; with a body pasted at another
-  indent, the `:ENDPROC;` after the selection is moved. *Should:* formatting,
-  "MUST leave text outside the requested lines untouched". *Seen by:* server.
-  *Where:* `handleRangeFormatting` passes the end line whatever its
-  character; an end at character 0 is the line before.
-- **Completion asked for after a letter is typed forgets the colon.** After
-  `Me:` the list is the class's members; after `Me:Coun` (Ctrl+Space) it is
-  the general list of 535, and `CountsDay` there inserts `Me:CountsDay(...)`,
-  which gives `Me:Me:CountsDay(...)`; `Base:De` gives `Base:Me:Describe()`;
-  `oMail:Su` does not offer `Subject`. *Should:* completion A4 and "the same
-  list answers explicit invocation there". *Seen by:* server. *Not seen:* an
-  editor accepting the item. *Where:* `contextAwareCompletions`,
-  `internal/server/handler.go`, matches only a colon directly before the
-  cursor.
-- **The Suppress quick fix disconnects a `/*@private;` annotation.** For a
-  problem on a `:PROCEDURE` line it puts its comment between the annotation
-  and the procedure, and the server then says the procedure stays public.
-  *Should:* code actions refuse a fix whose comment would corrupt something.
-  *Seen by:* server. *Where:* `buildSuppressionAction`.
-- **Signature help counts the comma inside a subscript.** In
-  `SubStr(aRows[nI, 1], 2, 3)` every argument after the first is one too
-  far. *Should:* signature help, "counting top-level commas only". *Seen
-  by:* server. *Where:* `findFunctionContextFromTokens` tracks `(` and `{`,
-  not `[`.
-- **One missing `;` after `:DECLARE` or `:PARAMETERS` gives two reports
-  that are not so.** `:DECLARE a, b` then `a := 1;` gets the right
-  `unexpected_token`, and also `declare_initializer` and `redeclare_is_noop`
-  ("already declared, first declared at line 3", its own line). *Should:*
-  `unexpected_token`, "one finding per cause". *Seen by:* server.
-- **A SQL data source in the documented order shows "No parameters".** With
-  a header comment or `:NULLASBLANK := true;` above `:PARAMETERS`, hover on
-  the `RunDS` name says so and definition lands on line 0. *Should:* hover
-  A14, cross-file A15. *Seen by:* server. *Where:*
-  `ExtractTopLevelParameters` stops at the first other keyword.
-- **A byte-order mark makes `--validate` call a correct data source
-  invalid,** with `unknown_token` or `datasource_sql_semicolon`, exit 1; and
-  `--format --check` fails a formatted script that has one. *Seen by:*
-  command line. The workspace index reads such files rightly.
-- **The call graph keeps a procedure the unsaved text no longer has.** With
-  `AddUp` typed over as `SumUp` and not saved, definition from a call to
-  `AddUp` is null and the graph still draws the call resolved, to a node on
-  the line that now says `SumUp`. *Should:* call graph A6, cross-file A12.
-  *Seen by:* server. *Where:* `resolve`, `internal/server/call_graph.go`,
-  asks the index without the open documents.
+- **`:PUBLIC a := 1;` gets no problem.** Nor does `:PUBLIC a, b := 1, c;`.
+  `:DECLARE a := 1;` gets `declare_initializer`, and `:PUBLIC a = 1;` and
+  `:PUBLIC a b;` get `unexpected_token`. *Should:* unexpected_token leaves
+  a `:=` in a list "to the rule that names them" (`declare_initializer`,
+  `inline_default_outside_datasource`), and neither names `:PUBLIC`.
+  *Seen by:* `--validate` (checker 4). *Not seen:* what STARLIMS does with
+  it.
+- **In a SQL data source, a `/* ... */` comment between or after the
+  directives hides `:PARAMETERS`.** `:DSN := LIMS;` / `/* note */` /
+  `:PARAMETERS sDay := "";` gives "No parameters" on hover, definition on
+  line 0, and `--validate` reports `datasource_sql_semicolon` at the `;`
+  of `:PARAMETERS` and each `@name` as undeclared. So does the comment
+  after `:DSN := LIMS;` on its line. The same with `/* note;` or `--`, and
+  the comment at the top of the file, are read rightly (cross-file A29
+  names that order). *Seen by:* server (checker 4). *Not seen:* a data
+  source written so, or STARLIMS taking one.
 
 ### P3
 
+- **Signature help inside a code block answers for the call around the
+  block.** In `AEval(aRows, {|x| SubStr(x[1, 2], 3)})` the cursor in
+  `SubStr` gets `AEval`, parameter 1; in `fn := {|x| SubStr(x, 1)};` it
+  gets nothing. *Should:* signature help, "the innermost enclosing call's
+  signature MUST be shown". A block is one token, as in the `P1` above.
+  *Seen by:* server (checker 4).
+- **A file whose line ends are CR alone is not read as lines.**
+  `--format` leaves the CR inside a comment and joins the comment to the
+  statement before it; over LSP lines are counted by LF only, so a client
+  that takes CR as a line end gets ranges one line short. *Should:*
+  formatting, "Output uses LF line endings". *Seen by:* `--format`
+  (checker 4). *Not seen:* an editor that sends such text.
+- **In a document that starts with a byte-order mark, the whole-file
+  Suppress fix writes its comment before the mark,** which then stands in
+  the text as an `unknown_token`. Over LSP only; an editor takes the mark
+  off before it sends the text. *Seen by:* report (checker 4, once).
 - **A rename asked from a comment or a string that spells a procedure
   renames the procedure,** when the client skips prepare-rename (which
   answers null there). *Should:* rename A23. *Seen by:* server.
@@ -156,6 +159,16 @@ the harm of a `P1`.
   its line runs past the limit: `sSQL := "select ...";` then
   `SQLExecute(sSQL)`. The server could follow a variable whose only use is
   the first argument of a SQL function.
+- **A file that came with CR LF keeps it inside a string over several
+  lines,** after formatting too, so such a file still has both kinds. The
+  line break is part of the string's value (formatting A10).
+- **Ctrl+Space directly after the colon of a receiver nothing is known of
+  answers the full set,** with `Me:Method()` items in a class method
+  (completion: "the full set on explicit invocation"). One letter later
+  the answer is no items (completion A21).
+- **A problem on a `:PROCEDURE` line under `/*@private;` can be
+  suppressed for the whole file only** (code actions A14): the line form
+  looks at the line directly below it, where the annotation has to stand.
 - **A bracket string is not a call target.** `DoProc([AddUp])` is not
   followed, listed or renamed. The code says it is not legal dispatch
   syntax; no source for that was found.
@@ -192,14 +205,18 @@ unique-procedure fallback;
   it was reasoned, not seen.
 - Hostile input: huge files beyond 7,000 lines, broken bytes, the fuzzers.
 - More than one workspace folder, and `--export-signatures`.
-- On Windows the suite ran from programs built on Linux and passed, but for
-  two tests of `internal/constants` that look for the build machine's path;
-  the tasks themselves were not done there, only `--validate` and
-  `--format` on a path with a space and an accent.
+- The tasks on Windows. The suite ran there from programs built on Linux
+  and passed, all eight packages, with the nine `P2` mended; of the tasks
+  only `--validate` and `--format` were done, on a path with a space and
+  an accent, and on a file with CR LF and one with a byte-order mark.
+- The mends with format settings other than the defaults, and whether a
+  client that does not allow for it writes `::RETURN` when the `:RETURN`
+  item is accepted after `:RETU` (the item has no text edit).
 - `golangci-lint`, whose installed build is older than the Go this
   repository needs.
-- The production corpus, but for one count: how many files format
-  differently under the new `detectSQLStrings` default
+- The production corpus, but for two counts: how many files format
+  differently under the new `detectSQLStrings` default, and under the
+  line-ending and byte-order-mark mends
   (`docs/reviews/corpus-baseline.md`). No task was done on it.
 - SSL Studio sends `detectSQLStrings: true` itself (its copy of the
   server's defaults), so the new default does not reach it until that copy

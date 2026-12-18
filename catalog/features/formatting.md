@@ -141,6 +141,16 @@ history:
       `e-mail` written `e - mail`. A string a SQL function takes is
       formatted as before; a query held in a variable is formatted when
       the setting is turned on.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      Two mends. A comment's line breaks are layout: in a file with CR LF
+      line endings a comment over several lines kept its CR, so the output
+      had both kinds (A10 now says where a CR may stay: inside a string
+      literal or a region body, which hold a value). And a selection that
+      ends at the start of a line ends with the line before it (A18):
+      selecting whole lines sends that, and the line after them was
+      formatted too.
 issues: ["#325"]
 ---
 
@@ -211,7 +221,17 @@ not restate them.
   entirely.
 - Output uses LF line endings; CRLF input is normalized (the style-guide
   schema mandates `files.line_endings: lf`). On Windows-authored files this
-  makes the first format a whole-file diff — intended, per the schema.
+  makes the first format a whole-file diff — intended, per the schema. The
+  line breaks inside a comment are layout and are normalized with the
+  rest. Those inside a string literal or a `:REGION` body are part of a
+  value the script works with and stay as written (D11), in a code block
+  too. A string the SQL formatter lays out again gets LF, in its SQL
+  comments too; a quoted literal inside the SQL keeps its bytes.
+- A UTF-8 byte-order mark at the start of the text is an encoding marker:
+  the rest is formatted as it is without the mark, and the mark is written
+  back before it (feature.cli_contract A20).
+- A range that ends at the start of a line ends with the line before it,
+  as a selection of whole lines does (A18).
 - Formatting is idempotent: formatting already-formatted output again under
   the same options produces identical text. Deviations are bugs to be
   recorded as `## Known gaps` on the relevant `fmt.*` entry.
@@ -248,7 +268,7 @@ not restate them.
 - A7: Given `ssl.format.sql.detectSQLStrings: false`, when formatted, then standalone SQL-looking strings pass through unchanged while the SQL argument of a known SQL function is still formatted.
 - A8: Given different `ssl.format.*` option values (e.g. indentStyle tab vs space), when the same document is formatted under each, then the outputs differ accordingly — the configured options are honored.
 - A9: Given a data-source document whose content is SQL-mode (plain SQL or directives-then-SQL), when document or range formatting is requested, then no edits are returned; given an SSL-mode data source, formatting proceeds normally.
-- A10: Given a document with CRLF line endings, when formatted, then the output uses LF exclusively and a second format is byte-identical.
+- A10: Given a document with CRLF line endings, when formatted, then every line break outside a string literal and a `:REGION` body is LF, those inside a comment included, and a second format is byte-identical; a string literal no SQL formatting applies to is byte-identical to the input, its CR LF included, also inside a code block; and a string the SQL formatter lays out again has LF throughout, in a `--` comment and a `/* */` comment too, but for a quoted SQL literal, which keeps its CR LF.
 - A11: Given CLI `--format` input that is not a data source (no `.ds`/`.ds.txt` path, no `--ds`) whose content has no colon keyword and no `:=`, when formatted, then it is formatted as SSL; given SQL-mode content from a data-source path or under `--ds`, then it passes through unchanged.
 - A12: Given a document whose last line holds an emoji (one character, two UTF-16 code units), when `textDocument/formatting` is requested, then the full-document edit ends at that line's UTF-16 length (issue #307).
 - A13: Given a range whose first or last line lies inside a multi-line comment or string literal, when range formatting runs, then the edit is widened to cover the whole token and the token's text is byte-identical in the result — no `;` or spacing change is ever written inside it (issue #258), and re-applying the base indentation never indents its interior lines (issue #325).
@@ -256,6 +276,7 @@ not restate them.
 - A15: Given a statement that leaves a bracket open before its `;`, when a range on its lines is formatted, then the edit ends with that statement and does not reach the statements after it; a line after the `;` is range-formatted as a statement of its own; and a full format keeps the indentation of the statements after it (issue #375).
 - A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; and given a first line indented less than its depth, then it stays where it is and the closers after it step out from there.
 - A17: Given default settings and a string that no SQL function takes (assigned to a variable, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
+- A18: Given a range that ends at character 0 of a line after its first (lines 2 and 3 selected as `2:0` to `4:0`), when range formatting runs, then the edit ends on the line before that one and the line the range ends on is unchanged; given the same range ending one character into that line, then the line is formatted.
 
 ## Rationale
 

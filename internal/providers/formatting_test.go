@@ -2626,6 +2626,55 @@ func TestFormatDocument_CRLFNormalizedToLF(t *testing.T) {
 	}
 }
 
+// A comment's line breaks are layout and become LF with the rest; a
+// string's are part of its value and stay as written, in a code block too.
+// [spec feature.formatting/A10]
+func TestFormatDocument_CRLFInsideCommentAndString(t *testing.T) {
+	input := "/* A header\r\n   over two lines.\r\n*/;\r\n" +
+		":PROCEDURE CrlfTest;\r\n:DECLARE sText, fnJoin;\r\n" +
+		"sText := \"first\r\nsecond\";\r\n" +
+		"fnJoin := {|s| s + \"a\r\nb\"};\r\n" +
+		":RETURN sText;\r\n:ENDPROC;\r\n"
+	opts := DefaultFormattingOptions()
+	out := FormatDocument(input, opts)[0].NewText
+	for _, kept := range []string{"\"first\r\nsecond\"", "\"a\r\nb\""} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("the string %q must stay as written:\n%q", kept, out)
+		}
+		out = strings.ReplaceAll(out, kept, "")
+	}
+	if strings.Contains(out, "\r") {
+		t.Errorf("a CR is left outside the strings:\n%q", out)
+	}
+	if !strings.Contains(out, "/* A header\n   over two lines.\n*/;\n") {
+		t.Errorf("the comment should keep its text and have LF line breaks:\n%q", out)
+	}
+	once := FormatDocument(input, opts)[0].NewText
+	if again := FormatDocument(once, opts)[0].NewText; again != once {
+		t.Errorf("not stable on the second format:\n%q\n%q", once, again)
+	}
+
+	// A string a SQL function takes is laid out again, with LF, and so are
+	// the comments in it; a quoted literal in it keeps its bytes.
+	sql := ":DECLARE aRows;\r\naRows := SQLExecute(\"select sample_id, -- the id\r\n test_code /* two\r\n lines */ from samples where note = 'a\r\nb' and status = 'L'\");\r\n"
+	out = FormatDocument(sql, opts)[0].NewText
+	if !strings.Contains(out, "-- the id\n") || !strings.Contains(out, "/* two\n lines */") || !strings.Contains(out, "'a\r\nb'") {
+		t.Errorf("want LF in the SQL comments and the literal as written:\n%q", out)
+	}
+	if strings.Contains(strings.ReplaceAll(out, "'a\r\nb'", ""), "\r") {
+		t.Errorf("a CR is left in the SQL outside its literal:\n%q", out)
+	}
+	if again := FormatDocument(out, opts)[0].NewText; again != out {
+		t.Errorf("the SQL string is not stable on the second format:\n%q\n%q", out, again)
+	}
+
+	// A range inside the same document: the comment it holds gets LF too.
+	edits := FormatDocumentRange(input, 0, 0, 3, 0, opts)
+	if len(edits) != 1 || strings.Contains(edits[0].NewText, "\r") {
+		t.Errorf("range format of the header left a CR: %q", edits)
+	}
+}
+
 // Issue #101: a statement following a standalone comment on the same source
 // line moves to its own line (one_statement_per_line) — it must not hide
 // behind the comment. End-of-line comments after code stay attached.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,5 +104,50 @@ func TestFormatWriteReadOnlyFile(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "x:=1;\n" {
 		t.Errorf("the file changed: %q", got)
+	}
+}
+
+// A UTF-8 byte-order mark is an encoding marker, not text. A file that
+// starts with one is checked and formatted as the same file without it,
+// and the mark is written back.
+// [spec feature.cli_contract/A20]
+func TestByteOrderMarkChangesNoAnswer(t *testing.T) {
+	mark := string(rune(0xFEFF))
+	dir := t.TempDir()
+
+	// --validate: a correct data source, in each documented order.
+	for name, text := range map[string]string{
+		"parameters.ds": ":PARAMETERS sDay := \"\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay\n",
+		"header.ds":     "/* Samples due on a day */\n:PARAMETERS sDay := \"\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay\n",
+		"plain.ds":      "SELECT sample_id\nFROM samples\n",
+		"script.ssl":    ":PROCEDURE Demo;\n\t:RETURN 1;\n:ENDPROC;\n",
+		"wrong.ssl":     ":PROCEDURE Demo;\n\t:RETURN 1 and 2;\n:ENDPROC;\n",
+	} {
+		plain := runValidateCLI(t, "", writeFile(t, dir, "plain/"+name, text))
+		marked := runValidateCLI(t, "", writeFile(t, dir, "marked/"+name, mark+text))
+		if marked.code != plain.code {
+			t.Errorf("--validate %s: exit %d with the mark, %d without", name, marked.code, plain.code)
+		}
+		a, b := decodeResults(t, plain.stdout)[0], decodeResults(t, marked.stdout)[0]
+		if got, want := fmt.Sprint(b["diagnostics"]), fmt.Sprint(a["diagnostics"]); got != want {
+			t.Errorf("--validate %s: with the mark\n%s\nwithout\n%s", name, got, want)
+		}
+	}
+
+	// --format: the same layout after the mark, and a formatted file passes --check.
+	for name, text := range map[string]string{
+		"formatted.ssl":   ":PROCEDURE Demo;\n\t:RETURN 1;\n:ENDPROC;\n",
+		"unformatted.ssl": "/* A note;\n:PROCEDURE Demo;\n:DECLARE a;\na:=1;\n:RETURN a;\n:ENDPROC;\n:PROCEDURE Other;\n:ENDPROC;\n",
+		"one-line.ssl":    "x:=1;",
+		"query.ds":        ":PARAMETERS sDay := \"\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay\n",
+	} {
+		plainPath, markedPath := writeFile(t, dir, "fplain/"+name, text), writeFile(t, dir, "fmarked/"+name, mark+text)
+		plain, marked := runFormatCLI(t, "", plainPath), runFormatCLI(t, "", markedPath)
+		if marked.stdout != mark+plain.stdout {
+			t.Errorf("--format %s: with the mark %q, want the mark and %q", name, marked.stdout, plain.stdout)
+		}
+		if a, b := runFormatCLI(t, "", "--check", plainPath).code, runFormatCLI(t, "", "--check", markedPath).code; a != b {
+			t.Errorf("--format --check %s: exit %d with the mark, %d without", name, b, a)
+		}
 	}
 }

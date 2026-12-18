@@ -337,6 +337,33 @@ func TestCallGraphOpenBufferWins(t *testing.T) {
 	}
 }
 
+// A procedure typed over in an open buffer and not saved: a call to the
+// old name from another file is drawn unresolved, as definition answers
+// null for it, and a call to the new name is resolved.
+func TestCallGraphFollowsUnsavedProcedureNames(t *testing.T) {
+	// [spec feature.call_graph/A21]
+	s, orders, helpers, _ := newCallGraphServer(t)
+	s.documents.SetDocument(helpers, ":PROCEDURE Compute;\n\t:PARAMETERS n;\n\t:RETURN n;\n:ENDPROC;\n", 2)
+	s.documentVersion[helpers] = 2
+	s.documents.SetDocument(orders, ":PROCEDURE Main;\n\tExecFunction(\"LIMS.Helpers.Calc\", {1});\n\tExecFunction(\"LIMS.Helpers.Compute\", {1});\n:ENDPROC;\n", 2)
+	s.documentVersion[orders] = 2
+
+	var g CallGraphResult
+	callCustom(t, s, MethodCallGraph, CallGraphParams{}, &g)
+	if n := nodeByID(g.Nodes, procedureID(helpers, "Calc")); n != nil {
+		t.Errorf("the graph has a node for a procedure the buffer no longer has: %+v", n)
+	}
+	old := edgeTo(g.Edges, "LIMS.Helpers.Calc")
+	if old == nil || old.Resolved {
+		t.Errorf("the call to the old name should be unresolved, got %+v", old)
+	} else if n := nodeByID(g.Nodes, old.To); n == nil || n.Kind != GraphUnresolved {
+		t.Errorf("the call to the old name should point at an unresolved node, got %+v", n)
+	}
+	if e := edgeTo(g.Edges, "LIMS.Helpers.Compute"); e == nil || !e.Resolved || e.To != procedureID(helpers, "Compute") {
+		t.Errorf("the call to the new name should resolve to the buffer's procedure, got %+v", e)
+	}
+}
+
 func TestCallGraphRegionPath(t *testing.T) {
 	// [spec feature.call_graph/A8]
 	wi, dir := newResolverIndex(t)

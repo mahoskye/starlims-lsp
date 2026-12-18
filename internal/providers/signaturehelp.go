@@ -181,6 +181,7 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 	// Scan backwards to find the enclosing call context
 	parenDepth := 0
 	braceDepth := 0
+	bracketDepth := 0
 	commaCount := 0
 
 	for i := currentIdx; i >= 0; i-- {
@@ -193,8 +194,19 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 			switch token.Text {
 			case ")":
 				parenDepth++
+			case "]":
+				bracketDepth++
+			case "[":
+				if bracketDepth == 0 {
+					// The cursor is inside this subscript: the commas
+					// counted so far separate its indexes, not the
+					// arguments of the call around it.
+					commaCount = 0
+					continue
+				}
+				bracketDepth--
 			case "(":
-				if parenDepth == 0 && braceDepth == 0 {
+				if parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
 					// Found the opening paren, look for the function name before it
 					for j := i - 1; j >= 0; j-- {
 						prev := tokens[j]
@@ -232,7 +244,9 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 				}
 				braceDepth--
 			case ",":
-				if parenDepth == 0 && braceDepth == 0 {
+				// A comma in a subscript (`aRows[nI, 1]`) separates
+				// indexes, as one in a nested call separates its arguments.
+				if parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
 					commaCount++
 				}
 			}

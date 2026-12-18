@@ -108,6 +108,16 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 	if len(nonWSTokens) == 0 {
 		return sql
 	}
+	// A comment's line breaks are layout, as they are in SSL. In a file
+	// with CR LF a `--` comment ends on a CR and a block comment holds
+	// CR LF, and written back as they are they left both kinds of line
+	// ending in a string whose every other break is LF (feature.formatting
+	// A10). A quoted literal is a value and keeps its bytes.
+	for i, t := range nonWSTokens {
+		if t.Type == SQLTokenComment && strings.Contains(t.Text, "\r") {
+			nonWSTokens[i].Text = strings.TrimSuffix(strings.ReplaceAll(t.Text, "\r\n", "\n"), "\r")
+		}
+	}
 
 	// Check if SQL is complex enough to need formatting
 	isComplex := f.isComplexSQL(nonWSTokens)

@@ -89,6 +89,14 @@ history:
       Member completion tells like-named receivers in different
       procedures apart (A20): after `oM:` it listed the members of
       another procedure's `oM`.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A member name being typed keeps the list of its colon (A21). Asked for
+      after `Me:Coun`, the answer was the general list, whose
+      `Me:CountsDay(...)` item accepted there wrote `Me:Me:CountsDay(...)`,
+      and `oMail:Su` did not offer `Subject`. After a receiver nothing is
+      known of, a member name being typed gets no items.
 issues: []
 ---
 
@@ -105,6 +113,16 @@ trigger policy:
     instance, or after a shape-inferred UDObject variable: only that
     receiver's members. For `Me` and `Base` these are the class members
     below, and the same list answers explicit invocation there.
+  - While a member name is typed after such a receiver (`Me:Coun`,
+    `oMail:Su`), a request at the end of the name gets the same members:
+    the editor narrows them by the letters typed. The receiver is found
+    as it is for the colon, so it may stand a space or a line away
+    (`oMail` and `:Su` on a continuation line). After any other receiver
+    that stands directly against the colon — a name, a string, or what a
+    `)`, `]` or `}` closes — it gets no items. The full set is names that
+    stand on their own, and none of them is a member. A colon with a
+    space or a line start before it and no known receiver can begin a
+    keyword, and the name after it gets the full set.
   - Otherwise, when the `:` is preceded by whitespace or start-of-line:
     keyword completions only (no procedures, variables, or snippets).
   - Accepting a keyword completion replaces the already-typed `:` — the
@@ -212,6 +230,7 @@ trigger policy:
 - A18: Given a class file with `:INCLUDE Lab.Helpers;` resolving to one workspace script that declares `Normalize` and, under a `/*@private;` annotation in force, `Internal`, when completion triggers after `Me:`, then `Normalize` is listed as a method, marked as coming from the included script, and `Internal` is not; `Base:` lists neither.
 - A19: Given the parent class open in the editor with an unsaved method the file on disk lacks, when completion triggers after `Me:` or `Base:` in the child, then the unsaved method is listed — an open file is read from its buffer.
 - A20: Given one procedure with its own `oM := Email{};` and another with its own `oM := CreateUdObject({{"Subject", 1}, {"Total", 2}});`, when completion triggers after `oM:` in the second, then exactly `Subject` and `Total` are listed; in the first the `Email` members are; in a third that receives an unknown `oM` as a parameter, no member is.
+- A21: Given the class of A4 and `Me:Bu` typed in a method, when completion is requested at the end of `Bu`, then the list is the one A4 gives after `Me:` and `Bump` inserts `Bump(${1:nBy})`; given `oMail:Su` where `oMail := Email{};`, then the `Email` members are listed and no built-in function is; given `Me :Bu`, or `Me` and `:Bu` on the next line, then the same list as after `Me:`; given `oOther:Su`, `aRows[1]:Su`, `Trim(sText):Su`, `"abc":Su` or `Email{}:Su` where nothing is known of the receiver, then no items are returned; given `:RETU` on the line after a statement with no `;` yet, then the full set; a name with no receiver and colon directly before it gets the full set.
 
 ## Rationale
 

@@ -21,7 +21,7 @@ The SSL formatter provides consistent code formatting for STARLIMS Scripting Lan
 | Method | Description |
 |--------|-------------|
 | `textDocument/formatting` | Format entire document |
-| `textDocument/rangeFormatting` | Format selected range |
+| `textDocument/rangeFormatting` | Format selected range. A selection that ends at the start of a line ends with the line before it |
 
 ### 2.2 What Gets Formatted
 
@@ -35,6 +35,7 @@ The SSL formatter provides consistent code formatting for STARLIMS Scripting Lan
 | SQL strings | Yes | Optional, configurable |
 | Comment content | No | Preserved exactly |
 | String content | No | Preserved (except SQL) |
+| Line endings | Yes | LF. A line break inside a string or a `:REGION` body stays as written |
 
 ---
 

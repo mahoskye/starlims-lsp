@@ -173,6 +173,14 @@ history:
       with no name or with two. No behavior change. A quoted `:INHERIT`
       parent, which this entry had listed as unreported, failed in the
       same run and is now `inherit_qualified_name`'s.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      One finding per cause for a declaration list that is missing its `;`.
+      `declare_initializer` and `redeclare_is_noop` read on to the next `;`,
+      so the statement after the list was reported as an initializer and as
+      a second declaration of its own name (`:DECLARE a, b` then `a := 1;`).
+      Both rules now end the list where this rule reports it broken.
 issues: ["#240", "#244", "#246", "#291"]
 ---
 

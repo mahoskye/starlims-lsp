@@ -1121,6 +1121,39 @@ func TestGetSignatureHelp_ActiveParameter(t *testing.T) {
 	}
 }
 
+// A comma between the indexes of a subscript separates no arguments.
+// [spec feature.signature_help/A12]
+func TestGetSignatureHelp_SubscriptCommaIsNotAnArgument(t *testing.T) {
+	const text = `s := SubStr(aRows[nI, 1], 2, 3);`
+	tokens := tokenizeForSignatureHelp(t, text)
+	for _, tc := range []struct {
+		after string
+		want  int
+	}{
+		{"aRows", 0},             // before the subscript
+		{"aRows[nI, ", 0},        // inside it, after its comma
+		{"aRows[nI, 1]", 0},      // after it closes
+		{"aRows[nI, 1], ", 1},    // the second argument
+		{"aRows[nI, 1], 2, ", 2}, // the third
+	} {
+		column := strings.Index(text, tc.after) + len(tc.after) + 1
+		help := GetSignatureHelpFromTokens(tokens, 1, column)
+		if help == nil {
+			t.Fatalf("after %q: no signature help", tc.after)
+		}
+		if help.ActiveParameter != tc.want {
+			t.Errorf("after %q: active parameter %d, want %d", tc.after, help.ActiveParameter, tc.want)
+		}
+	}
+
+	// A subscript that holds a call: the call inside is the innermost.
+	const nested = `s := SubStr(aRows[Len(aRows), `
+	help := GetSignatureHelpFromTokens(tokenizeForSignatureHelp(t, nested), 1, len(nested)+1)
+	if help == nil || help.ActiveParameter != 0 || !strings.HasPrefix(help.Signatures[0].Label, "SubStr(") {
+		t.Errorf("inside the subscript after its comma: want SubStr's first parameter, got %+v", help)
+	}
+}
+
 // [spec feature.signature_help/A4]
 func TestGetSignatureHelp_UserDefinedProcReturnsNil(t *testing.T) {
 	text := `:PROCEDURE MyCustomProc;

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/providers"
@@ -321,7 +322,8 @@ func formatContent(content string, opts providers.FormattingOptions, dataSource 
 	// #84/#104). The classifier defaults marker-free content to SQL (D15),
 	// so it must only ever see known data sources: an ordinary script with
 	// no colon keyword and no `:=` is still SSL (issue #255).
-	if dataSource && providers.IsSQLModeDataSource(content) {
+	// A byte-order mark is no part of what is classified (issue #255).
+	if dataSource && providers.IsSQLModeDataSource(strings.TrimPrefix(content, "\uFEFF")) {
 		return content
 	}
 

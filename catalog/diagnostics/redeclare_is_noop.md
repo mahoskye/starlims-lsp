@@ -26,6 +26,12 @@ history:
     note: >-
       schema_ref corrected to lints.variable_behavior.rules.redeclare_is_noop; the old path stopped resolving
       when the style guide moved these lints under a rules list.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A list that is missing its `;` ends where unexpected_token reports it
+      broken. The rule read on to the next `;` and reported the first name
+      of the next statement as declared twice, on its own line.
 issues: []
 ---
 
@@ -47,7 +53,11 @@ It must NOT flag:
   declare `nCount`, and a procedure may re-use a name declared at script
   level (procedure scopes start empty);
 - assignments to an already-declared variable — only identifiers inside
-  `:DECLARE`/`:PARAMETERS` statements are examined.
+  `:DECLARE`/`:PARAMETERS` statements are examined;
+- the statement after a list that is missing its `;` (`:DECLARE nCount,
+  nTotal` and then `nCount := 1;`). The list ends where a `,` or `;` was
+  due, or at the next keyword; `unexpected_token` reports the missing
+  `;` and what follows is not part of the list.
 
 ## Examples
 
@@ -84,6 +94,17 @@ It must NOT flag:
 :DECLARE nCount;
 nCount := 1;
 nCount := 2;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE nCount, nTotal
+nCount := 1;
+nTotal := nCount;
+:RETURN nTotal;
+:ENDPROC;
 ```
 
 ## Rationale

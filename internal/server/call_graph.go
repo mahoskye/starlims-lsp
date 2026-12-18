@@ -122,6 +122,9 @@ type graphProcedure struct {
 
 // handleCallGraph answers ssl/callGraph.
 func (s *SSLServer) handleCallGraph(params *CallGraphParams) (*CallGraphResult, error) {
+	// A call resolves as definition resolves it: against the procedures
+	// the open buffers have now, not the ones their files had when read.
+	s.syncLiveProcedures()
 	g := &callGraph{s: s, byID: map[string]int{}, files: map[string]*graphFile{}}
 	files := s.graphFiles()
 	for i := range files {
@@ -499,13 +502,17 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	case providers.CallInclude:
 		resolutions = wi.ResolveIncludeTarget(site.Raw)
 	}
+	// The index read each file from disk. A procedure an open buffer no
+	// longer has is dropped here, as it is for definition, so the call is
+	// drawn unresolved and not to a node the text does not hold (A21).
+	resolutions = (liveResolver{g.s}).overlayResolutions(resolutions)
 	var ids []string
 	for _, r := range resolutions {
 		id := r.URI
 		if !r.IsEntry {
 			id = procedureID(r.URI, r.ProcName)
-			// The index read the file from disk; an open buffer may no
-			// longer hold the procedure. Keep the node the edge points at.
+			// A node for it is there already, from the buffer or the
+			// index; this is for a file the graph holds no file for.
 			g.add(CallGraphNode{
 				ID:        id,
 				Kind:      GraphProcedure,

@@ -51,6 +51,13 @@ history:
       that follows it was still read as inside the string, the comma was
       not counted, and `activeParameter` stayed on the first parameter
       until more was typed.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A comma between the indexes of a subscript advanced the active
+      parameter: in `SubStr(aRows[nI, 1], 2, 3)` every argument after the
+      first was one too far. Brackets are tracked like parentheses now
+      (A12).
 issues: ["#40", "#252"]
 ---
 
@@ -60,8 +67,8 @@ issues: ["#40", "#252"]
   and per-parameter labels/documentation for the 330 canonical built-in
   functions and the dispatch helpers `DoProc` / `ExecFunction`.
 - `activeParameter` MUST reflect the argument under the cursor, counting
-  top-level commas only: commas inside nested parentheses or string literals
-  MUST NOT advance it. A string argument's extent is counted in characters,
+  top-level commas only: commas inside nested parentheses, the brackets of
+  a subscript or string literals MUST NOT advance it. A string argument's extent is counted in characters,
   the unit of the cursor column, so non-ASCII text in an argument never
   hides the comma after it.
 - With the cursor inside nested calls, the innermost enclosing call's
@@ -101,6 +108,7 @@ issues: ["#40", "#252"]
 - A9: Given the cursor after `CreateUdObject("Cat.Cls", `, when signature help is invoked, then three signatures are returned (one per call form) and the active one is `CreateUdObject(sClassName, [aArgs])`.
 - A10: Given the cursor after `SQLExecute(sSQL, `, when signature help is invoked, then the label begins `SQLExecute(sCommandString, [sConnectionName], ` and ends `→ any`, and the second parameter is `sConnectionName` with documentation naming its default; every built-in's signature-help parameter labels are its reference parameter names.
 - A11: Given `Left("25 °C",` (or `"Grüße"`, or `"°C → µg/L"`) with the cursor directly after the comma, when signature help is invoked, then `activeParameter` is 1, exactly as for `Left("25 C",`, and it stays 1 at every position typed after it; with the cursor directly after the closing quote and before the comma it is 0 (issue #379).
+- A12: Given `SubStr(aRows[nI, 1], 2, 3)`, when signature help is invoked inside the subscript after its comma or directly after the `]`, then `activeParameter` is 0; after the comma that follows the `]` it is 1, and after the next comma 2.
 
 ## Rationale
 

@@ -273,3 +273,22 @@ compared; no file failed to format under either.
   (`"..." + IIf(a,` then the arguments on their own lines): after a SQL
   string they were aligned under the call's parenthesis, and after a string
   that is not read as SQL they are indented one tab.
+
+## 2026-12-17 — line endings in comments, byte-order mark (P2 mends)
+
+**Binaries:** `main` at `292f124` and the `fix/qa-round-p2` build. Same
+corpus. Each file was formatted by both builds with default settings and
+the outputs compared; no file failed to format under either.
+
+- 8 of the 6,228 files have CR LF line endings, each on every line. None
+  starts with a byte-order mark.
+- 1 file formats differently (a server script), 15 lines: each loses the
+  CR at its end, and 4 of them the blanks before it as well. They are
+  lines inside comments (feature.formatting A10); a comment line in a file
+  with LF loses its trailing blanks in the same way.
+- The output of 2 files still holds a CR under both builds, where it is
+  part of a string.
+- Formatting the new build's output again changes none of the 6,228 files,
+  and both builds change 5,350 files from their original text.
+- Counted again after the comments inside a re-laid SQL string got LF too:
+  the same numbers, so that part changes no corpus file.

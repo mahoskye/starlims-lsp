@@ -915,6 +915,73 @@ func TestResolveDataSource_CategoryAndFlat(t *testing.T) {
 	}
 }
 
+// A SQL data source in the documented order: a comment, the builder
+// directives, then :PARAMETERS. Its parameters are known where it is
+// called, and going to it lands on the statement, on disk and open.
+// [spec feature.cross_file_resolution/A29] [spec feature.hover/A14]
+func TestDataSourceParameters_BelowHeaderAndDirectives(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text string
+		line uint32 // 0-based line of :PARAMETERS
+	}{
+		"sql comment":      {"/* Samples due on a day */\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
+		"comment of lines": {"/* Samples due on a day,\n   by lab */\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"line comment":     {"-- Samples due on a day\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
+		"directives":       {":DSN := LIMS;\n:NULLASBLANK := true;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"noted directives": {":DSN := LIMS;            /* database connection;\n:NULLASBLANK := true;    /* null-to-blank conversion;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"all three":        {"/* Samples due on a day */\n:NULLASBLANK := true;\n:PARAMETERS sDay := Max(1, 2), sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"written in SSL":   {"/* Samples due on a day;\n:PARAMETERS sDay := \"\", sLab := \"A\";\n:RETURN SQLExecute(\"select sample_id from samples where due = ?sDay? and lab = ?sLab?\");\n", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSSLServer()
+			wi, dir := newResolverIndex(t)
+			s.workspaceIndex = wi
+			dsURI := writeAndIndex(t, wi, dir, "Data Sources/REPORTS/DUEON.ds", tc.text)
+			s.documents.SetDocument(testURI, `aRows := RunDS("REPORTS.DUEON", {"x"});`, 1)
+			s.documentVersion[testURI] = 1
+			at := protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+				Position:     protocol.Position{Line: 0, Character: 20},
+			}
+			check := func(state string) {
+				t.Helper()
+				hover, err := s.handleHover(nil, &protocol.HoverParams{TextDocumentPositionParams: at})
+				if err != nil || hover == nil {
+					t.Fatalf("%s: no hover (%v)", state, err)
+				}
+				md := hover.Contents.(protocol.MarkupContent).Value
+				if !strings.Contains(md, "sDay") || !strings.Contains(md, "sLab") || strings.Contains(md, "No parameters") {
+					t.Errorf("%s: hover does not name the parameters:\n%s", state, md)
+				}
+				result, err := s.handleDefinition(nil, &protocol.DefinitionParams{TextDocumentPositionParams: at})
+				loc, ok := result.(protocol.Location)
+				if err != nil || !ok || string(loc.URI) != dsURI {
+					t.Fatalf("%s: definition = %+v (%v)", state, result, err)
+				}
+				if loc.Range.Start.Line != tc.line {
+					t.Errorf("%s: definition lands on line %d, want %d (:PARAMETERS)", state, loc.Range.Start.Line, tc.line)
+				}
+			}
+			check("on disk")
+			s.documents.SetDocument(dsURI, tc.text, 1)
+			s.documentVersion[dsURI] = 1
+			check("open")
+
+			// A parameter renamed in the buffer and not saved: hover names
+			// what the buffer declares, as definition lands on its line.
+			s.documents.SetDocument(dsURI, strings.Replace(tc.text, "sLab", "sBench", -1), 2)
+			s.documentVersion[dsURI] = 2
+			hover, err := s.handleHover(nil, &protocol.HoverParams{TextDocumentPositionParams: at})
+			if err != nil || hover == nil {
+				t.Fatalf("unsaved: no hover (%v)", err)
+			}
+			if md := hover.Contents.(protocol.MarkupContent).Value; !strings.Contains(md, "sBench") || strings.Contains(md, "sLab") {
+				t.Errorf("unsaved: hover should name the buffer's parameters:\n%s", md)
+			}
+		})
+	}
+}
+
 // [spec feature.cross_file_resolution/A17]
 func TestResolveDataSource_PartitionFromScripts(t *testing.T) {
 	wi, dir := newResolverIndex(t)

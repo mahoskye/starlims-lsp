@@ -31,6 +31,12 @@ history:
       since no line comment reaches them (A12). A data
       source that classifies as SSL but holds a bare SQL statement gets no
       actions (A8): the edits rewrote the query.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      The suppression fix for a problem on a `:PROCEDURE` line put its
+      comment between a `/*@private;` annotation and the procedure, which
+      leaves the procedure public. There the fix is the file form (A14).
 issues: []
 ---
 
@@ -77,7 +83,10 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   from `source.fixAll`. `script_size_ceiling` and `script_size_review` are
   about the whole file and reported on its first line, which no line comment
   can precede: for those the fix inserts `/* @ssl-disable <code>;` at the top
-  of the file.
+  of the file. The same holds for a `:PROCEDURE` line with its visibility
+  annotation in force on the line before: a comment between the two would
+  leave the procedure public (diag.visibility_annotation), so the fix is
+  the file form there too.
 - **`source.fixAll`:** aggregates all non-overlapping preferred safe fixes
   across the entire document into one `WorkspaceEdit` (`kind: "source.fixAll"`).
   When two safe edits overlap, the earlier edit wins and the conflicting edit is
@@ -105,6 +114,7 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A11: Given a class method that assigns a bare field name and reads it again, when the field quick fix is applied, then every bare use in that method is qualified with `Me:`; when one of the uses is a `:FOR` loop variable, inside a code block, or a `?name?` placeholder, then no field quick fix is offered.
 - A12: Given a `script_size_ceiling` or `script_size_review` diagnostic, when its suppression quick fix is applied, then `/* @ssl-disable <code>;` is inserted at the top of the file and the diagnostic is gone.
 - A13: Given sample code for every fixable diagnostic, when any single quick fix or `source.fixAll` is applied, then the result has no error-severity diagnostic the original did not have, and repeated `source.fixAll` requests reach code they offer nothing on within three passes (a fix nested inside another waits for the next pass).
+- A14: Given a diagnostic on a `:PROCEDURE` line in a script that has a `/*@private;` or `/*@protected;` annotation in force on the line before it, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' in this file` and inserts `/* @ssl-disable <code>;` at the top of the file; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone and `visibility_annotation` reports nothing. With an ordinary comment above the line, an annotation a blank line away, or an annotation in a `:CLASS` file, where it has no effect, the fix is the line form.
 
 ## Rationale
 

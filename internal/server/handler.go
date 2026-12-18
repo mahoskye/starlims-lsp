@@ -54,6 +54,14 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 		return toProtocolCompletionItems(focused), nil
 	}
 
+	// A member name typed after a receiver nothing is known of: the
+	// answer is the one the colon itself gets there, no list. The general
+	// list is names that stand on their own, and its `Me:Method()` items
+	// accepted here wrote `Me:Me:Method()` (feature.completion A21).
+	if typingMemberName(cache.Tokens, line, column) {
+		return []protocol.CompletionItem{}, nil
+	}
+
 	// Auto-triggered ':' with no context-aware match: show only keyword
 	// completions (':' is the SSL keyword prefix). The full inventory is
 	// reserved for explicit Ctrl+Space invocation — auto-popping it on
@@ -107,6 +115,12 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 		return nil
 	}
 
+	// A member name being typed keeps the context of its colon: after
+	// `Me:Coun` the list is the one `Me:` gave, and the editor narrows it
+	// by the letters typed (feature.completion A21).
+	if colon := memberNameColon(cache.Tokens, idx, line, column, false); colon >= 0 {
+		idx = colon
+	}
 	prev := cache.Tokens[idx]
 
 	switch prev.Text {
@@ -166,6 +180,62 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 	}
 
 	return nil
+}
+
+// memberNameColon returns the index of the member-access colon when the
+// token at idx is a member name that ends at the cursor (`oMail:Su|`): an
+// identifier with a colon directly before it and a receiver before that.
+// Otherwise -1.
+//
+// The receiver is found as it is for the colon itself, across spaces and
+// a line break (`oMail` / `:Su` on a continuation line), unless attached
+// is set: then it has to stand directly against the colon. That is the
+// test for a colon that cannot be the start of a keyword, which a colon
+// after a space or at the start of a line can be (`:RETU`).
+func memberNameColon(tokens []lexer.Token, idx, line, column int, attached bool) int {
+	if idx < 2 {
+		return -1
+	}
+	name, colon := tokens[idx], tokens[idx-1]
+	if name.Type != lexer.TokenIdentifier || name.Line != line || name.Column+name.RuneLen() != column {
+		return -1
+	}
+	if colon.Type != lexer.TokenPunctuation || colon.Text != ":" {
+		return -1
+	}
+	at := idx - 2
+	if !attached {
+		at = indexOfPriorSignificantToken(tokens, idx-1)
+	}
+	if at < 0 {
+		return -1
+	}
+	switch receiver := tokens[at]; receiver.Type {
+	case lexer.TokenIdentifier, lexer.TokenString:
+		return idx - 1
+	case lexer.TokenPunctuation:
+		if receiver.Text == ")" || receiver.Text == "]" || receiver.Text == "}" {
+			return idx - 1
+		}
+	}
+	return -1
+}
+
+// typingMemberName reports whether the cursor is at the end of a member
+// name being typed directly after a receiver and its colon.
+func typingMemberName(tokens []lexer.Token, line, column int) bool {
+	idx := indexOfTokenBefore(tokens, line, column)
+	if idx < 1 {
+		return false
+	}
+	// Directly after a string or a `}` the lexer reads the colon and the
+	// name as one token, shaped like a keyword (`"abc":Su`, `Email{}:Su`).
+	if name, receiver := tokens[idx], tokens[idx-1]; name.Type == lexer.TokenKeyword &&
+		name.Line == line && name.Column+name.RuneLen() == column {
+		return receiver.Type == lexer.TokenString ||
+			(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}")
+	}
+	return memberNameColon(tokens, idx, line, column, true) >= 0
 }
 
 // mergeShapeCompletions returns the shape-augmented properties of a variable
@@ -936,12 +1006,23 @@ func (s *SSLServer) handleRangeFormatting(context *glsp.Context, params *protoco
 		content,
 		int(params.Range.Start.Line),
 		int(params.Range.Start.Character),
-		int(params.Range.End.Line),
+		lastSelectedLine(params.Range),
 		int(params.Range.End.Character),
 		s.settings.Formatting,
 	)
 
 	return newUTF16Mapper(content).textEdits(edits), nil
+}
+
+// lastSelectedLine is the last line a selection holds text of. One that
+// ends at the start of a line ends with the line before: selecting whole
+// lines sends that (Shift+Down), and the line the cursor rests on is not
+// in the selection (feature.formatting A18).
+func lastSelectedLine(r protocol.Range) int {
+	if r.End.Character == 0 && r.End.Line > r.Start.Line {
+		return int(r.End.Line) - 1
+	}
+	return int(r.End.Line)
 }
 
 // handlePrepareRename handles prepare rename requests.

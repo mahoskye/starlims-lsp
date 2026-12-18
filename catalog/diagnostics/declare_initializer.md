@@ -24,6 +24,12 @@ history:
       Rationale no longer says both 'syntax error' and 'silently never
       assigned'; the generated code passed this tool's validation while
       the language rejects it.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A list that is missing its `;` ends where unexpected_token reports it
+      broken. The rule read on to the next `;` and reported the `:=` of the
+      next statement as an initializer.
 issues: []
 ---
 
@@ -34,7 +40,10 @@ Flags each `:=` operator appearing inside a `:DECLARE` statement (from the
 only `:DECLARE ident(, ident)*;` — in every context: procedure locals,
 script level, class fields, and data-source files alike. Initialization must
 be a separate assignment statement (for class fields, in the Constructor).
-One diagnostic per initializer, ranged on the `:=` operator.
+One diagnostic per initializer, ranged on the `:=` operator. A list that is
+missing its `;` ends where a `,` or `;` was due (`:DECLARE nCount, nTotal`
+and then `nCount := 1;` on the next line): `unexpected_token` reports the
+missing `;`, and the `:=` of the statement after it is not an initializer.
 
 The check runs in ordinary SSL files and in SSL-mode data-source files. (In
 data-source files `:PARAMETERS` takes inline `:=` defaults — that form is
@@ -101,6 +110,17 @@ It must NOT flag:
 	:DECLARE sText;
 	sText := "a := b";
 	/* comment with x := 1;
+:ENDPROC;
+```
+
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE nCount, nTotal
+nCount := 1;
+nTotal := nCount;
+:RETURN nTotal;
 :ENDPROC;
 ```
 

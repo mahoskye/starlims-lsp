@@ -121,6 +121,52 @@ func TestHandleCompletion_MeColonListsOwnClassMembers(t *testing.T) {
 	}
 }
 
+// [spec feature.completion/A21] — a member name being typed keeps the
+// list its colon gave. The general list there offered `Me:Bump(...)`,
+// which accepted after `Me:` wrote `Me:Me:Bump(...)`.
+func TestHandleCompletion_TypedMemberNameKeepsTheMemberList(t *testing.T) {
+	s := newTestServerWithDocument(strings.Replace(counterClass("Counter"), "\tMe:\n", "\tMe:Bu\n", 1))
+	items := completeAfter(t, s, testURI, "Me:Bu", false)
+	wantLabels(t, "Me:Bu", items, "nCount", "Bump", "Current")
+	if bump := findCompletionItem(items, "Bump"); bump == nil || bump.InsertText == nil || *bump.InsertText != "Bump(${1:nBy})" {
+		t.Errorf("Bump must insert its name and parameters, with no second `Me:`, got %+v", bump)
+	}
+
+	// The receiver may stand a space or a line away from the colon, as it
+	// may for the colon itself.
+	for _, typed := range []string{"\tMe :Bu\n", "\tnCount := Me\n\t\t:Bu\n"} {
+		s := newTestServerWithDocument(strings.Replace(counterClass("Counter"), "\tMe:\n", typed, 1))
+		wantLabels(t, typed, completeAfter(t, s, testURI, ":Bu", false), "nCount", "Bump", "Current")
+	}
+
+	script := func(line string) *SSLServer {
+		return newTestServerWithDocument(":PROCEDURE Send;\n:PARAMETERS oOther, aRows;\n:DECLARE oMail, sText;\noMail := Email{};\n" + line + "\n:ENDPROC;\n")
+	}
+	// After a built-in class instance: its members, in a statement being
+	// typed and in an expression.
+	for _, line := range []string{"oMail:Su", "sText := Upper(oMail:Su"} {
+		items := completeAfter(t, script(line), testURI, "oMail:Su", false)
+		if !containsCompletionLabel(items, "Subject") || containsCompletionLabel(items, "SubStr") {
+			t.Errorf("%q should list the Email members and no function, got %d items", line, len(items))
+		}
+	}
+	// After a receiver nothing is known of, and after a subscript or a
+	// call: no list. Nothing in the general list is a member.
+	for _, line := range []string{"oOther:Su", "sText := aRows[1]:Su", "sText := Trim(sText):Su", "sText := \"abc\":Su", "sText := Email{}:Su"} {
+		if items := completeAfter(t, script(line), testURI, ":Su", false); len(items) != 0 {
+			t.Errorf("%q: want no items, got %d (%s ...)", line, len(items), items[0].Label)
+		}
+	}
+	// A name that is no member name still gets the general list, and so
+	// does a keyword being typed at the start of a line, also after a
+	// statement that has no `;` yet.
+	for _, line := range []string{"sText := sTe", ":RETU", "sText := sText\n:RETU"} {
+		if items := completeAfter(t, script(line), testURI, line, false); len(items) < 100 {
+			t.Errorf("%q should get the general list, got %d items", line, len(items))
+		}
+	}
+}
+
 // [spec feature.completion/A15] — the class is the one the document
 // declares, whatever its name: `:CLASS Email` lists its own members, not
 // the built-in Email class's. The old A4 test used this name and passed

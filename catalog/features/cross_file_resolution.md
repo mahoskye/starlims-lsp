@@ -107,6 +107,14 @@ history:
       unresolved; 3-part targets already worked by degrading to the
       basename. The reading runs last and only for a target nothing else
       resolved, so no target that resolved before resolves elsewhere.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      The entry of a SQL data source is found in the documented order of
+      such a file: a SQL comment and the builder directives may stand above
+      `:PARAMETERS` (A29). The file was read as SSL statements, where a `/*
+      ... */` comment runs on to the next `;` and a directive ends the
+      search, so hover said "No parameters" and definition landed on line 0.
 issues: []
 ---
 
@@ -266,6 +274,7 @@ so a stale parse cannot re-add a deleted file.
 - A26: Given an unanchored script `src/Orders/SaveOrder.ssl`, when the 2-part target `Orders.SaveOrder` (any casing) resolves, then the result is that script's entry point (the `:PARAMETERS` line, line 0 when it has none), for definition and the call graph alike; a data source of the same name in the folder and a script of the same name in another folder are no candidates; and a folder further up (`src.SaveOrder`) or a 3-part `src.Orders.SaveOrder` does not match this way.
 - A27: Given two unanchored scripts `SaveOrder`, each in a folder named `Orders`, when `Orders.SaveOrder` resolves, then nothing is returned; given also a canonical `Server Scripts/Orders/SaveOrder.srvscr`, then that script alone is returned.
 - A28: Given a script A26 would return, when the target also names a procedure `SaveOrder` in a script `Orders`, or a workspace-unique procedure `SaveOrder` in any script, then only that procedure is returned; when a script `Orders` exists without such a procedure, then nothing is returned (A7).
+- A29: Given a SQL-mode data source in the documented order — a `/* ... */` comment (on one line or several) or `--` comments at the top, then builder directives (`:DSN := ...;`, `:NULLASBLANK := true;`, each with or without an SSL comment, `/* ...;`, after it on its line), then its `:PARAMETERS` statement, any of the first two left out — when its target resolves, then the entry line is the `:PARAMETERS` line and the entry parameters are the names it declares, a default with a comma in its value (`sDay := Max(1, 2)`) counting as one; the same holds when the data source is open in the editor, and with a parameter renamed there and not saved, hover names the parameters the buffer declares.
 
 ## Rationale
 

@@ -34,6 +34,11 @@ When `:` fires with no context-aware match, the server returns **only**
 keyword completions — not procedures, variables, or snippets. The full
 inventory is reserved for explicit `Ctrl+Space` invocation. See issue #8.
 
+While a member name is typed (`Me:Coun`, `oMail:Su`), a request at the end
+of the name gets the member list its colon gave, and the editor narrows it
+by the letters typed. After a receiver nothing is known of (`oOther:Su`)
+it gets no items: nothing in the full inventory is a member.
+
 ### 2.2 Completion Types
 
 | Type | Count | Example | CompletionItemKind |
