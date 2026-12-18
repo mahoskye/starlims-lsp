@@ -51,7 +51,30 @@ func (w *WrapperHandler) Handle(context *glsp.Context) (r any, validMethod bool,
 	w.server.mu.Lock()
 	defer w.server.mu.Unlock()
 
+	// What leaves the server names an open document as the client spells
+	// it (client_spelling.go): the answer here, and what a handler sends on
+	// the way through the context it is given.
+	spelled := *context
+	spelled.Notify = w.server.notifyInClientSpelling(context.Notify)
+	r, validMethod, validParams, err = w.handle(&spelled)
+	if err == nil {
+		r = w.server.inClientSpelling(r)
+	}
+	return r, validMethod, validParams, err
+}
+
+// handle answers one message: the methods of LSP 3.17 and the server's own
+// here, every other through the wrapped handler.
+func (w *WrapperHandler) handle(context *glsp.Context) (r any, validMethod bool, validParams bool, err error) {
 	switch context.Method {
+	case protocol.MethodInitialize:
+		// The capabilities of LSP 3.17 are not in the params glsp decodes.
+		// A client that sends none of them, or params glsp will refuse,
+		// leaves this as it was.
+		var client clientCapabilities317
+		if json.Unmarshal(context.Params, &client) == nil {
+			w.server.inlayHintRefresh = client.Capabilities.Workspace.InlayHint.RefreshSupport
+		}
 	case protocol.MethodExit:
 		// glsp drops `exit` outside the initialized state, which is where
 		// a correct client sends it: after `shutdown`.

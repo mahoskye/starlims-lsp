@@ -256,8 +256,8 @@ func TestLiveResolver_OpenDocumentOverlay(t *testing.T) {
 	if len(res) != 1 {
 		t.Fatalf("expected 1 resolution, got %+v", res)
 	}
-	if res[0].Line != 6 {
-		t.Errorf("expected live-buffer line 6, got %d", res[0].Line)
+	if res[0].Range.Start.Line != 6 {
+		t.Errorf("expected live-buffer line 6, got %d", res[0].Range.Start.Line)
 	}
 	if res[0].Kind != providers.ResolvedProcedure {
 		t.Errorf("expected procedure kind, got %v", res[0].Kind)

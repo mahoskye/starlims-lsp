@@ -319,3 +319,105 @@ func TestByteOrderMark_RangeFormatKeepsTheFirstLinesIndentation(t *testing.T) {
 		}
 	}
 }
+
+// Completion with the caret before the mark. The request is read as one
+// at the place after the mark, and its items carried the text to insert
+// and no range: a client writes such an item at the caret, in front of
+// the mark, which pushes the mark into the file. Every item of such a
+// request names the place after the mark.
+// [spec feature.completion/A27]
+func TestByteOrderMark_CompletionBeforeIt(t *testing.T) {
+	const mark = "\uFEFF"
+	complete := func(uri, text string, at protocol.Position, typed bool) []protocol.CompletionItem {
+		t.Helper()
+		s := NewSSLServer()
+		openClientDoc(t, s, uri, text)
+		params := &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri}, Position: at,
+		}}
+		if typed {
+			colon := ":"
+			params.Context = &protocol.CompletionContext{TriggerKind: protocol.CompletionTriggerKindTriggerCharacter, TriggerCharacter: &colon}
+		}
+		result, err := s.handleCompletion(nopContext, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, _ := result.([]protocol.CompletionItem)
+		return items
+	}
+	before, after := protocol.Position{}, protocol.Position{Character: 1}
+	for name, doc := range map[string]struct{ uri, text string }{
+		"a script":                        {"file:///ws/Lab/Calc.ssl", ":DECLARE nLab;\nnLab := 1;\n"},
+		"a script that starts in comment": {"file:///ws/Lab/Calc.ssl", "/* Größe 😀;\n:DECLARE nLab;\n"},
+		"an empty script":                 {"file:///ws/Lab/Calc.ssl", ""},
+		"a class":                         {"file:///ws/Lab/Counter.ssl", ":CLASS Counter;\n:DECLARE nCount;\n"},
+		"a data source header":            {"file:///ws/Lab/Orders.ds", ":PARAMETERS nLab := 1;\nSELECT 1 FROM ORDERS WHERE LAB = @nLab\n"},
+		"an empty data source":            {"file:///ws/Lab/Orders.ds", ""},
+	} {
+		atMark := complete(doc.uri, mark+doc.text, before, false)
+		behind := complete(doc.uri, mark+doc.text, after, false)
+		plain := complete(doc.uri, doc.text, before, false)
+		if len(atMark) < 100 || len(atMark) != len(behind) || len(atMark) != len(plain) {
+			t.Errorf("%s: %d items before the mark, %d after it, %d without it (want the same list)", name, len(atMark), len(behind), len(plain))
+			continue
+		}
+		for i, item := range atMark {
+			edit, ok := item.TextEdit.(protocol.TextEdit)
+			if !ok || edit.Range.Start != after || edit.Range.End != after {
+				t.Errorf("%s: %s before the mark: want an edit at 0:1, got %+v", name, item.Label, item.TextEdit)
+				break
+			}
+			// The text is the one the same item inserts elsewhere.
+			if behind[i].Label != item.Label || behind[i].InsertText == nil || edit.NewText != *behind[i].InsertText {
+				t.Errorf("%s: %s before the mark writes %q, after it %v", name, item.Label, edit.NewText, behind[i].InsertText)
+				break
+			}
+			if got, want := applyProtocolEdits(mark+doc.text, []protocol.TextEdit{edit}), mark+edit.NewText+doc.text; got != want {
+				t.Errorf("%s: accepting %s gives %q, want %q", name, item.Label, got, want)
+				break
+			}
+		}
+		// After the mark the caret is where the text goes: no range, as
+		// in the same file without the mark.
+		for _, item := range behind {
+			if item.TextEdit != nil {
+				t.Errorf("%s: %s after the mark carries an edit %+v", name, item.Label, item.TextEdit)
+				break
+			}
+		}
+	}
+
+	// In the SQL of a data source that has no header nothing is offered,
+	// before the mark as after it.
+	for _, at := range []protocol.Position{before, after} {
+		if items := complete("file:///ws/Lab/Orders.ds", mark+"SELECT 1 FROM ORDERS\n", at, false); len(items) != 0 {
+			t.Errorf("SQL at %+v: want no items, got %d", at, len(items))
+		}
+	}
+
+	// A colon typed as the first character after the mark begins a
+	// keyword, and the keyword is written over that colon, not the mark.
+	text := mark + ":\nnLab := 1;\n"
+	typed := complete("file:///ws/Lab/Calc.ssl", text, protocol.Position{Character: 2}, true)
+	if len(typed) == 0 {
+		t.Fatalf("a colon typed after the mark: want the keywords, got nothing")
+	}
+	for _, item := range typed {
+		edit, ok := item.TextEdit.(protocol.TextEdit)
+		if !ok {
+			t.Fatalf("%s: no text edit", item.Label)
+		}
+		if got, want := applyProtocolEdits(text, []protocol.TextEdit{edit}), mark+item.Label+"\nnLab := 1;\n"; got != want {
+			t.Errorf("accepting %s gives %q, want %q", item.Label, got, want)
+			break
+		}
+	}
+	// Asked as typed at the mark itself, where no colon can stand: no
+	// item, and so none that is written over the mark.
+	for _, at := range []protocol.Position{before, after} {
+		if items := complete("file:///ws/Lab/Calc.ssl", text, at, true); len(items) != 0 {
+			t.Errorf("typed at %+v: want no items, got %d (%+v)", at, len(items), items[0].TextEdit)
+		}
+	}
+}

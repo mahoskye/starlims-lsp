@@ -6,6 +6,7 @@ package providers
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"starlims-lsp/internal/parser"
 )
@@ -35,6 +36,9 @@ const (
 	ClassMemberIncluded
 	// ClassMemberInherited is a member of an ancestor class.
 	ClassMemberInherited
+	// ClassMemberOfObject is a member the class of an object declares,
+	// offered after a variable that holds the object, outside the class.
+	ClassMemberOfObject
 )
 
 // ClassMemberSource is one file's contribution to a class's members.
@@ -76,7 +80,8 @@ func ClassMembersFromParse(procedures []parser.ProcedureInfo, variables []parser
 }
 
 // ClassFieldNames returns the names of the fields a class file declares,
-// in declaration order: what the workspace index keeps of them.
+// in declaration order.
+// API (no production caller): the names alone, exercised by the provider tests; the index keeps ClassFieldDecls.
 func ClassFieldNames(procedures []parser.ProcedureInfo, variables []parser.VariableInfo) []string {
 	var names []string
 	for _, m := range ClassMembersFromParse(procedures, variables) {
@@ -85,6 +90,37 @@ func ClassFieldNames(procedures []parser.ProcedureInfo, variables []parser.Varia
 		}
 	}
 	return names
+}
+
+// ClassFieldDecl is a field a class file declares and where its name
+// stands in the :DECLARE, in characters.
+type ClassFieldDecl struct {
+	Name  string
+	Range Range
+}
+
+// ClassFieldDecls returns the fields a class file declares, in declaration
+// order, each at its first declaration: what the workspace index keeps of
+// them, and where a jump to a field lands.
+func ClassFieldDecls(procedures []parser.ProcedureInfo, variables []parser.VariableInfo) []ClassFieldDecl {
+	var fields []ClassFieldDecl
+	seen := make(map[string]bool)
+	for _, v := range variables {
+		if v.Scope == parser.ScopeParameter || parser.FindProcedureAtLine(procedures, v.Line) != nil {
+			continue
+		}
+		key := strings.ToLower(v.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		start := Position{Line: v.Line - 1, Character: v.Column - 1}
+		fields = append(fields, ClassFieldDecl{Name: v.Name, Range: Range{
+			Start: start,
+			End:   Position{Line: start.Line, Character: start.Character + utf8.RuneCountInString(v.Name)},
+		}})
+	}
+	return fields
 }
 
 // GetUserClassMemberCompletions returns the completion items for `Me:`
@@ -119,6 +155,8 @@ func classMemberCompletion(src ClassMemberSource, m ClassMember) CompletionItem 
 		where = fmt.Sprintf("Procedure of the included script `%s`.", src.Name)
 	case ClassMemberInherited:
 		where = fmt.Sprintf("Inherited from `%s`.", src.Name)
+	case ClassMemberOfObject:
+		where = fmt.Sprintf("Declared in the class `%s`.", src.Name)
 	default:
 		where = fmt.Sprintf("Declared in this class (`%s`).", src.Name)
 	}

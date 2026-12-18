@@ -399,38 +399,17 @@ func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []p
 }
 
 // extractProcedureNameFromFirstArg extracts the target procedure name from a
-// DoProc/ExecFunction call whose first argument is a lone string literal
-// ("Name" or 'Name'). Dynamic names (variables, concatenations) return ""
-// — hints are only offered when the target is statically known (issue #46).
+// DoProc/ExecFunction call whose first argument is one string literal alone,
+// as every reader of call targets takes it (targetLiteral). Dynamic names
+// (variables, concatenations) return "": hints are only offered when the
+// target is statically known (issue #46).
 func extractProcedureNameFromFirstArg(tokens []lexer.Token, call FunctionCall) string {
 	idx := call.Arguments[0].TokenIndex
-	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenString {
+	if idx < 0 || idx >= len(tokens) {
 		return ""
 	}
-
-	// The string must be the whole argument: the next significant token has
-	// to be the separating comma (a concatenation like "A" + sName is not a
-	// static target).
-	for j := idx + 1; j < len(tokens); j++ {
-		next := tokens[j]
-		if next.Type == lexer.TokenWhitespace || next.Type == lexer.TokenComment {
-			continue
-		}
-		if next.Type == lexer.TokenPunctuation && next.Text == "," {
-			break
-		}
-		return ""
-	}
-
-	text := tokens[idx].Text
-	if len(text) < 2 {
-		return ""
-	}
-	quote := text[0]
-	if (quote != '"' && quote != '\'') || text[len(text)-1] != quote {
-		return ""
-	}
-	return text[1 : len(text)-1]
+	name, _ := targetLiteral(tokens, idx)
+	return name
 }
 
 // generateArrayParamHints hints the elements of a DoProc/ExecFunction

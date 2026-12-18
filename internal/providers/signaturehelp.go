@@ -132,50 +132,78 @@ func GetSignatureHelpWithProcedures(tokens []lexer.Token, procedures []parser.Pr
 
 	// Find the call context from tokens: a function call `Foo(...)` or a
 	// built-in class instantiation `Email{...}` (issue #40).
-	funcName, activeParam, isConstructor := findFunctionContextFromTokens(tokens, line, column)
-	if funcName == "" {
+	call := callContextAt(tokens, line, column)
+	if call.name == "" {
 		return nil
 	}
 
-	if isConstructor {
-		return buildConstructorSignatureHelp(funcName, activeParam)
+	if call.constructor {
+		return buildConstructorSignatureHelp(call.name, call.activeParam)
 	}
 
 	// First, try to find in built-in functions
-	if sig, ok := constants.GetFunctionSignature(funcName); ok {
-		return functionSignatureHelp(sig, activeParam)
+	if sig, ok := constants.GetFunctionSignature(call.name); ok {
+		return functionSignatureHelp(sig, call.activeParam)
 	}
 
 	return nil
 }
 
+// callContext is the innermost call around a cursor.
+type callContext struct {
+	// name is the function called, or the built-in class made; "" when
+	// there is no call, or it is one no signature is known for.
+	name string
+	// activeParam is the argument the cursor is in, counted by commas.
+	activeParam int
+	// constructor is set for a built-in class instantiation (`Email{...}`).
+	constructor bool
+	// enclosed is set when the cursor is inside a call's parentheses or a
+	// class's braces, whether or not the callee has a signature.
+	enclosed bool
+}
+
+// callContextAt finds the innermost call around a 1-based line and column.
+//
+// The lexer keeps a code block (`{|params| body}`) as one token, so a call
+// inside one is invisible in tokens: in `AEval(aRows, {|x| SubStr(x, 1)})`
+// the cursor in `SubStr` answered for `AEval`. The body of every block
+// around the cursor is therefore read first, the innermost block first
+// (codeBlocksAt, the reading the diagnostics and hover use), and the code
+// outside only when the cursor is in no call there. A block's parameter
+// list is not part of its body: its commas separate no arguments, and a
+// cursor in it is in the code around the block.
+func callContextAt(tokens []lexer.Token, line, column int) callContext {
+	blocks := codeBlocksAt(tokens, line, column)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if call := findFunctionContextFromTokens(blocks[i].body(), line, column); call.enclosed {
+			return call
+		}
+	}
+	return findFunctionContextFromTokens(tokens, line, column)
+}
+
 // findFunctionContextFromTokens finds the enclosing call context using
-// tokens. It returns the callee name, the active (comma-counted) parameter
-// index, and whether the context is a built-in class instantiation
-// (`Email{...}`) rather than a function call.
-func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (string, int, bool) {
+// tokens: the callee name, the active (comma-counted) parameter index, and
+// whether the context is a built-in class instantiation (`Email{...}`)
+// rather than a function call.
+func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) callContext {
 	// Find the token index at the current position. The token's extent is
 	// counted in runes, like the column: a byte count overshoots a string
 	// holding non-ASCII text, and the comma after it was then missed
-	// (issue #379).
-	currentIdx := -1
+	// (issue #379). A cursor before every token (in the parameter list of
+	// a code block, when tokens are its body) has none: nothing here is
+	// around it.
+	currentIdx := len(tokens) - 1
 	for i, token := range tokens {
 		if token.Line == line && column >= token.Column && column <= token.Column+token.RuneLen() {
 			currentIdx = i
 			break
 		}
-		if token.Line == line && token.Column > column {
+		if token.Line > line || (token.Line == line && token.Column > column) {
 			currentIdx = i - 1
 			break
 		}
-		if token.Line > line {
-			currentIdx = i - 1
-			break
-		}
-	}
-
-	if currentIdx < 0 {
-		currentIdx = len(tokens) - 1
 	}
 
 	// Scan backwards to find the enclosing call context
@@ -207,18 +235,20 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 				bracketDepth--
 			case "(":
 				if parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
-					// Found the opening paren, look for the function name before it
-					for j := i - 1; j >= 0; j-- {
-						prev := tokens[j]
-						if prev.Type == lexer.TokenWhitespace || prev.Type == lexer.TokenComment {
-							continue
-						}
-						if prev.Type == lexer.TokenIdentifier {
-							return prev.Text, commaCount, false
-						}
-						break
+					// The opening parenthesis around the cursor: what
+					// stands before it says what it opens.
+					switch name, kind := calleeBefore(tokens, i); kind {
+					case calleeFunction:
+						return callContext{name: name, activeParam: commaCount, enclosed: true}
+					case calleeMember:
+						// A member call is the innermost call, and no
+						// signature is known for it.
+						return callContext{enclosed: true}
 					}
-					return "", 0, false
+					// Parentheses that group an expression are no call:
+					// the search goes on in the code around them.
+					commaCount = 0
+					continue
 				}
 				parenDepth--
 			case "}":
@@ -235,7 +265,7 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 							continue
 						}
 						if prev.Type == lexer.TokenIdentifier && constants.IsSSLClass(prev.Text) {
-							return prev.Text, commaCount, true
+							return callContext{name: prev.Text, activeParam: commaCount, constructor: true, enclosed: true}
 						}
 						break
 					}
@@ -253,5 +283,53 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) (stri
 		}
 	}
 
-	return "", 0, false
+	return callContext{}
+}
+
+// What an opening parenthesis follows.
+const (
+	// calleeNone: nothing that can be called. The parentheses group an
+	// expression (`(nA + nB) * 2`, `:IF (bDone)`).
+	calleeNone = iota
+	// calleeFunction: a name on its own, called as a function.
+	calleeFunction
+	// calleeMember: a name after a member colon (`sName:Replace(`).
+	calleeMember
+)
+
+// calleeBefore says what the opening parenthesis at index open follows,
+// and the function's name when it is one.
+//
+// A member call is not the built-in function of its name: `sName:Replace(`
+// calls whatever the object in sName has under that name, and the server
+// holds no parameter list for any member. The name was looked up among the
+// functions all the same, and `Replace(sSource, ...)` was shown for it.
+func calleeBefore(tokens []lexer.Token, open int) (string, int) {
+	at := previousSignificantTokenIndex(tokens, open-1)
+	if at < 0 {
+		return "", calleeNone
+	}
+	switch callee := tokens[at]; callee.Type {
+	case lexer.TokenIdentifier:
+		if colon := previousSignificantTokenIndex(tokens, at-1); colon >= 0 &&
+			tokens[colon].Type == lexer.TokenPunctuation && tokens[colon].Text == ":" {
+			return "", calleeMember
+		}
+		return callee.Text, calleeFunction
+	case lexer.TokenKeyword:
+		// Directly after a string or a `}` the lexer reads the colon and
+		// the member name as one token, shaped like a keyword
+		// (`"abc":Replace(`, `Email{}:Send(`). So it does a word after a
+		// colon that is no keyword of the language.
+		if at > 0 {
+			before := tokens[at-1]
+			if before.Type == lexer.TokenString || (before.Type == lexer.TokenPunctuation && before.Text == "}") {
+				return "", calleeMember
+			}
+		}
+		if !constants.IsKeyword(strings.ToUpper(strings.TrimPrefix(callee.Text, ":"))) {
+			return "", calleeMember
+		}
+	}
+	return "", calleeNone
 }

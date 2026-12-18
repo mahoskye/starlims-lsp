@@ -1487,6 +1487,44 @@ func TestHandleSignatureHelp_NonASCIIStringArgument(t *testing.T) {
 	}
 }
 
+// [spec feature.signature_help/A13] [spec feature.signature_help/A14] —
+// over LSP: a call in the body of a code block is the innermost call,
+// with CR LF line ends and a character of two UTF-16 units before it, and
+// a member call there has no signature.
+func TestHandleSignatureHelp_InsideACodeBlock(t *testing.T) {
+	for _, tc := range []struct {
+		line, after string
+		want        string
+		active      uint32
+	}{
+		{"AEval(aRows, {|x| \"😀, \" + SubStr(x, 1)});", "SubStr(x, ", "SubStr(", 1},
+		{"AEval(aRows, {|x| \"😀, \" + SubStr(x, 1)});", "SubStr(x, 1)", "AEval(", 1},
+		{"AEval(aRows, {|x, y| \"😀\" + x});", "{|x, ", "AEval(", 1},
+		{"fn := {|x| \"😀\" + x:Left(1, 2)};", "Left(1, ", "", 0},
+	} {
+		text := ":PROCEDURE Main;\r\n\t:DECLARE aRows, fn;\r\n\t" + tc.line + "\r\n:ENDPROC;\r\n"
+		s := newTestServerWithDocument(text)
+		help, err := s.handleSignatureHelp(nil, &protocol.SignatureHelpParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+				Position:     positionAt(text, strings.Index(text, tc.after)+len(tc.after)),
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.line, err)
+		}
+		if tc.want == "" {
+			if help != nil {
+				t.Errorf("after %q: want no signature, got %s", tc.after, help.Signatures[0].Label)
+			}
+			continue
+		}
+		if help == nil || !strings.HasPrefix(help.Signatures[0].Label, tc.want) || help.ActiveParameter == nil || *help.ActiveParameter != tc.active {
+			t.Errorf("after %q: want %s with parameter %d, got %+v", tc.after, tc.want, tc.active, help)
+		}
+	}
+}
+
 // [spec feature.hover/A26] — issue #379 over LSP: every character of
 // `?sId?` hovers, and its neighbours do not, whatever stands before it in
 // the string.

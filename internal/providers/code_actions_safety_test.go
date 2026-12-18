@@ -152,48 +152,102 @@ func TestCodeActions_SizeFindingSuppressedForTheFile(t *testing.T) {
 }
 
 // A comment between `/*@private;` and its `:PROCEDURE` makes the procedure
-// public. For a problem on that line the fix suppresses for the file.
+// public. For a problem on that line the fix writes its comment above the
+// annotation, which covers the procedure line from there.
 // [spec feature.code_actions/A14]
 func TestCodeActions_SuppressKeepsVisibilityAnnotationAttached(t *testing.T) {
-	for _, annotation := range []string{"/*@private;", "/*@protected;"} {
-		src := ":PROCEDURE Pub;\n:RETURN DoProc(\"Hidden\", {1});\n:ENDPROC;\n\n" +
-			annotation + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+	suppressions := func(t *testing.T, src string) ([]CodeAction, DiagnosticOptions) {
+		t.Helper()
 		opts := allDiagnosticOptions()
 		_, diags := diagWithCode(t, src, opts, CodeKeywordUppercase)
-		var suppress []CodeAction
-		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
+		var first []Diagnostic
+		for _, d := range diags {
+			if d.Code == CodeKeywordUppercase {
+				first = append(first, d)
+				break
+			}
+		}
+		var out []CodeAction
+		for _, a := range GetCodeActions(src, nil, nil, nil, first, first[0].Range, CodeActionContext{}, false) {
 			if strings.HasPrefix(a.Title, "Suppress '"+CodeKeywordUppercase+"'") {
-				suppress = append(suppress, a)
+				out = append(out, a)
 			}
 		}
-		if len(suppress) != 1 || suppress[0].Title != "Suppress '"+CodeKeywordUppercase+"' in this file" {
-			t.Fatalf("%s: want one suppression, for the file, got %+v", annotation, suppress)
-		}
-		updated := applyProviderEdits(t, src, suppress[0].Edits)
-		if !strings.Contains(updated, annotation+"\n:procedure Hidden;") {
-			t.Errorf("%s: the annotation no longer stands directly before its procedure:\n%s", annotation, updated)
-		}
-		after := GetDiagnostics(updated, opts)
-		for _, code := range []string{CodeKeywordUppercase, CodeVisibilityAnnotation} {
-			if got := diagsWithCode(after, code); len(got) != 0 {
-				t.Errorf("%s: %s after the fix: %+v", annotation, code, got)
+		return out, opts
+	}
+	const lineTitle = "Suppress '" + CodeKeywordUppercase + "' on this line"
+	const comment = "/* @ssl-disable-next-line " + CodeKeywordUppercase + ";"
+
+	// The second lower-case keyword, `:endproc`, is the same problem on
+	// another line: the fix must leave it reported.
+	tests := []struct {
+		name, src, want string
+	}{
+		{"private", ":PROCEDURE Pub;\n:RETURN DoProc(\"Hidden\", {1});\n:ENDPROC;\n\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"\n\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+		{"protected", "/*@protected;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			comment + "\n/*@protected;\n:procedure Hidden;\n"},
+		{"a header comment above the annotation", "/* Returns its argument;\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"/* Returns its argument;\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+		{"indented", "\t/*@private;\n\t:procedure Hidden;\n\t:PARAMETERS a;\n\t:RETURN a;\n\t:endproc;\n",
+			"\t" + comment + "\n\t/*@private;\n\t:procedure Hidden;\n"},
+		{"CR LF", "/*@private;\r\n:procedure Hidden;\r\n:PARAMETERS a;\r\n:RETURN a;\r\n:endproc;\r\n",
+			comment + "\r\n/*@private;\r\n:procedure Hidden;\r\n"},
+		{"merged into the comment already above the annotation", "/* @ssl-disable-next-line max_params_warning -- by design;\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"/* @ssl-disable-next-line max_params_warning, " + CodeKeywordUppercase + " -- by design;\n/*@private;\n:procedure Hidden;\n"},
+		{"in a class file, where the annotation has no effect", ":CLASS Box;\n\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			":CLASS Box;\n\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			suppress, opts := suppressions(t, tc.src)
+			if len(suppress) != 1 || suppress[0].Title != lineTitle {
+				t.Fatalf("want one suppression, for the line, got %+v", suppress)
 			}
+			updated := applyProviderEdits(t, tc.src, suppress[0].Edits)
+			if !strings.Contains(updated, tc.want) {
+				t.Errorf("want %q in the text, got:\n%q", tc.want, updated)
+			}
+			before, after := GetDiagnostics(tc.src, opts), GetDiagnostics(updated, opts)
+			if got := diagsWithCode(after, CodeKeywordUppercase); len(got) != 1 || !strings.Contains(strings.Split(updated, "\n")[got[0].Range.Start.Line], ":endproc") {
+				t.Errorf("want the one %s on the `:endproc` line left, got %+v", CodeKeywordUppercase, got)
+			}
+			if b, a := len(diagsWithCode(before, CodeVisibilityAnnotation)), len(diagsWithCode(after, CodeVisibilityAnnotation)); a != b {
+				t.Errorf("%s: %d before the fix, %d after", CodeVisibilityAnnotation, b, a)
+			}
+			// Asked again there is nothing left to suppress on that line.
+			for _, d := range after {
+				if d.Code == CodeKeywordUppercase && d.Range.Start.Line != strings.Count(updated, "\n")-1 {
+					t.Errorf("still reported on line %d", d.Range.Start.Line)
+				}
+			}
+		})
+	}
+
+	// With no annotation directly above the line the comment goes directly
+	// above the `:PROCEDURE`: an ordinary comment, and an annotation a blank
+	// line away, which is detached already.
+	for _, above := range []string{"/* Returns its argument;", "/*@private;\n", "/*@Private;"} {
+		src := above + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+		suppress, _ := suppressions(t, src)
+		if len(suppress) != 1 || suppress[0].Title != lineTitle {
+			t.Fatalf("above %q: want the line form of the suppression, got %+v", above, suppress)
+		}
+		if updated := applyProviderEdits(t, src, suppress[0].Edits); !strings.Contains(updated, above+"\n"+comment+"\n:procedure Hidden;") {
+			t.Errorf("above %q: want the comment directly above the procedure, got:\n%q", above, updated)
 		}
 	}
 
-	// With no annotation in force above the line, the fix is the line form:
-	// an ordinary comment, an annotation a blank line away, and an
-	// annotation in a class file, where it has no effect.
-	for _, above := range []string{"/* Returns its argument;", "/*@private;\n", ":CLASS Box;\n\n/*@private;"} {
-		src := above + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
-		_, diags := diagWithCode(t, src, allDiagnosticOptions(), CodeKeywordUppercase)
-		found := false
-		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
-			found = found || a.Title == "Suppress '"+CodeKeywordUppercase+"' on this line"
-		}
-		if !found {
-			t.Errorf("above %q: want the line form of the suppression", above)
-		}
+	// An annotation that shares its line with code has no line of its own
+	// to write above: the fix is the form for the file, which moves nothing.
+	shared := ":DECLARE nA; /*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+	suppress, opts := suppressions(t, shared)
+	if len(suppress) != 1 || suppress[0].Title != "Suppress '"+CodeKeywordUppercase+"' in this file" {
+		t.Fatalf("annotation sharing its line: want the file form, got %+v", suppress)
+	}
+	updated := applyProviderEdits(t, shared, suppress[0].Edits)
+	if !strings.Contains(updated, "/*@private;\n:procedure Hidden;") || len(diagsWithCode(GetDiagnostics(updated, opts), CodeKeywordUppercase)) != 0 {
+		t.Errorf("annotation sharing its line: got\n%q", updated)
 	}
 }
 

@@ -837,21 +837,31 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 	if d.Code == CodeScriptSizeCeiling || d.Code == CodeScriptSizeReview {
 		return fileForm()
 	}
-	// Nor can a comment precede a `:PROCEDURE` line that has its
-	// visibility annotation above it: `/*@private;` takes effect only on
-	// the line immediately before, and a comment put between the two
-	// leaves the procedure public (diag.visibility_annotation). In a class
-	// file the annotation has no effect, so there is nothing to keep.
+	// The comment goes on a line of its own above `anchor`, the line the
+	// problem is on. A `:PROCEDURE` line with a visibility annotation
+	// directly above it is the exception: `/*@private;` takes effect only
+	// on the line immediately before its procedure, and a comment put
+	// between the two leaves the procedure public
+	// (diag.visibility_annotation). There the comment goes above the
+	// annotation, from where it covers the procedure line too
+	// (annotatedProcedureLine).
+	anchor := line
 	for i, t := range tokens {
-		if t.Type != lexer.TokenComment || t.Line != line || hasClassDeclaration(tokens) {
+		if t.Type != lexer.TokenComment || t.Line != line {
 			continue
 		}
 		if _, ok := parser.ParseVisibilityAnnotation(t.Text); !ok {
 			continue
 		}
-		if attach, _ := parser.VisibilityAnnotationAttachment(tokens, i); attach == parser.AnnotationAttached {
+		if attach, _ := parser.VisibilityAnnotationAttachment(tokens, i); attach != parser.AnnotationAttached {
+			continue
+		}
+		// An annotation that shares its line with code has no line of
+		// its own to write above; the form for the file moves nothing.
+		if !firstOnItsLine(tokens, i) {
 			return fileForm()
 		}
+		anchor = t.Line - 1
 	}
 
 	// Never inject `/* @ssl-disable-next-line ...;` on an interior line of a
@@ -865,7 +875,7 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 		}
 		startLine := t.Line - 1
 		rawEndLine := startLine + strings.Count(t.Text, "\n")
-		if startLine < line && line <= rawEndLine {
+		if startLine < anchor && anchor <= rawEndLine {
 			// A code block is code, and a rule can report a line inside
 			// it; the comment cannot stand there, so the fix is the form
 			// for the whole file (feature.code_actions A15).
@@ -877,13 +887,13 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 	}
 
 	// Check if the immediately preceding line already carries a @ssl-disable-next-line comment.
-	if line > 0 {
+	if anchor > 0 {
 		for _, t := range tokens {
 			if t.Type != lexer.TokenComment {
 				continue
 			}
 			extraLines := strings.Count(t.Text, "\n")
-			if t.Line+extraLines != line {
+			if t.Line+extraLines != anchor {
 				continue
 			}
 			idx := strings.Index(t.Text, "@ssl-disable-next-line")
@@ -930,8 +940,8 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 		}
 	}
 
-	indent := leadingWhitespace(lines[line])
-	pos := Position{Line: line, Character: 0}
+	indent := leadingWhitespace(lines[anchor])
+	pos := Position{Line: anchor, Character: 0}
 	return CodeAction{
 		Title:       fmt.Sprintf("Suppress '%s' on this line", d.Code),
 		Kind:        CodeActionKindQuickFix,
@@ -942,6 +952,20 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 			NewText: fmt.Sprintf("%s/* @ssl-disable-next-line %s;%s", indent, d.Code, docEOL),
 		}},
 	}, true
+}
+
+// firstOnItsLine reports whether only white space stands before tokens[idx]
+// on the line it starts on.
+func firstOnItsLine(tokens []lexer.Token, idx int) bool {
+	for j := idx - 1; j >= 0; j-- {
+		if tokens[j].Type != lexer.TokenWhitespace {
+			return false
+		}
+		if strings.Contains(tokens[j].Text, "\n") {
+			return true
+		}
+	}
+	return true
 }
 
 func hasClassDeclaration(tokens []lexer.Token) bool {

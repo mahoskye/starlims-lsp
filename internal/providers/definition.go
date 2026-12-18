@@ -24,10 +24,12 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 		return loc
 	}
 
-	// A word inside a comment or a non-dispatch string is prose, not a
-	// symbol use; dispatch strings were handled above (issue #255).
+	// A word inside a comment or a string is prose, not a symbol use
+	// (issue #255). Dispatch strings were handled above; the other use a
+	// string holds is the variable of a `?name?` placeholder.
 	tokens := lexer.NewLexer(text).Tokenize()
-	if cursorInText(tokens, line, column) {
+	use, inText := useInText(tokens, text, line, column)
+	if inText && (use == nil || use.role != parser.RoleVariable) {
 		return nil
 	}
 
@@ -44,6 +46,11 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 	// variable named sName, and a variable jumped to a like-named
 	// procedure because procedures were searched first.
 	cursorRole := roleAtTextPosition(text, line, column)
+	if use != nil {
+		// The tree does not look into a string: a placeholder's name is
+		// a variable.
+		cursorRole = use.role
+	}
 	if cursorRole == parser.RoleMember {
 		// A property or method belongs to the receiver's type, which is
 		// not resolved here; jumping to a like-named local would be a
@@ -225,6 +232,11 @@ func findReferenceOccurrences(tokens []lexer.Token, text string, line, column in
 	word := strings.ToLower(lexer.GetWordAtPosition(text, line, column))
 	startCol, ok := wordStartColumn(text, line, column)
 	if word == "" || !ok {
+		return set
+	}
+	// A word in a comment or in the text of a string is not a use of the
+	// symbol it spells, so nothing is asked about from there.
+	if use, inText := useInText(tokens, text, line, column); inText && use == nil {
 		return set
 	}
 
@@ -424,16 +436,17 @@ func wordStartColumn(text string, line, column int) (int, bool) {
 // whole string content (a string merely mentioning the name is not a call).
 func isDispatchTargetMatch(tokens []lexer.Token, stringIdx, matchOffset, matchLen int) bool {
 	tok := tokens[stringIdx]
-	runes := []rune(tok.Text)
 
-	// Properly quoted, non-empty string ("..." or '...'); bracket strings are
-	// not legal dispatch syntax.
-	if len(runes) < 3 || (runes[0] != '"' && runes[0] != '\'') || runes[len(runes)-1] != runes[0] {
+	// One string literal alone, as the cross-file readers take it
+	// (targetLiteral): a bracket string is a target, a piece of a
+	// concatenation is not.
+	content, ok := targetLiteral(tokens, stringIdx)
+	if !ok {
 		return false
 	}
 
 	// The match must be the entire string content.
-	if matchOffset != tok.Offset+1 || matchLen != len(runes)-2 {
+	if matchOffset != tok.Offset+1 || matchLen != utf8.RuneCountInString(content) {
 		return false
 	}
 
@@ -548,10 +561,16 @@ func symbolFamily(role parser.IdentifierRole) int {
 // variable, a declared name, or a class name never names the file's
 // procedure of the same spelling (issue #255). Neither do the letters of
 // a keyword, literal or operator token, which are unclassified only
-// because they are not an identifier at all (issue #378).
+// because they are not an identifier at all (issue #378), nor does a word
+// of a comment or of a string that is no dispatch target.
 func CursorMayNameProcedure(text string, line, column int) bool {
-	if wordInKeywordOrOperatorToken(lexer.NewLexer(text).Tokenize(), text, line, column) {
+	tokens := lexer.NewLexer(text).Tokenize()
+	if wordInKeywordOrOperatorToken(tokens, text, line, column) {
 		return false
+	}
+	// In a comment or a string only a dispatch target names a procedure.
+	if use, inText := useInText(tokens, text, line, column); inText {
+		return use != nil && symbolFamily(use.role) == familyProcedure
 	}
 	switch roleAtTextPosition(text, line, column) {
 	case parser.RoleUnclassified, parser.RoleProcedureName, parser.RoleCall:

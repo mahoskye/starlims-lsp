@@ -195,9 +195,10 @@ func TestDataSourceParameter_RenameToANameInUseIsRefused(t *testing.T) {
 	}
 }
 
-// positionAt is the LSP position of a byte offset in text.
+// positionAt is the LSP position of a byte offset in text. A line ends
+// with LF, with CR LF, or with CR alone.
 func positionAt(text string, offset int) protocol.Position {
-	before := text[:offset]
+	before := strings.ReplaceAll(strings.ReplaceAll(text[:offset], "\r\n", "\n"), "\r", "\n")
 	line := strings.Count(before, "\n")
 	col := before[strings.LastIndex(before, "\n")+1:]
 	return protocol.Position{Line: uint32(line), Character: uint32(len(utf16.Encode([]rune(col))))}

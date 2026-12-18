@@ -26,6 +26,10 @@ config:
   - ssl.format.sql.detectSQLStrings
 tests:
   - internal/providers/formatting_test.go
+  - internal/providers/formatting_qa036_test.go
+  - internal/providers/formatting_range_pasted_test.go
+  - internal/providers/formatting_sql_variable_test.go
+  - internal/providers/sql_detection_shape_test.go
   - internal/providers/sql_formatter_test.go
   - internal/server/server_test.go
   - internal/server/handler_test.go
@@ -151,6 +155,21 @@ history:
       ends at the start of a line ends with the line before it (A18):
       selecting whole lines sends that, and the line after them was
       formatted too.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Four changes. Formatting no longer cuts a call chain in two where
+      the member on the continued line is named like a keyword (A19):
+      `nPick := oRandom` / `:Next(10);` came back as two statements. With
+      detection on, a string must read as a statement throughout, and not
+      only start like one (A20). By default a query held in a variable
+      that is used for nothing but a SQL function is formatted (A21; A17
+      said every string in a variable is left alone, and now excepts
+      this one). And Format Selection indents code pasted into a block
+      flush left (A16): the first line kept its place whatever it was, so
+      a pasted body stayed at the margin. A first line that is indented
+      as its block asks for, or more, is laid out exactly as before, and
+      so is a line in a block whose other statements are flush left too.
 issues: ["#325"]
 ---
 
@@ -188,10 +207,21 @@ not restate them.
   text: they neither set nor take the base indentation. The range's lines
   are laid out from the block depth they have in the document, so an
   `:ENDIF;` in the range, or a statement after it, steps back out of a
-  block that opened above the range. The first line keeps its place: what
-  it is indented beyond its depth is the base indentation, and when it is
-  indented less than its depth the later lines are laid out from where it
-  is. Because the range
+  block that opened above the range. A first line that is indented as the
+  body of its block, or more, keeps its place: what it is indented beyond
+  its depth is the base indentation. A first line indented less than the
+  body of its block is code that was pasted or typed there without its
+  indentation, and is laid out as that body, one level in from the line
+  that opens the block (a line that closes or divides a block goes level
+  with the line it pairs with). The document may show that the block is
+  not written that way, and then the line is not pushed in past its
+  neighbours: where the nearest other statement of the block, above the
+  range or else below it, is itself indented less than the body, the line
+  goes level with that statement; and where the block has no other
+  statement and its opening line is not indented in from the block around
+  it, the line keeps its place. A first line outside any block keeps its
+  place. The later lines are laid out from where the first line is put
+  (A16). Because the range
   is formatted dedented, its width budgets (`ssl.format.maxLineLength`
   and the SQL engine's) are narrowed by the base indentation, so it packs
   lines as a full format does. Like a document (A6), a range is formatted
@@ -209,9 +239,17 @@ not restate them.
 - The formatter is token-based: comment content and non-SQL string content
   are preserved byte-for-byte; only whitespace, layout, and configured
   canonicalizations change.
+- A statement is never cut in two, and two are never joined: formatting
+  adds a `;` only where a statement had lost its own. A member named like
+  a keyword on a continued line (`oRandom` / `:Next(10)`) is read as the
+  member it is where the code after it shows it, and stays in its
+  statement (A19; fmt.semicolon_enforcement says how it is told from a
+  keyword).
 - Embedded SQL hand-off: string literals that are the SQL argument of known
-  SQL functions — and, when `ssl.format.sql.detectSQLStrings` is on, any
-  standalone string structurally recognized as SQL — are delegated to the
+  SQL functions, the one value of a variable that is used for nothing but
+  such an argument (A21) — and, when `ssl.format.sql.detectSQLStrings` is
+  on, any standalone string that reads as a SQL statement (A20) — are
+  delegated to the
   SQL formatter under the `ssl.format.sql.*` options. Strings not
   recognized as SQL MUST pass through unchanged. With `detectSQLStrings`
   off, which is the default, standalone strings are never touched but
@@ -265,7 +303,7 @@ not restate them.
 - A4: Given `SQLExecute("select ... from ...")` or an overflowing standalone SQL string with detection on, when formatted, then the string is reformatted by the SQL formatter per `ssl.format.sql.*`; and given a plain-English string, it MUST NOT be treated as SQL.
 - A5: Given `ssl.format.sql.enabled: false`, when a document with SQL strings is formatted, then no string literal content changes.
 - A6: Given the output of a previous format run under the same options, when formatted again, then the result is byte-identical.
-- A7: Given `ssl.format.sql.detectSQLStrings: false`, when formatted, then standalone SQL-looking strings pass through unchanged while the SQL argument of a known SQL function is still formatted.
+- A7: Given `ssl.format.sql.detectSQLStrings: false`, when formatted, then standalone SQL-looking strings pass through unchanged (but for the one A21 follows to a SQL function) while the SQL argument of a known SQL function is still formatted.
 - A8: Given different `ssl.format.*` option values (e.g. indentStyle tab vs space), when the same document is formatted under each, then the outputs differ accordingly — the configured options are honored.
 - A9: Given a data-source document whose content is SQL-mode (plain SQL or directives-then-SQL), when document or range formatting is requested, then no edits are returned; given an SSL-mode data source, formatting proceeds normally.
 - A10: Given a document with CRLF line endings, when formatted, then every line break outside a string literal and a `:REGION` body is LF, those inside a comment included, and a second format is byte-identical; a string literal no SQL formatting applies to is byte-identical to the input, its CR LF included, also inside a code block; and a string the SQL formatter lays out again has LF throughout, in a `--` comment and a `/* */` comment too, but for a quoted SQL literal, which keeps its CR LF.
@@ -274,9 +312,12 @@ not restate them.
 - A13: Given a range whose first or last line lies inside a multi-line comment or string literal, when range formatting runs, then the edit is widened to cover the whole token and the token's text is byte-identical in the result — no `;` or spacing change is ever written inside it (issue #258), and re-applying the base indentation never indents its interior lines (issue #325).
 - A14: Given the output of a full format of code that validates without errors, when any one of its lines is range-formatted under the same options, then the result is unchanged — and a range whose formatting does not converge is declined with no edit (issue #325).
 - A15: Given a statement that leaves a bracket open before its `;`, when a range on its lines is formatted, then the edit ends with that statement and does not reach the statements after it; a line after the `;` is range-formatted as a statement of its own; and a full format keeps the indentation of the statements after it (issue #375).
-- A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; and given a first line indented less than its depth, then it stays where it is and the closers after it step out from there.
-- A17: Given default settings and a string that no SQL function takes (assigned to a variable, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
+- A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; given statements pasted flush left into an indented block (the body `nB:=1;` at the margin between an `:IF bA;` and its `:ENDIF;` that are one level in) and a range on them, then they are indented as the block's body, one level in from the line that opens the block, and in a formatted document the result is what a full format gives; given a first line indented as its block's body or more, then it is laid out exactly as before this criterion changed; and given a block whose nearest other statement is flush left too, or a block with no other statement under an opening line that is not indented either, then the first line stays where it is and the closers after it step out from there.
+- A17: Given default settings and a string that no SQL function takes (assigned to a variable that is used for anything else than a SQL function's SQL argument, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
 - A18: Given a range that ends at character 0 of a line after its first (lines 2 and 3 selected as `2:0` to `4:0`), when range formatting runs, then the edit ends on the line before that one and the line the range ends on is unchanged; given the same range ending one character into that line, then the line is formatted.
+- A19: Given a call chain continued on the next line with a member named like a keyword (`nPick := oRandom` / `:Next(10);`, `sText := oErr` / `:Error:Message;`, `oOpt` / `:Default := 5;`), when the document or a range on it is formatted, then it is still one statement: no `;` is added before the member, the member keeps its casing and no space is put before its `(`, and the lines after it keep their indentation; and given a statement that lost its `;` before a keyword line (`nA := 1` / `:ENDIF;`, `nA := nB` / `:RETURN nA;`), then the `;` is still added (fmt.semicolon_enforcement).
+- A20: Given `ssl.format.sql.detectSQLStrings: true` and a string that no SQL function takes, when formatted, then an everyday message that starts with a SQL verb ("Select one from the list", "Update the sample status and save the record before closing the window", "Delete from the list every sample that has been reported"), written on one line or over several, is byte-identical; and a query (`SELECT … FROM`, `INSERT INTO`, `UPDATE … SET`, `DELETE FROM`, and the other statements fmt.sql_in_strings names) in the same place is laid out exactly as it is when a SQL function takes it.
+- A21: Given default settings and a variable that is declared with `:DECLARE` in its procedure, assigned once there by `name := "literal";`, and used nowhere else than as the whole SQL argument of a SQL function (`sSQL := "select …";` then `SQLExecute(sSQL)`), when the document, or a range on the assignment, is formatted, then the string is formatted as that function's argument is; and given the same variable assigned twice or added to, joined to more text, passed to another function or to a method, returned, tested, a parameter, `:PUBLIC`, not declared in the procedure, or named in another string, code block or procedure that does not declare it, then the string is byte-identical.
 
 ## Rationale
 

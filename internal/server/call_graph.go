@@ -213,7 +213,7 @@ func (s *SSLServer) indexedGraphFile(fs *FileSymbols) graphFile {
 		regions:      fs.Regions,
 		classSites:   fs.ClassSites,
 	}
-	if fs.HasAstral || s.documents.HasMark(fs.URI) {
+	if fs.HasAstral || s.documents.HasMark(fs.URI) || s.markOnDisk(fs.URI) {
 		f.mapper = s.mapperFor(fs.URI, s.documentText(fs.URI))
 	}
 	for _, p := range fs.Procedures {
@@ -237,6 +237,10 @@ func (s *SSLServer) indexedGraphFile(fs *FileSymbols) graphFile {
 func procedureID(uri, name string) string {
 	return uri + "#" + strings.ToLower(name)
 }
+
+// unresolvedIDPrefix starts the id of a node for a target that resolved to
+// nothing.
+const unresolvedIDPrefix = "unresolved:"
 
 type callGraph struct {
 	s     *SSLServer
@@ -536,7 +540,7 @@ func (g *callGraph) unresolved(f graphFile, site providers.CallSite) string {
 	var id string
 	switch {
 	case site.Kind == providers.CallDispatch && !strings.Contains(site.Raw, "."):
-		id = "unresolved:" + procedureID(f.uri, site.Raw)
+		id = unresolvedIDPrefix + procedureID(f.uri, site.Raw)
 	case site.Kind == providers.CallDispatch:
 		id = "unresolved:dispatch:" + strings.ToLower(site.Raw)
 	case site.Kind == providers.CallDataSource:

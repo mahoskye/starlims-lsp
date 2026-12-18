@@ -70,6 +70,14 @@ func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInf
 		diagnostics = append(diagnostics, checkUnterminatedStrings(inner)...)
 		diagnostics = append(diagnostics, checkUnmatchedDelimiters(inner)...)
 		diagnostics = append(diagnostics, checkCodeBlockBodyGrammar(body, stmts)...)
+		// A word after a colon that is no keyword is named as one in a
+		// statement (`"abc":Nope()`), and so here. The other findings
+		// of the keyword rule are about statements.
+		for _, d := range checkKeywordForms(inner) {
+			if d.Code == CodeUnknownKeyword {
+				diagnostics = append(diagnostics, d)
+			}
+		}
 		diagnostics = append(diagnostics, checkInvalidNativeMember(body, stmts)...)
 		diagnostics = append(diagnostics, checkBareLogicalOperators(body)...)
 		diagnostics = append(diagnostics, checkInvalidOperatorSequences(body)...)

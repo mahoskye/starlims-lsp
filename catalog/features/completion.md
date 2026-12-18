@@ -14,6 +14,10 @@ tests:
   - internal/server/class_members_test.go
   - internal/server/hover_scope_test.go
   - internal/server/cross_file_test.go
+  - internal/server/completion_places_test.go
+  - internal/server/byte_order_mark_test.go
+  - internal/providers/class_navigation_test.go
+  - internal/server/class_navigation_test.go
 history:
   - date: 2026-05-06
     ref: "PR #10 (v0.7.4), issues #8/#9"
@@ -97,6 +101,39 @@ history:
       `Me:CountsDay(...)` item accepted there wrote `Me:Me:CountsDay(...)`,
       and `oMail:Su` did not offer `Subject`. After a receiver nothing is
       known of, a member name being typed gets no items.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Five places answer differently. Directly after the colon of a
+      receiver nothing is known of, explicit invocation answers no items
+      (A24); it answered the full set, with `Me:Method()` items in a class
+      method, where a letter later the answer was already none (A21). The
+      Behavior text said "the full set on explicit invocation" for a
+      `Me:` or `Base:` with no member known; that is changed with it. In
+      the SQL of a SQL data source nothing of SSL is offered, and after
+      `@` the parameters the header declares are (A25, A26); the full SSL
+      set was offered there. The very start of a file that starts with a
+      comment or a string answers as the start of any other line (A22);
+      it answered nothing. `oRow:` typed above `sText := "a";` no longer
+      offers `sText` as a property of the object (A23). With the caret
+      before a byte-order mark the client keeps, every item names the
+      place after the mark (A27); the items carried no range and were
+      written in front of the mark.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      After a variable whose class is settled (`oRule :=
+      CreateUdObject("Rules.DueRule");`), completion offers the members of
+      that class (A28). It offered only the properties the script itself
+      had assigned to the object, so nothing the class declares.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A member name typed with white space after its colon keeps the
+      member list (A21): after `Me: Bu` the answer was the general list of
+      keywords and functions, though the list after `Me: ` is the
+      members, and the SSL runner reads `Me: Bump(1)` as `Me:Bump(1)`
+      (feature.call_graph A24).
 issues: []
 ---
 
@@ -123,11 +160,18 @@ trigger policy:
     stand on their own, and none of them is a member. A colon with a
     space or a line start before it and no known receiver can begin a
     keyword, and the name after it gets the full set.
+  - Directly after such a colon — one that stands against a receiver
+    nothing is known of — the answer is no items as well, and anywhere
+    in a member name that follows it on the line. This holds for the
+    typed `:` and for explicit invocation alike: what follows the colon
+    is a member name, whoever asks. On a later line the request is one
+    at that line.
   - Otherwise, when the `:` is preceded by whitespace or start-of-line:
     keyword completions only (no procedures, variables, or snippets).
   - Accepting a keyword completion replaces the already-typed `:` — the
     result is `:DECLARE`, never `::DECLARE`.
-- Explicit invocation returns the full set: keywords, built-in functions and
+- Explicit invocation returns the full set, except after a member colon
+  (above) and in the SQL of a data source (below): keywords, built-in functions and
   classes, literals, operators, document-local procedures and variables, and
   snippets. Variables are those visible at the cursor — the enclosing
   procedure's locals and parameters, script-level declarations, and
@@ -135,13 +179,24 @@ trigger policy:
   scope winning; another procedure's locals are never offered. Inside `:CLASS` methods it adds class-context forms (`Me`,
   `Base`, `Constructor`) and inserts sibling methods as `Me:Method(...)`.
 - Class-only forms are never suggested outside a `:CLASS` method.
-- Inside string literals and comments, no completions are returned.
+- Inside string literals and comments, no completions are returned. The
+  very start of a file is in front of its first token and inside none: a
+  file that starts with a comment or a string answers there as at the
+  start of any other line.
 - Variables initialized via `CreateUDObject({{...}})` get an inferred
   property shape (inherited through `:clone()`); member completion after
   `<var>:` lists exactly the inferred properties. The variable is the one
   in force at the cursor, for shapes and built-in class instances alike:
   what another procedure assigns to its own like-named variable is not
   listed (feature.hover states the scope rule).
+- A statement runs to its `;`, so `oRow:` typed on the line above
+  `sText := "a";` reads as `oRow:sText := "a";`, an assignment to a
+  property, until the line is finished (the SSL runner takes the two
+  lines so too). The property an object has only from the name that
+  follows the cursor's colon on a later line is not listed after that
+  colon: the object's other properties and members are, and with none
+  the receiver is one nothing is known of. Hover and definition keep
+  reading the statement as the language does.
 - Class members. The class is the one the document declares with `:CLASS`,
   whatever its name: a class named like a built-in class (`:CLASS Email`)
   is still the document's class, and the built-in's members are not its
@@ -182,8 +237,52 @@ trigger policy:
   shape-inferred object.
 - When no member is known for `Me:` or `Base:` (an empty class, a `Base:`
   whose parent does not resolve), the response is the one an unknown
-  receiver gets: nothing on the `:` trigger, the full set on explicit
-  invocation.
+  receiver gets: no items, on the `:` trigger and on explicit invocation.
+- Objects of a class. After a variable whose class is settled, the list is
+  the one `Me:` gives inside that class: its fields and methods, the
+  procedures of the scripts it includes, the fields and methods of its
+  ancestors, one item per name from the first of these that declares it,
+  and never `Constructor`. The properties the code around gave the object
+  (`oRule:sNote := "n";`) follow, where the class has no member of that
+  name. The variable is settled as the call graph settles it
+  (feature.call_graph, `Method` edges): every assignment to it in the
+  procedure (or in the code outside every procedure) is a statement that
+  is `CreateUdObject("Class", …)` and nothing else, always of one class,
+  and it is not a parameter. The class name has to resolve to exactly one
+  class file; a name that resolves to none or to several offers nothing of
+  any of them, and the variable is then completed as it was before. Every
+  member is offered: a class has no private members
+  (diag.visibility_annotation: a visibility annotation has no effect in a
+  class, its methods are always public), and on the SSL runner of the
+  sibling project, which is built from compiler source and is not
+  STARLIMS, an object answers from outside for its fields, its inherited
+  members and the procedures its class includes.
+- SQL data sources. The SQL of a SQL-mode data source
+  (feature.diagnostics_pipeline) is not SSL: no keyword, function,
+  variable or snippet of SSL is offered in it, typed or asked for. The
+  server gives language facts about SSL only, so it offers no SQL words,
+  tables or columns either. The one thing of the file that stands in the
+  SQL is a parameter, as `@name`: directly after such an `@`, and
+  anywhere in the name that follows it, the parameters the header's
+  `:PARAMETERS` declares are offered, one item per name
+  case-insensitively, each with a text edit that replaces the name
+  written there (nothing after a bare `@`). An `@` inside a SQL string or
+  comment is text and `@@name` is a system function, as
+  `datasource_undeclared_placeholder` reads them; neither gets items. `@`
+  is not a trigger character: the items come on explicit invocation and
+  while the name is typed.
+- The SQL starts on the first line below the header that holds anything
+  but a line starting with `:`. Such a line is a header statement, or one
+  being typed, wherever it stands, since no SQL starts with a colon. On
+  it, in the header, on the blank lines between the header and the SQL,
+  in a data source with no SQL yet, and in a data source written in SSL,
+  completion is the one described above.
+- A document whose client keeps a byte-order mark
+  (feature.diagnostics_pipeline A40): a request at the place before the
+  mark is answered as one at the place after it, and each of its items
+  carries a text edit that inserts there, so that accepting one leaves
+  the mark first in the file. A colon typed directly after the mark
+  begins a keyword like one at the start of any line.
 
 - Inside the first string argument of `DoProc(...)`/`ExecFunction(...)`
   completion IS offered (the one string-context exception, added for
@@ -230,7 +329,14 @@ trigger policy:
 - A18: Given a class file with `:INCLUDE Lab.Helpers;` resolving to one workspace script that declares `Normalize` and, under a `/*@private;` annotation in force, `Internal`, when completion triggers after `Me:`, then `Normalize` is listed as a method, marked as coming from the included script, and `Internal` is not; `Base:` lists neither.
 - A19: Given the parent class open in the editor with an unsaved method the file on disk lacks, when completion triggers after `Me:` or `Base:` in the child, then the unsaved method is listed — an open file is read from its buffer.
 - A20: Given one procedure with its own `oM := Email{};` and another with its own `oM := CreateUdObject({{"Subject", 1}, {"Total", 2}});`, when completion triggers after `oM:` in the second, then exactly `Subject` and `Total` are listed; in the first the `Email` members are; in a third that receives an unknown `oM` as a parameter, no member is.
-- A21: Given the class of A4 and `Me:Bu` typed in a method, when completion is requested at the end of `Bu`, then the list is the one A4 gives after `Me:` and `Bump` inserts `Bump(${1:nBy})`; given `oMail:Su` where `oMail := Email{};`, then the `Email` members are listed and no built-in function is; given `Me :Bu`, or `Me` and `:Bu` on the next line, then the same list as after `Me:`; given `oOther:Su`, `aRows[1]:Su`, `Trim(sText):Su`, `"abc":Su` or `Email{}:Su` where nothing is known of the receiver, then no items are returned; given `:RETU` on the line after a statement with no `;` yet, then the full set; a name with no receiver and colon directly before it gets the full set.
+- A21: Given the class of A4 and `Me:Bu` typed in a method, when completion is requested at the end of `Bu`, then the list is the one A4 gives after `Me:` and `Bump` inserts `Bump(${1:nBy})`; given `oMail:Su` where `oMail := Email{};`, then the `Email` members are listed and no built-in function is; given `Me :Bu`, or `Me` and `:Bu` on the next line, or `Me: Bu`, or `Me:` and `Bu` on the next line, then the same list as after `Me:`; given `oOther:Su`, `aRows[1]:Su`, `Trim(sText):Su`, `"abc":Su` or `Email{}:Su` where nothing is known of the receiver, then no items are returned; given `:RETU` on the line after a statement with no `;` yet, then the full set; a name with no receiver and colon directly before it gets the full set.
+- A22: Given a file that starts with a comment (`/* Totals per day;`) or a string, when completion is invoked at 0:0, then the list is the one invoked at the start of the same text one line further down; one character further, inside the comment or string, no items are returned.
+- A23: Given `oRow:` typed on the line above `sText := "a";`, with or without a comment between them, when completion triggers or is invoked after the colon, then `sText` is not offered: with `oRow := CreateUdObject({{"sName", "x"}});` before it exactly `sName` is listed, with `oMail := Email{};` the `Email` members are, and with nothing known of the receiver no items are returned; a property assigned in a statement of its own (`oRow:nCount := 1;`) is listed.
+- A24: Given `oOther:`, `aRows[1]:`, `Trim(sText):`, `"abc":` or `Email{}:` where nothing is known of the receiver, in a script or in a class method, when completion is invoked explicitly directly after the colon, or after blanks that follow it on the line, then no items are returned, as on the `:` trigger; given `Me:` in a class with no member, or `Base:` whose parent does not resolve, the same; given a colon with a space or a line start before it (`oOther :`, a line that starts with `:`), the keywords on the trigger and the full set on explicit invocation; given the cursor before the colon, or on the next line, the full set.
+- A25: Given a SQL data source `:DSN := LIMS;` / `:PARAMETERS nLab := 1, sDay := "";` over `SELECT ORDNO FROM ORDERS WHERE LAB = @nL`, when completion is requested at the end of `@nL`, then exactly `nLab` and `sDay` are offered as variables, each with a text edit that replaces `nL`; directly after a bare `@` the edit inserts; inside `@nLab` it replaces the whole name; with CR LF line ends, a character outside the Basic Multilingual Plane earlier on the line, or a kept byte-order mark, accepting an item gives the same text; after `@@`, after an `@` inside a SQL string or comment, and in a data source that declares no parameter, no items are returned.
+- A26: Given the same data source, when completion is requested anywhere else in its SQL (at a line start, after a word, in a `--` or `/* */` comment, in a string, after `?`, on a blank line below the first SQL line), on the trigger or explicitly, then no items are returned; given a request in the header, on a blank line between the header and the SQL, on a line there that starts with `:`, in an empty data source, or in a data source written in SSL, then the answer is the one from before this rule: the keywords for a typed `:` at a line start, and the data source's full set, with the builder directives and the `sqlds` snippet, on explicit invocation.
+- A27: Given an open document whose text starts with U+FEFF (a script, a class, a data source), when completion is invoked at 0:0, then the items are those invoked at 0:1 and each carries a text edit with the range 0:1 to 0:1 and the text the item inserts, so that accepting one leaves the mark first; invoked at 0:1 the items carry no edit; given a `:` typed directly after the mark, the keywords are offered and each replaces that colon.
+- A28: Given `oRule := CreateUdObject("Rules.DueRule");` and `oRule:sNote := "n";` in a script, where `Rules.DueRule` declares the field `sName` and the methods `Check` (`:PARAMETERS nA;`) and `Double` and inherits `Rules.BaseRule` declaring `nDays`, `Days` and `Constructor`, when completion triggers after `oRule:`, is invoked there or at the end of `oRule:Ch`, with the class files closed or open, then exactly `sName`, `Check`, `Double`, `nDays`, `Days` and `sNote` are listed, `Check` as a method of `Rules.DueRule` that inserts `Check(${1:nA})`, `Days` marked as inherited from `Rules.BaseRule`, `sName` as a field, and no `Constructor`; after an object of no class (`CreateUdObject()`) the list is the one it was; and when two class files answer to the name, or the variable is created as two classes, no member of any class is offered.
 
 ## Rationale
 

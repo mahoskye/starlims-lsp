@@ -29,6 +29,14 @@ This document specifies all configuration options available in the starlims-lsp 
 
 Configuration is sent to the language server as `initializationOptions` in the `initialize` request, via the LSP `workspace/didChangeConfiguration` notification, or both. Both routes accept the same `ssl` object and apply only the fields present; a configuration change re-validates every open document.
 
+Each setting is read on its own. A value the setting cannot take is ignored as if it had not been sent: a value of the wrong type (`"indentSize": "8"`), a negative count, or a word that is not one of the setting's values (`"indentStyle": "spaces"`). The setting keeps the value it had, the settings beside it still apply, and the server names each ignored value on stderr, which an editor shows as the server's output:
+
+```
+ssl-lsp: setting ignored: ssl.format.indentStyle: expected "tab" or "space", got "spaces"
+```
+
+The values of a setting are matched as written (`"PascalCase"`, not `"pascalCase"`); only the severities in `ssl.diagnostics.rules` are matched without regard to case.
+
 ### 1.2 Configuration Namespace
 
 All SSL Language Server options are nested under the `ssl` namespace:
@@ -381,9 +389,9 @@ is accepted as an alias for `canonicalCompact`.
 **Deprecation and removal plan for `"compact"`** (issue #257): (1) the VS
 Code extension drops the enum value and migrates a stored `compact` to
 `canonicalCompact` (done in extension 1.25.0, 2026-10-14); (2) the next LSP
-minor release drops the alias, at which point an unrecognized style formats
-as `standard`. Both steps are called out in each distribution's release
-notes.
+minor release drops the alias, at which point `compact` is ignored and
+named on stderr like any other word that is not one of the styles (1.1).
+Both steps are called out in each distribution's release notes.
 
 #### Style Comparison
 
@@ -666,8 +674,9 @@ Recognized values: `"off"` (drop the diagnostic), `"hint"`, `"info"`,
 `"warn"`, `"warning"`, `"error"`. Slugs and values are matched
 case-insensitively. Slugs not present in the map pass through with
 their default severity; unknown slugs are ignored, and so is an entry
-with any other value — it changes nothing, and does not exempt the rule
-from the info gate (`ssl.diagnostics.infoDiagnostics`). Added in v0.5.0;
+with any other value — it changes nothing, does not exempt the rule
+from the info gate (`ssl.diagnostics.infoDiagnostics`), and is named on
+stderr (1.1). Added in v0.5.0;
 `"hint"` and case-insensitive matching added in the release after v0.24.0
 (catalog: DECISIONS.md D2).
 
@@ -781,6 +790,18 @@ SSL comment: do not add a closing `*/`, which would be code after the
 comment. An optional reason follows the rule list after `--`, `—` or `:`
 and is ignored by matching; writing one is recommended, so a later reader
 knows whether the suppression still applies.
+
+The next line is the line directly below the comment. When that line is a
+`/*@private;` or `/*@protected;` annotation directly above a `:PROCEDURE`,
+the comment covers the `:PROCEDURE` line as well: the two lines open the
+procedure together, and a comment between them would make the procedure
+public.
+
+```ssl
+/* @ssl-disable-next-line procedure_length_review -- one long lookup table;
+/*@private;
+:PROCEDURE BuildUnitTable;
+```
 
 ### 5.11 ssl.diagnostics.maxProcedureCodeLines
 
@@ -900,6 +921,12 @@ such as `DoProc` and `ExecFunction`.
 
 Minimum number of parameters required before the server emits inlay hints for a
 call site.
+
+When either inlay hint setting changes, the server sends
+`workspace/inlayHint/refresh` so the editor fetches the hints it shows again.
+It is sent only to a client that announced
+`workspace.inlayHint.refreshSupport`; another client shows the new hints at
+its next request.
 
 ```json
 {

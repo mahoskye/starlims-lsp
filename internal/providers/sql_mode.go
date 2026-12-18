@@ -36,6 +36,9 @@ func maskLeadingSQLComments(content string) string {
 		switch {
 		case content[i] == ' ' || content[i] == '\t' || content[i] == '\r' || content[i] == '\n':
 			i++
+		case content[i] >= utf8.RuneSelf && wideSpace(content[i:]) > 0:
+			// White space of any width: the place of a byte-order mark.
+			i += wideSpace(content[i:])
 		case strings.HasPrefix(content[i:], "--"):
 			end := strings.IndexByte(content[i:], '\n')
 			if end < 0 {
@@ -240,6 +243,34 @@ func maskLeadingSSLBannerComments(content string) string {
 	return maskRange(content, i)
 }
 
+// blankLeadingMarks writes white space of the same width (an em space:
+// three bytes, one character) for every byte-order mark that has nothing
+// but white space before it. A file's reader takes the first mark; one
+// that follows it is an encoding marker too, and no part of the header
+// or the SQL (A46).
+func blankLeadingMarks(content string) string {
+	for i := 0; i < len(content); {
+		r, size := utf8.DecodeRuneInString(content[i:])
+		switch {
+		case r == '\uFEFF':
+			content = content[:i] + "\u2003" + content[i+size:]
+		case !unicode.IsSpace(r):
+			return content
+		}
+		i += size
+	}
+	return content
+}
+
+// wideSpace returns the length in bytes of the white space character text
+// starts with, or 0 when it starts with anything else.
+func wideSpace(text string) int {
+	if r, size := utf8.DecodeRuneInString(text); unicode.IsSpace(r) {
+		return size
+	}
+	return 0
+}
+
 // maskRange replaces content[:end] with white space, keeping line ends
 // and every position after it (blankText).
 func maskRange(content string, end int) string {
@@ -266,7 +297,15 @@ func maskRange(content string, end int) string {
 // between header statements belong to the header. Content that does not
 // start with a header statement returns header == "" and body == content
 // unchanged.
+//
+// The SQL may start on the line the header ends on (A42). The header then
+// ends in the middle of that line, with no line end, and the body starts
+// with one space for each character of the header on it: the body's first
+// line is that line of the document, and a column in it is the document's.
+// So the count of line ends in header is the line the body starts on in
+// either case, and content[:len(header)] is the header as it was written.
 func SplitDataSourceHeader(content string) (header, body string) {
+	content = blankLeadingMarks(content)
 	masked := maskLeadingSQLComments(maskLeadingSSLBannerComments(content))
 	lines := strings.SplitAfter(masked, "\n")
 	// A leading comment that shares its line with the first statement is
@@ -282,9 +321,10 @@ func SplitDataSourceHeader(content string) (header, body string) {
 		break
 	}
 	end := 0 // number of leading lines consumed by the header
+	cut := 0 // and how much of the line after them, when it ends mid-line
 	i := 0
 	run := headerCommentRuns{lines: lines, reach: map[int]int{}, tail: map[int]int{}}
-	for i < len(lines) {
+	for i < len(lines) && cut == 0 {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "" {
 			i++
@@ -302,7 +342,7 @@ func SplitDataSourceHeader(content string) (header, body string) {
 		}
 		if at := headerStatementAt(lines[i], 0); at >= 0 {
 			lines[i] = commentsAsSSL(lines[i], 0, at)
-			i = consumeHeaderStatement(lines, i, at)
+			i, cut = consumeHeaderStatement(lines, i, at)
 			end = i
 			continue
 		}
@@ -329,10 +369,23 @@ func SplitDataSourceHeader(content string) (header, body string) {
 		break
 	}
 
-	if end == 0 {
+	if end == 0 && cut == 0 {
 		return "", content
 	}
-	return strings.Join(lines[:end], ""), strings.Join(lines[end:], "")
+	header = strings.Join(lines[:end], "")
+	if cut == 0 {
+		return header, strings.Join(lines[end:], "")
+	}
+	shared := lines[end][:cut]
+	return header + shared,
+		strings.Repeat(" ", utf8.RuneCountInString(shared)) + lines[end][cut:] + strings.Join(lines[end+1:], "")
+}
+
+// headerTailWidth returns how many characters of the body's first line
+// stand for header text: the header's last line, when the header ends in
+// the middle of it (SplitDataSourceHeader).
+func headerTailWidth(header string) int {
+	return utf8.RuneCountInString(header[strings.LastIndexByte(header, '\n')+1:])
 }
 
 // skipInlineComments returns the index in line, from at on, of the first
@@ -451,14 +504,26 @@ func blockCommentClose(lines []string, i, open int, closer string) (line, after 
 }
 
 // consumeHeaderStatement reads the header statement that starts on line i
-// at from, through its `;`, and returns the index of the line after it. A
-// `;` inside a quoted default is text, not the end. Comments in the
-// statement end nothing: a `/* ... */` comment closed on its line, one
-// that runs over lines and closes before the next `;`, and a `--` comment
-// to the end of its line. A comment written the SSL way (`/* note;`) is
-// left for the SSL lexer, which reads it as the comment it is.
-func consumeHeaderStatement(lines []string, i, from int) int {
+// at from, through its `;`, and returns where the text after it starts:
+// the index of a line and, when that is in the middle of the line, how
+// far into it. A `;` inside a quoted default is text, not the end.
+// Comments in the statement end nothing: a `/* ... */` comment, whatever
+// it holds and however many lines it runs over (A44), and a `--` comment
+// to the end of its line. A `/*` with no `*/` after it anywhere is a
+// comment written the SSL way (`/* note;`): it ends at its `;` and is left
+// for the SSL lexer, which reads it as the comment it is.
+//
+// A statement with no `;` ends where its line does, when what stands
+// there can end a value and the next line starts with a word (A43): the
+// SQL below it is not more of the list.
+func consumeHeaderStatement(lines []string, i, from int) (line, cut int) {
 	var quote byte
+	// The keyword is not a value the statement could end on.
+	for from < len(lines[i]) && (lines[i][from] == ':' || isASCIILetter(lines[i][from])) {
+		from++
+	}
+	var prev byte // the last character of the statement's text so far
+	depth := 0
 	for k := i; k < len(lines); k++ {
 		for at := from; at < len(lines[k]); at++ {
 			line := lines[k]
@@ -468,6 +533,7 @@ func consumeHeaderStatement(lines []string, i, from int) int {
 				if c == quote {
 					quote = 0
 				}
+				prev = c
 			case c == '"' || c == '\'':
 				quote = c
 			case c == '-' && strings.HasPrefix(line[at:], "--"):
@@ -479,56 +545,139 @@ func consumeHeaderStatement(lines []string, i, from int) int {
 					at += 2 + closeAt + 1
 					continue
 				}
-				if strings.Contains(line[at:], ";") {
-					continue // written the SSL way
-				}
-				if last, after := blockCommentClose(lines, k, at, "*/"); last > k &&
-					!strings.Contains(strings.Join(lines[k+1:last], "")+lines[last][:after], ";") {
+				if last, after := blockCommentClose(lines, k, at, "*/"); last > k {
 					lines[k] = blankSpan(line, at, len(line))
 					for m := k + 1; m < last; m++ {
 						lines[m] = blankPreservingNewline(lines[m])
 					}
 					lines[last] = blankSpan(lines[last], 0, after)
 					k, at = last, after-1
+					continue
 				}
+				// Written the SSL way: to its `;`, which is not the
+				// statement's.
+				last, after := blockCommentClose(lines, k, at, ";")
+				if last < 0 {
+					return len(lines), 0
+				}
+				k, at = last, after-1
 			case c == ';':
 				return consumeTrailingHeaderComments(lines, k, at+1)
+			case c == '(' || c == '[' || c == '{':
+				depth++
+				prev = c
+			case c == ')' || c == ']' || c == '}':
+				depth--
+				prev = c
+			case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			case c >= utf8.RuneSelf:
+				// White space of any width: blankText writes wide ones.
+				r, size := utf8.DecodeRuneInString(line[at:])
+				if !unicode.IsSpace(r) {
+					prev = c
+				}
+				at += size - 1
+			default:
+				prev = c
 			}
 		}
 		from = 0
+		if quote == 0 && depth <= 0 && endsValue(prev, lines[k]) && startsWithWord(lines, k+1) {
+			return k + 1, 0
+		}
 	}
-	return len(lines)
+	return len(lines), 0
+}
+
+func isASCIILetter(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// endsValue reports whether last, the last character of a statement's
+// text on line, can end a value: a name, a number, a string, a closing
+// bracket, or the dot of `.T.` and `.F.`. An operator and a comma cannot:
+// after them the statement goes on.
+func endsValue(last byte, line string) bool {
+	switch {
+	case isASCIILetter(last), last >= '0' && last <= '9', last == '_',
+		last == '"', last == '\'', last == ')', last == ']', last == '}':
+		return true
+	case last == '.':
+		text := strings.ToUpper(strings.TrimRightFunc(line, unicode.IsSpace))
+		return strings.HasSuffix(text, ".T.") || strings.HasSuffix(text, ".F.")
+	}
+	return false
+}
+
+// startsWithWord reports whether the text from line k on starts, after
+// blank lines and comments, with a word, a number or a string: something
+// that cannot stand after a value in one statement.
+func startsWithWord(lines []string, k int) bool {
+	rest := textFrom(lines, k)
+	if rest == "" {
+		return false
+	}
+	c := rest[0]
+	return isASCIILetter(c) || c >= '0' && c <= '9' || c == '_' || c == '"' || c == '\''
+}
+
+// textFrom returns the text from the start of line k on, past comments and
+// blank lines, to the end of the line it is on; "" when there is none.
+func textFrom(lines []string, k int) string {
+	at := 0
+	for k < len(lines) {
+		line := lines[k]
+		at = skipInlineComments(line, at)
+		switch rest := line[at:]; {
+		case rest == "" || strings.HasPrefix(rest, "--"):
+			k, at = k+1, 0
+		case strings.HasPrefix(rest, "/*"):
+			last, after := blockCommentClose(lines, k, at, "*/")
+			if last < 0 {
+				return ""
+			}
+			k, at = last, after
+		default:
+			return rest
+		}
+	}
+	return ""
 }
 
 // consumeTrailingHeaderComments reads what follows a header statement's
-// `;` at lines[k][at:] and returns the index of the line after it: SQL
-// comments, which are masked, and a further header statement on the same
-// line, which is read as the first was.
-func consumeTrailingHeaderComments(lines []string, k, at int) int {
+// `;` at lines[k][at:] and returns where the text after the header
+// starts, as consumeHeaderStatement does: after SQL comments, which are
+// masked, and after a further header statement on the same line, which is
+// read as the first was. Anything else on the line is the SQL, and the
+// header ends in front of it (A42).
+func consumeTrailingHeaderComments(lines []string, k, at int) (line, cut int) {
 	for {
 		line := lines[k]
-		for at < len(line) && (line[at] == ' ' || line[at] == '\t') {
+		for at < len(line) && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r') {
 			at++
 		}
 		rest := line[at:]
 		switch {
 		case strings.TrimSpace(rest) == "":
-			return k + 1
+			return k + 1, 0
 		case strings.HasPrefix(rest, "--"):
 			lines[k] = blankSpan(line, at, len(line))
-			return k + 1
+			return k + 1, 0
 		case strings.HasPrefix(rest, "/*"):
 			if closeAt := strings.Index(rest[2:], "*/"); closeAt >= 0 {
 				lines[k] = commentsAsSSL(line, at, at+2+closeAt+2)
 				at += 2 + closeAt + 2
 				continue
 			}
-			if strings.Contains(rest, ";") {
-				return k + 1 // an SSL comment, closed on its line
-			}
 			last, after := blockCommentClose(lines, k, at, "*/")
-			if last <= k || !(onlyCommentsFrom(lines[last], after) || headerStatementAt(lines[last], after) >= 0) {
-				return k + 1
+			if last < 0 {
+				// No `*/` anywhere: written the SSL way, or with no end.
+				return k + 1, 0
+			}
+			if !(onlyCommentsFrom(lines[last], after) || headerStatementAt(lines[last], after) >= 0) {
+				// SQL follows the comment on its last line: the comment
+				// is the first of the SQL.
+				return k, at
 			}
 			lines[k] = blankSpan(line, at, len(line))
 			for m := k + 1; m < last; m++ {
@@ -538,8 +687,12 @@ func consumeTrailingHeaderComments(lines []string, k, at int) int {
 			k, at = last, after
 		case headerStatementAt(line, at) == at:
 			return consumeHeaderStatement(lines, k, at)
+		case rest[0] == ';':
+			// A stray separator, reported where it stands
+			// (checkDataSourceHeaderSemicolons).
+			at++
 		default:
-			return k + 1
+			return k, at
 		}
 	}
 }
@@ -689,16 +842,16 @@ func blankPreservingNewline(line string) string {
 func hasStrongSSLMarker(body string) bool {
 	// Line-leading `--` SQL comments are commentary, not code — a
 	// commented-out directive (`--:PARAMETERS p := '';`, corpus-observed)
-	// must not read as a `:=` marker (issue #208, criterion A26). Only the
-	// line-leading form is blanked: `--` mid-line is SSL's decrement
-	// operator territory and stays visible to the scan.
+	// must not read as a `:=` marker (issue #208, criterion A26). So is a
+	// `--` comment after SQL on its line (A45); in SSL a `--` there is the
+	// decrement, which blankDashComments tells from a comment.
 	lines := strings.SplitAfter(body, "\n")
 	for i, line := range lines {
 		if strings.HasPrefix(strings.TrimSpace(line), "--") {
 			lines[i] = blankPreservingNewline(line)
 		}
 	}
-	body = strings.Join(lines, "")
+	body = blankDashComments(strings.Join(lines, ""))
 	statementLeading := true
 	for _, t := range lexer.NewLexer(body).Tokenize() {
 		switch t.Type {
@@ -723,6 +876,99 @@ func hasStrongSSLMarker(body string) bool {
 	return false
 }
 
+// blankDashComments blanks every `--` comment that stands after other
+// text on its line, to the end of the line. Strings and block comments are
+// passed over. A `--` is SSL's decrement and stays when it reads as one:
+//
+//   - after a value (`n--`), when a `;`, a closing bracket, a comma, an
+//     operator other than `:=`, or the end of the line follows it;
+//   - before a value (`--n`), when it stands after an operator, a comma, a
+//     `;` or an opening bracket, the name follows it with no blank
+//     between, and after the name comes what may follow a value.
+//
+// Anything else is a comment: `FROM T -- was x := 1`, `A, -- the count`.
+func blankDashComments(body string) string {
+	var out []byte
+	var prev byte // the last character before here that is not a blank
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		switch {
+		case c == '\'' || c == '"':
+			end := strings.IndexByte(body[i+1:], c)
+			if end < 0 {
+				return finishBlanked(body, out)
+			}
+			i += end + 1
+			prev = c
+		case c == '/' && strings.HasPrefix(body[i:], "/*"):
+			closer := "*/"
+			if !strings.Contains(body[i:], closer) {
+				closer = ";"
+			}
+			end := strings.Index(body[i+2:], closer)
+			if end < 0 {
+				return finishBlanked(body, out)
+			}
+			i += 2 + end + len(closer) - 1
+		case c == '-' && strings.HasPrefix(body[i:], "--"):
+			lineEnd := strings.IndexByte(body[i:], '\n')
+			if lineEnd < 0 {
+				lineEnd = len(body) - i
+			}
+			rest := body[i+2 : i+lineEnd]
+			if isDecrement(prev, rest) {
+				i++
+				prev = '-'
+				continue
+			}
+			if out == nil {
+				out = []byte(body)
+			}
+			copy(out[i:i+lineEnd], blankText(body[i:i+lineEnd]))
+			i += lineEnd - 1
+		case c == ' ' || c == '\t' || c == '\r':
+		case c == '\n':
+			prev = 0
+		default:
+			prev = c
+		}
+	}
+	return finishBlanked(body, out)
+}
+
+func finishBlanked(body string, out []byte) string {
+	if out == nil {
+		return body
+	}
+	return string(out)
+}
+
+// isDecrement reports whether a `--` with prev before it on its line (0
+// for none) and rest after it, to the end of the line, reads as SSL's
+// decrement (blankDashComments).
+func isDecrement(prev byte, rest string) bool {
+	followsValue := func(text string) bool {
+		text = strings.TrimLeft(text, " \t\r")
+		if text == "" {
+			return true
+		}
+		if strings.HasPrefix(text, ":=") {
+			return false
+		}
+		return strings.IndexByte(";)]},+-*/^%=<>!.$#", text[0]) >= 0
+	}
+	if endsValue(prev, "") {
+		return followsValue(rest)
+	}
+	// Before a value: the name with no blank between, then what may
+	// follow a value.
+	n := 0
+	for n < len(rest) && (isASCIILetter(rest[n]) || rest[n] == '_' || n > 0 && rest[n] >= '0' && rest[n] <= '9') {
+		n++
+	}
+	return n > 0 && followsValue(rest[n:])
+}
+
 // hasUnterminatedLeadingBlockComment reports whether content begins with a
 // `/*` block comment that has no `*/` terminator — the SSL comment form,
 // which the comment-termination check must still flag
@@ -731,7 +977,7 @@ func hasStrongSSLMarker(body string) bool {
 // string content are irrelevant); if a bare `/*` still leads what remains,
 // it is unterminated and the document is SSL, not SQL.
 func hasUnterminatedLeadingBlockComment(content string) bool {
-	rest := strings.TrimLeft(maskLeadingSQLComments(content), " \t\r\n")
+	rest := strings.TrimLeftFunc(maskLeadingSQLComments(blankLeadingMarks(content)), unicode.IsSpace)
 	return strings.HasPrefix(rest, "/*")
 }
 

@@ -22,7 +22,8 @@ const maxCrossFileReferences = 500
 // crossFileProcedureReferences returns all references to the procedure
 // procName defined in defURI: the definition file's own references
 // (declaration handling per includeDeclaration, dotted self-sites included)
-// plus every matching dispatch site across the workspace.
+// plus every matching dispatch site across the workspace, and every method
+// call that reaches the procedure (feature.references, "Classes").
 func (s *SSLServer) crossFileProcedureReferences(defURI, procName string, includeDeclaration bool) []providers.Location {
 	content, procs, vars, ok := s.definitionFileSymbols(defURI)
 	if !ok {
@@ -38,7 +39,16 @@ func (s *SSLServer) crossFileProcedureReferences(defURI, procName string, includ
 		content, declLine, declCol, defURI, includeDeclaration, procs, vars)
 
 	locations = append(locations, s.dispatchSiteReferences(defURI, procName, locations)...)
-	return locations
+	return append(locations, s.methodSiteReferences(defURI, procName)...)
+}
+
+// methodSiteReferences returns the method calls across the workspace that
+// reach the procedure procName of defURI: `Me:` and `Base:` calls in the
+// class and the classes that inherit it, and calls on a variable whose
+// class is settled. The procedure is a class's method, or a procedure of a
+// script a class includes.
+func (s *SSLServer) methodSiteReferences(defURI, procName string) []providers.Location {
+	return s.classNav().sites(&classSymbol{kind: symbolMethod, uri: defURI, name: procName}, "")
 }
 
 // dispatchSiteReferences returns the dotted dispatch sites across the

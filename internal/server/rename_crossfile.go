@@ -1,9 +1,13 @@
 package server
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/tliron/glsp"
+	protocol "github.com/tliron/glsp/protocol_3_16"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/providers"
@@ -19,51 +23,87 @@ import (
 
 // crossFileRename renames the procedure procName defined in defURI to
 // newName across the workspace. Returns nil when the rename is refused
-// (invalid name, class-file definition, unresolvable declaration).
-func (s *SSLServer) crossFileRename(defURI, procName, newName string) map[string][]providers.TextEdit {
+// (invalid name, class-file definition, unresolvable declaration). left
+// counts, by file, the calls that may mean this procedure and were not
+// edited because they may as well mean another.
+func (s *SSLServer) crossFileRename(defURI, procName, newName string) (changes map[string][]providers.TextEdit, left map[string]int) {
 	if !providers.IsValidNewName(newName) {
-		return nil
+		return nil, nil
 	}
 	// D8: procedures in class files are callable cross-file through
 	// obj:Method()/Base:Method() bare identifiers this design cannot see —
 	// a workspace rename would silently break them. Refused; the caller
 	// may still fall back to the same-file path for in-file subjects.
 	if s.isClassFile(defURI) {
-		return nil
+		return nil, nil
 	}
 
 	content, procs, vars, ok := s.definitionFileSymbols(defURI)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	declLine, declCol := procedureNamePosition(content, procs, procName)
 	if declLine == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// Definition-file edits: declaration, identifier uses, and 1-part
 	// dispatch strings, via the existing scope-aware provider.
 	result := providers.Rename(content, declLine, declCol, newName, defURI, procs, vars)
 	if result == nil {
-		return nil
+		return nil, nil
 	}
-	changes := result.Changes
+	changes = result.Changes
 
 	// Dispatch-site edits: dotted sites everywhere (including dotted
 	// self-sites in the definition file, which the provider's whole-content
 	// match cannot see), last segment only, unambiguous resolutions only.
-	for uri, edits := range s.dispatchSiteEdits(defURI, procName, newName) {
+	siteEdits, left := s.dispatchSiteEdits(defURI, procName, newName)
+	for uri, edits := range siteEdits {
 		changes[uri] = append(changes[uri], edits...)
 	}
-	return changes
+	return changes, left
+}
+
+// callsLeftMessage is what the developer is told about the calls a rename
+// did not edit: how many, of which procedure, and in which files. Without
+// it the rename looks complete, and the calls fail when they run.
+func (s *SSLServer) callsLeftMessage(procName string, left map[string]int) string {
+	total := 0
+	files := make([]string, 0, len(left))
+	for uri, n := range left {
+		total += n
+		files = append(files, fmt.Sprintf("%s (%d)", s.workspaceIndex.RelativePath(uri), n))
+	}
+	sort.Strings(files)
+	calls, they := "1 call", "it"
+	if total > 1 {
+		calls, they = fmt.Sprintf("%d calls", total), "each"
+	}
+	return fmt.Sprintf("Rename left %s of %s as written: %s may also mean a procedure of that name in another script. Check: %s",
+		calls, procName, they, strings.Join(files, ", "))
+}
+
+// tellCallsLeft shows callsLeftMessage when a rename left calls. The edit
+// is the answer either way: the calls that are certain are renamed.
+func (s *SSLServer) tellCallsLeft(context *glsp.Context, procName string, left map[string]int) {
+	if len(left) == 0 || context == nil || context.Notify == nil {
+		return
+	}
+	context.Notify(protocol.ServerWindowShowMessage, protocol.ShowMessageParams{
+		Type:    protocol.MessageTypeWarning,
+		Message: s.callsLeftMessage(procName, left),
+	})
 }
 
 // dispatchSiteEdits computes last-segment rename edits for every dispatch
 // site across the workspace that unambiguously resolves to (defURI,
-// procName). Sites are re-extracted from current content per file.
-func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) map[string][]providers.TextEdit {
+// procName). Sites are re-extracted from current content per file. left
+// counts, by file, the sites that have the definition among their
+// candidates and are not edited.
+func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) (edits map[string][]providers.TextEdit, left map[string]int) {
 	if s.workspaceIndex == nil {
-		return nil
+		return nil, nil
 	}
 	resolver := liveResolver{s}
 
@@ -85,7 +125,8 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) map[stri
 	}
 	sort.Strings(uris)
 
-	edits := make(map[string][]providers.TextEdit)
+	edits = make(map[string][]providers.TextEdit)
+	left = make(map[string]int)
 	for _, uri := range uris {
 		var tokens []lexer.Token
 		if _, open := openURIs[uri]; open {
@@ -114,6 +155,9 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) map[stri
 			// single candidate equal to the renamed definition — under
 			// both the live overlay and the disk/index view (F4).
 			if !resolver.siteUnambiguousForWrite(site.Raw, defURI, procName) {
+				if resolver.siteMayTargetDefinition(site.Raw, defURI, procName) {
+					left[uri]++
+				}
 				continue
 			}
 			lastSeg := parts[len(parts)-1]
@@ -127,7 +171,7 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) map[stri
 			})
 		}
 	}
-	return edits
+	return edits, left
 }
 
 // isClassFile reports whether defURI is a :CLASS script — from the live

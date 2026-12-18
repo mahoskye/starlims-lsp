@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/assignment_in_condition_test.go
 history:
   - date: 2026-02-02
     ref: "commit 7261172"
@@ -23,6 +24,17 @@ history:
       Only a top-level `:=` in the condition flags. A parenthesized
       assignment (`(x := f()) != NIL`, the assign-and-test idiom) and an
       assignment inside a call argument or array literal no longer flag.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A condition missing its `;` was read on to the `;` of the next
+      statement, so `:IF nX > 1` followed by `nY := 2;` got this warning
+      on the statement's `:=` next to the `unexpected_token` for the
+      missing `;`: two problems for one mistake, the second not so. The
+      condition now ends at the token `unexpected_token` reports. In the
+      scenario suite one file changed
+      (`programs/legacy_nightly_purge`, a `:While` missing its `;`): it
+      lost this warning in each of its three diagnostics sections.
 issues: []
 ---
 
@@ -30,7 +42,10 @@ issues: []
 
 Flags the assignment operator `:=` when it appears inside the condition of
 an `:IF`, `:WHILE`, or `:CASE` statement — the token span between the
-condition keyword and the terminating `;`. In SSL, `:=` in that position is
+condition keyword and the terminating `;`, or the token
+`unexpected_token` reports in that statement, whichever comes first (a
+token another rule reports, such as a bare `AND`, does not end the
+condition). In SSL, `:=` in that position is
 almost always a typo for `=` or `==` comparison, and it silently assigns
 instead of comparing. The message names the enclosing keyword
 (IF/WHILE/CASE) and the range covers the `:=` token itself; a condition
@@ -47,6 +62,11 @@ It must NOT flag:
   assign-and-test idiom (`:IF (oRow := Fetch()) != NIL;`), or an
   assignment inside a call argument or array literal. Only a top-level
   `:=` reads as a mistyped comparison (issue #255).
+- the `:=` of the statement after a condition that is missing its `;`
+  (`:IF nX > 1` and then `nY := 2;` on the next line). The condition
+  ended where the next statement began; `unexpected_token` reports the
+  missing `;`, and that is the one problem. A `:=` before that point
+  (`:IF nX := 1` with no `;`) is still in the condition and flags.
 
 ## Examples
 
@@ -109,6 +129,22 @@ nTotal := 0;
 :FOR i := 1 :TO 10;
 nTotal := nTotal + i;
 :NEXT;
+:ENDPROC;
+```
+
+### Does not flag
+
+The `:IF` line is missing its `;`. `unexpected_token` reports `nY`; the
+assignment on that line is a statement, not part of the condition.
+
+```ssl
+:PROCEDURE Demo;
+:PARAMETERS nX;
+:DECLARE nY;
+:IF nX > 1
+	nY := 2;
+:ENDIF;
+:RETURN nY;
 :ENDPROC;
 ```
 

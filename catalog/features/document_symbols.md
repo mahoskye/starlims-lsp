@@ -11,6 +11,7 @@ tests:
   - internal/server/handler_test.go
   - internal/server/utf16_output_test.go
   - internal/providers/fp_audit_v034_test.go
+  - internal/providers/symbol_ranges_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 (v0.1.0)"
@@ -54,6 +55,14 @@ history:
       A procedure whose name is on the line after `:PROCEDURE` is found
       (A10). It had no symbol, hover or folding range, and go to
       definition on a call of it answered null.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A symbol's range takes in the statement that ends it (A11). A
+      procedure's stopped at column 0 of its `:ENDPROC` line and a region's
+      at column 0 of its closing marker, so the ending statement lay outside
+      the symbol it ends, and a caret on it was in no symbol. Folding ranges
+      count lines and did not change.
 issues: ["#44"]
 ---
 
@@ -74,8 +83,12 @@ Serves `textDocument/documentSymbol` with a hierarchical symbol tree:
   sibling, not a child. An unclosed region extends to end of file. Regions
   nest: a region inside another is that region's child, and every symbol
   appears exactly once, under its innermost containing region.
-- Each symbol MUST carry a full `range` (declaration through its end, e.g.
-  `:PROCEDURE` through `:ENDPROC`) and a `selectionRange` covering only the
+- Each symbol MUST carry a full `range` (declaration through its end) and
+  a `selectionRange`. A procedure's range runs through the `;` of its
+  `:ENDPROC`, or through the keyword while the `;` is not typed; a
+  region's through the `;` of its `/* endregion;` marker. A procedure
+  with no `:ENDPROC` yet, and a region not closed, run to the end of the
+  text. The `selectionRange` covers only the
   symbol name — never surrounding keywords, whitespace, or punctuation
   (a region's name inside its marker comment; the `region` keyword for an
   unnamed region).
@@ -101,6 +114,7 @@ Serves `textDocument/documentSymbol` with a hierarchical symbol tree:
 - A8: Given `/* region Outer;` containing `/* region Inner;` that contains a procedure, when symbols are requested, then Inner is a child of Outer, the procedure appears exactly once (under Inner), and each region's selectionRange covers exactly its name.
 - A9: Given `:PUBLIC sTarget;` preceded on its line by a comment holding an emoji (one character, two UTF-16 code units), when symbols are requested, then the symbol's `selectionRange` starts and ends at the name's UTF-16 offsets (issue #307).
 - A10: Given `:PROCEDURE` with `Split;` on the next line, when symbols are requested, then the procedure `Split` is returned with its parameters and its `selectionRange` on the name; given `:PROCEDURE` followed by a line that is a statement (`nA := 1;`), then no symbol is made of it.
+- A11: Given procedures on lines of their own, several on one line, indented, with the name on the line after `:PROCEDURE`, in a class file and inside a `/* region` pair, with LF or CR LF line ends and with `😀` earlier on the ending line, when symbols are requested, then each procedure's `range` ends just after the `;` of its own `:ENDPROC` and the region's just after its `/* endregion;`; an `:ENDPROC` with no `;` yet ends the range after the keyword; a procedure with no `:ENDPROC` yet and a region not closed end at the end of the text; and the folding ranges of the same text are the lines they were.
 
 ## Rationale
 

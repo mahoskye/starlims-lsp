@@ -368,8 +368,7 @@ It must NOT flag:
 - a bare expression statement such as `This;` — nothing follows the
   expression but its terminator;
 - a final statement that ends at end of file with no `;`. No token follows
-  it, so nothing is unexpected; a missing-terminator rule would be its own
-  entry;
+  it, so nothing is unexpected; `missing_semicolon` reports it;
 - data-source files, for which the rule is off entirely — their SSL is
   directive syntax outside the expression grammar and their bodies are
   SQL (feature.diagnostics_pipeline) — and `:REGION` bodies, which the
@@ -666,8 +665,8 @@ A `:PROCEDURE` header is the keyword, one name and the `;`:
 
 ### Does not flag
 
-A comment may stand between a keyword and its `;`, and the last statement
-of a file may end without one.
+A comment may stand between a keyword and its `;`. A last statement with
+no `;` is `missing_semicolon`'s and not this rule's.
 
 ```ssl
 :PROCEDURE Run;

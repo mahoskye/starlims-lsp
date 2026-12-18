@@ -9,6 +9,7 @@ config: []
 tests:
   - internal/server/custom_requests_test.go
   - internal/providers/class_sites_test.go
+  - internal/providers/class_sites_spacing_test.go
 history:
   - date: 2026-11-01
     ref: "issue #360"
@@ -38,6 +39,36 @@ history:
       disk: with a procedure typed over and not saved, the call to the old
       name was still drawn resolved, to a node on a line that no longer had
       it.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A call's target is one string literal alone (A22). `ExecFunction(
+      "Orders.Helpers." + sName)` was drawn as a call to a missing target
+      `Orders.Helpers.`, and `"Orders.Helpers.Add" + sSuffix` as a call to
+      a procedure `Add` it never reaches: the first piece of the
+      concatenation was read as the whole name. A bracket string is a
+      target (A23): `DoProc([AddUp])` calls the procedure, as the SSL
+      runner of the sibling project shows, and was no edge. The same for
+      the class a `CreateUdObject` names.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      White space, a line break or a comment at a member call's colon is
+      the same call (A24). The SSL runner built from the compiler's source
+      runs `Me: Twice(1)`, `Me :Twice(1)` and `Me` then `:Twice(1)` on the
+      next line as `Me:Twice(1)`, and refuses `Me: Missing(1)` in a class as
+      it refuses `Me:Missing(1)`; the graph, definition, hover, references
+      and the two rules for missing methods read only the written-together
+      form, and a test asked for no edge after a space.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A variable another procedure assigns without declaring it, or one
+      declared `:PUBLIC`, has no settled class (A20). A procedure that
+      assigns a name it does not declare assigns its caller's variable:
+      the SSL runner ran `oRule:Fast()` on the class a called `Swap` made,
+      while the graph drew the call to the class the caller made, and
+      `diag.unknown_procedure` reported it as missing there.
 issues: []
 ---
 
@@ -85,9 +116,10 @@ marks each edge of a call with more than one candidate.
 **Class edges** join classes to the code that uses them:
 
 - `CreateUdObject`: `CreateUdObject("Category.Class", …)`, from the
-  procedure holding it to the class file's node. Only a string literal
-  names a class; `CreateUdObject()` and `CreateUdObject(aPropertyDefs)`
-  make an `SSLExpando` and are no edge.
+  procedure holding it to the class file's node. Only one string literal
+  alone names a class, as it names a call's target (Resolution below);
+  `CreateUdObject()` and `CreateUdObject(aPropertyDefs)` make an
+  `SSLExpando` and are no edge.
 - `Inherit`: `:INHERIT Category.Class;`, from the class file's node to its
   parent's. Only a class file inherits: the statement in any other file is
   no edge.
@@ -105,15 +137,23 @@ A class that resolves to nothing is an `unresolved` node, one for the
 workspace, as for a missing script. A method is looked for in the
 receiver's class, then in each ancestor in turn; the edge points at the
 nearest class that declares it. A method no class in the chain declares is
-no edge and no node.
+no edge and no node. Go to definition follows the same calls with two
+differences (feature.definition A27-A31): it also follows `Me:Name()` into
+a procedure of a script the class includes, for which the graph draws no
+edge, and it takes a step to a class only when exactly one file has the
+name, where the graph draws an edge to each candidate (A19).
 
 **Resolution** is go to definition's (feature.cross_file_resolution): a
 1-part `DoProc` / `ExecFunction` target is a procedure of the same file,
 matched case-insensitively; a dotted target, a `RunDS` target and an
 `:INCLUDE` path resolve through the workspace index. A call that resolves
-to a script's entry point points at the script node. Only targets written
-as a string literal are calls (`ExtractCallSites`, #125), those inside a
-code block included. A class name, in
+to a script's entry point points at the script node. Only a target written
+as one string literal alone is a call (`ExtractCallSites`, #125), those
+inside a code block included: a string of any of the three kinds (`"…"`,
+`'…'`, `[…]`) that is the whole first argument
+(feature.cross_file_resolution, call targets). A first argument built by
+concatenation (`"Orders.Helpers." + sName`) is not a call the graph can
+draw: it gives no edge and no `unresolved` node. A class name, in
 `CreateUdObject` or after `:INHERIT`, resolves to class files only
 (feature.cross_file_resolution, class resolution).
 
@@ -146,8 +186,11 @@ each procedure reached, and every edge between two reached nodes.
 - A17: Given `textDocument`, `procedure` naming a method, depth 1 and direction `incoming`, when the graph is built, then the result holds the procedures that call the method through `Method` edges, with their file nodes.
 - A18: Given an open class document whose buffer differs from the file on disk, when the graph is built, then its `:INHERIT` and its method calls come from the buffer.
 - A19: Given a class name that names two class files, when the graph is built, then a `CreateUdObject` of it has one edge per file and a method call on the object one edge per method found, each `resolved` and `ambiguous`.
-- A20: Given `oVar:Name()` where the variable is a parameter, is never assigned, is assigned anything but a whole-statement `CreateUdObject` of one class in the procedure holding the call, or is a member or an element of something else, when the graph is built, then the call gives no edge.
+- A20: Given `oVar:Name()` where the variable is a parameter, is never assigned, is assigned anything but a whole-statement `CreateUdObject` of one class in the procedure holding the call, is assigned in another procedure that does not declare it for itself, is declared `:PUBLIC`, or is a member or an element of something else, when the graph is built, then the call gives no edge.
 - A21: Given an open document whose buffer renames a procedure the file on disk still has under its old name, when the graph is built, then a dotted call to the old name from another file has `resolved` false and points at an `unresolved` node, there is no procedure node for the old name, and a dotted call to the new name is resolved to the buffer's procedure.
+- A22: Given `ExecFunction("Orders.Helpers." + sName)`, `ExecFunction("Orders.Helpers.Add" + sSuffix)` beside a procedure `Add`, `DoProc("Local" + sSuffix)` beside a procedure `Local`, `RunDS("Orders.Get" + sName)` and `CreateUdObject("Rules." + sName)`, when the graph is built, then none of them is an edge, there is no `unresolved` node for the first piece, and no edge points at `Add` or `Local`.
+- A23: Given `DoProc([LocalUp])`, `ExecFunction([Orders.Helpers.AddUp])`, `RunDS([Orders.GetOrders])` and `CreateUdObject([Rules.DueRule])`, when the graph is built, then each is an edge as its quoted form is, resolved the same way, located at the name with the brackets excluded.
+- A24: Given `Me: Name()`, `Me :Name()`, `Me:` with `Name()` on the next line, `Me` with `:Name()` on the next line, and the same on `Base` and on a variable created as a class, when the graph is built, then each is the `Method` edge `Me:Name()` written together is; the same call is followed by definition, hover and references, and judged by `diag.unknown_method` and `diag.unknown_procedure`.
 
 ## Rationale
 
@@ -166,10 +209,11 @@ wrong class is worse than a line missing. The check reads assignments, not
 their order, so a call written above the `CreateUdObject` is an edge too;
 that is a mistake the diagnostics may report, not one the graph hides.
 
-A method no class declares is not shown as missing, unlike a missing
-script. Every object answers methods of its own (`AddProperty`,
-`IsMethod`, `IsProperty`), which the index does not hold, so the server
-cannot tell a built-in from a typing mistake there.
+A method no class declares is not shown as missing in the graph, unlike a
+missing script. The diagnostics report it where the workspace settles the
+class (`diag.unknown_method`, `diag.unknown_procedure`), with the methods
+every object answers (`AddProperty`, `IsMethod`, `IsProperty`) left
+alone.
 
 Unresolved targets are nodes rather than dropped edges, because a missing
 script is exactly what a graph view should show. A missing same-file

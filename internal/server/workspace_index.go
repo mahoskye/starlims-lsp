@@ -30,6 +30,11 @@ type IndexedProcedure struct {
 	Parameters []string
 	StartLine  int
 	EndLine    int
+	// NameRange is where the name stands on the header, in characters of
+	// the file as read from disk (readSource): where a jump to the
+	// procedure lands while its file is not open. Zero for a procedure
+	// that only an open buffer has, whose place is read from the buffer.
+	NameRange providers.Range
 	// Doc carries the parsed docblock for cross-file hover/completion.
 	// Raw is zeroed at index time to avoid retaining full comment text.
 	Doc parser.ProcedureDoc
@@ -73,10 +78,17 @@ type FileSymbols struct {
 	DeclaredVars   []string
 	IncludeTargets []string
 	// ClassFields are the fields a class file declares: the names declared
-	// outside every procedure. Empty for a file that is not a class. With
-	// Procedures they are the members `Me:` and `Base:` completion offer
-	// from a class that is not open (feature.completion, issue #380).
-	ClassFields []string
+	// outside every procedure, each where it stands in its :DECLARE, in
+	// characters of the file as read from disk. Empty for a file that is
+	// not a class. With Procedures they are the members `Me:` and `Base:`
+	// completion offer from a class that is not open (feature.completion,
+	// issue #380), and where a jump to a field lands.
+	ClassFields []providers.ClassFieldDecl
+	// ClassName is the name a class file's :CLASS statement declares, and
+	// ClassNameRange where it stands, as NameRange does for a procedure:
+	// where a jump to the class lands while its file is not open.
+	ClassName      string
+	ClassNameRange providers.Range
 	// CallSites are the file's dispatch/RunDS/:INCLUDE call sites
 	// (issue #125). Candidate discovery only: reference locations and
 	// rename edits are always recomputed from current content at request
@@ -86,6 +98,11 @@ type FileSymbols struct {
 	// class, calls a method on one, or inherits one: the call graph's
 	// class edges (issue #369).
 	ClassSites []providers.ClassSite
+	// FieldSites are where the file reads or writes a member without
+	// calling it, on Me, Base or a variable whose class is settled
+	// (providers.ClassField): what references to a class field look
+	// through in a file that is not open.
+	FieldSites []providers.ClassSite
 	// Regions are the file's comment regions, for the region path of each
 	// call-graph node (feature.call_graph). HasAstral records whether the
 	// text holds a character outside the Basic Multilingual Plane, so the
@@ -134,8 +151,11 @@ type URICallSite struct {
 
 // IndexResolution is one candidate returned by the resolver methods.
 type IndexResolution struct {
-	URI      string
-	Line     int    // 0-based target line
+	URI  string
+	Line int // 0-based target line
+	// Range is where a jump to the target lands, in characters: the name
+	// of a procedure, or the start of a script's entry line.
+	Range    providers.Range
 	IsEntry  bool   // script entry point (vs a specific procedure)
 	ProcName string // resolved procedure name when !IsEntry
 	Anchored bool   // candidate came from a canonical-layout match
@@ -151,6 +171,12 @@ type WorkspaceSymbolResult struct {
 	URI       string
 	StartLine int
 	EndLine   int
+	// NameRange is where the name stands on the header, in characters.
+	// HasAstral says whether the file holds a character outside the Basic
+	// Multilingual Plane: only then do characters and UTF-16 units differ,
+	// and the file has to be read to convert the range.
+	NameRange providers.Range
+	HasAstral bool
 }
 
 // WorkspaceIndex is a thread-safe index of symbols across all workspace files.
@@ -226,40 +252,7 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 				continue
 			}
 
-			// A root that is a symbolic link is walked through its trailing
-			// separator: WalkDir does not follow the link itself, and the
-			// paths below it keep the name the client uses.
-			walkRoot := rootPath
-			if !os.IsPathSeparator(walkRoot[len(walkRoot)-1]) {
-				walkRoot += string(filepath.Separator)
-			}
-
-			filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, err error) error {
-				if err != nil {
-					return nil // skip errors, continue walking
-				}
-
-				// Check for cancellation
-				select {
-				case <-wi.stopCh:
-					return filepath.SkipAll
-				default:
-				}
-
-				if d.IsDir() {
-					// Dot-directories (.git, .claude, .history, ...) hold
-					// copies of scripts — history snapshots, worktrees —
-					// that would index every procedure twice (issue #255).
-					if path != walkRoot && strings.HasPrefix(d.Name(), ".") {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-
-				if !isSSLFile(path) {
-					return nil
-				}
-
+			wi.walkScripts(rootPath, func(path string) {
 				uri := pathToURI(path)
 				gen := wi.nextGen(uri)
 				wg.Add(1)
@@ -277,14 +270,106 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 
 					wi.safeIndex(uri, gen)
 				}()
-
-				return nil
 			})
 		}
 
 		wg.Wait()
 		wi.changed()
 	}()
+}
+
+// walkScripts calls visit with the path of every SSL file below dir, until
+// the index is stopped.
+func (wi *WorkspaceIndex) walkScripts(dir string, visit func(path string)) {
+	// A directory that is a symbolic link is walked through its trailing
+	// separator: WalkDir does not follow the link itself, and the paths
+	// below it keep the name the client uses.
+	walkRoot := dir
+	if !os.IsPathSeparator(walkRoot[len(walkRoot)-1]) {
+		walkRoot += string(filepath.Separator)
+	}
+
+	filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // skip errors, continue walking
+		}
+
+		// Check for cancellation
+		select {
+		case <-wi.stopCh:
+			return filepath.SkipAll
+		default:
+		}
+
+		if d.IsDir() {
+			// Dot-directories (.git, .claude, .history, ...) hold
+			// copies of scripts — history snapshots, worktrees —
+			// that would index every procedure twice (issue #255).
+			if path != walkRoot && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if isSSLFile(path) {
+			visit(path)
+		}
+		return nil
+	})
+}
+
+// IndexFolderAsync indexes the SSL files below uri when it names a folder
+// the startup walk covers: a workspace root or a folder below one, outside
+// the dot-directories. A client may report a created folder as one event,
+// and a folder moved outside the editor arrives so: without this the index
+// lost the files under the old name and never read them under the new one.
+// The files in skip (the open documents, whose text is the newer one) are
+// left as they are. The walk runs on its own goroutine, as every parse
+// does: a folder can hold a checkout.
+func (wi *WorkspaceIndex) IndexFolderAsync(uri string, skip map[string]struct{}) {
+	dir := uriToPath(uri)
+	if dir == "" || !wi.walksFolder(dir) {
+		return
+	}
+	wi.pending.Add(1)
+	go func() {
+		defer wi.pending.Done()
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return
+		}
+		wi.walkScripts(dir, func(path string) {
+			file := pathToURI(path)
+			if _, skipped := skip[file]; !skipped {
+				wi.ReindexAsync(file)
+			}
+		})
+	}()
+}
+
+// walksFolder reports whether the startup walk enters dir: a workspace
+// root, or a folder below one with no dot-directory on the way, itself
+// included.
+func (wi *WorkspaceIndex) walksFolder(dir string) bool {
+	for _, rootURI := range wi.rootURIs {
+		rootPath := uriToPath(rootURI)
+		if rootPath == "" {
+			continue
+		}
+		rel, err := filepath.Rel(rootPath, dir)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if rel == "." {
+			return true
+		}
+		for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
+			if strings.HasPrefix(name, ".") {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // changed reports a change to the index to onChange.
@@ -344,6 +429,26 @@ func (wi *WorkspaceIndex) Indexable(uri string) bool {
 	return false
 }
 
+// RelativePath names uri as a developer reads it: its path below the
+// workspace root that holds it, with forward slashes; the whole path for a
+// file outside every root.
+func (wi *WorkspaceIndex) RelativePath(uri string) string {
+	path := uriToPath(uri)
+	if path == "" {
+		return uri
+	}
+	for _, rootURI := range wi.rootURIs {
+		rootPath := uriToPath(rootURI)
+		if rootPath == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(rootPath, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(path)
+}
+
 // SyncLiveProcedures sets which procedures of an open document its file on
 // disk does not have yet, so a dispatch to a procedure renamed or added in
 // the editor resolves before the file is saved. The names on disk stay: a
@@ -370,7 +475,7 @@ func (wi *WorkspaceIndex) SyncLiveProcedures(uri string, procs []parser.Procedur
 	for _, p := range procs {
 		if name := strings.ToLower(p.Name); !known[name] {
 			known[name] = true
-			live := newIndexedProcedure(p)
+			live := newIndexedProcedure(p, nil)
 			live.unsaved = true
 			synced = append(synced, live)
 			after = append(after, name)
@@ -387,11 +492,13 @@ func (wi *WorkspaceIndex) SyncLiveProcedures(uri string, procs []parser.Procedur
 	wi.addToLookupsLocked(&live)
 }
 
-// newIndexedProcedure is the index's record of a parsed procedure.
-func newIndexedProcedure(proc parser.ProcedureInfo) IndexedProcedure {
+// newIndexedProcedure is the index's record of a parsed procedure. tokens
+// are the file's, to find the name on the header; nil for a procedure of
+// an open buffer, which is never located from the index.
+func newIndexedProcedure(proc parser.ProcedureInfo, tokens []lexer.Token) IndexedProcedure {
 	doc := proc.Doc
 	doc.Raw = "" // full comment text is not needed at workspace scale
-	return IndexedProcedure{
+	indexed := IndexedProcedure{
 		Name:       proc.Name,
 		Parameters: proc.Parameters,
 		StartLine:  proc.StartLine,
@@ -399,6 +506,10 @@ func newIndexedProcedure(proc parser.ProcedureInfo) IndexedProcedure {
 		Doc:        doc,
 		IsPrivate:  proc.IsPrivate,
 	}
+	if tokens != nil {
+		indexed.NameRange = providers.ProcedureNameRange(tokens, proc)
+	}
+	return indexed
 }
 
 // ReindexAsync queues uri for indexing on the background worker and
@@ -483,16 +594,24 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 
 	indexed := make([]IndexedProcedure, len(procs))
 	for i, proc := range procs {
-		indexed[i] = newIndexedProcedure(proc)
+		indexed[i] = newIndexedProcedure(proc, tokens)
 	}
 
 	category, scriptName, anchored := deriveScriptIdentity(path)
 	entryParams, entryLine := entryParameters(uri, content, p, ast)
 	variables := p.ExtractVariables()
-	isClass := isClassFileFromTokens(tokens)
-	var classFields []string
+	className, classNameRange, isClass := providers.ClassStatement(tokens)
+	var classFields []providers.ClassFieldDecl
 	if isClass {
-		classFields = providers.ClassFieldNames(procs, variables)
+		classFields = providers.ClassFieldDecls(procs, variables)
+	}
+	var classSites, fieldSites []providers.ClassSite
+	for _, site := range providers.ExtractClassMemberSites(tokens) {
+		if site.Kind == providers.ClassField {
+			fieldSites = append(fieldSites, site)
+		} else {
+			classSites = append(classSites, site)
+		}
 	}
 
 	fs := &FileSymbols{
@@ -500,6 +619,8 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		Procedures:      indexed,
 		IsClass:         isClass,
 		ClassFields:     classFields,
+		ClassName:       className,
+		ClassNameRange:  classNameRange,
 		IsDataSource:    isDataSourceURI(uri),
 		ModTime:         info.ModTime(),
 		ScriptName:      scriptName,
@@ -511,7 +632,8 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		DeclaredVars:    dedupeVariableNames(variables),
 		IncludeTargets:  providers.ExtractIncludeTargets(tokens),
 		CallSites:       indexedCallSites(providers.ExtractCallSites(tokens)),
-		ClassSites:      providers.ExtractClassSites(tokens),
+		ClassSites:      classSites,
+		FieldSites:      fieldSites,
 		Regions:         providers.ExtractRegions(tokens),
 		HasAstral:       hasAstral(content),
 	}
@@ -672,6 +794,8 @@ func (wi *WorkspaceIndex) SearchSymbols(query string, openURIs map[string]struct
 				URI:       uri,
 				StartLine: proc.StartLine,
 				EndLine:   proc.EndLine,
+				NameRange: proc.NameRange,
+				HasAstral: fs.HasAstral,
 			})
 
 			if len(results) >= maxSymbolResults {
@@ -734,7 +858,12 @@ func entryResolutionLocked(fs *FileSymbols) IndexResolution {
 	if fs.EntryParamsLine > 0 {
 		line = fs.EntryParamsLine - 1
 	}
-	return IndexResolution{URI: fs.URI, Line: line, IsEntry: true, Anchored: fs.HasLayoutAnchor}
+	return IndexResolution{URI: fs.URI, Line: line, Range: lineStartRange(line), IsEntry: true, Anchored: fs.HasLayoutAnchor}
+}
+
+// lineStartRange is the empty range at the start of the 0-based line.
+func lineStartRange(line int) providers.Range {
+	return providers.Range{Start: providers.Position{Line: line}, End: providers.Position{Line: line}}
 }
 
 // procResolutionLocked builds a procedure resolution when the named
@@ -747,6 +876,7 @@ func procResolutionLocked(fs *FileSymbols, procName string) (IndexResolution, bo
 			return IndexResolution{
 				URI:      fs.URI,
 				Line:     proc.StartLine - 1,
+				Range:    proc.NameRange,
 				ProcName: proc.Name,
 				Anchored: fs.HasLayoutAnchor,
 			}, true
@@ -835,14 +965,30 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 			}
 		}
 		// Rule 2: degrade to script-basename match, ignoring the category —
-		// only when the category chain found no script at all.
+		// only when the category chain found no script at all. Where
+		// several scripts have the name, a script outside the canonical
+		// layout whose folder the target names comes before the others:
+		// its folder stands in for the category, as in a 2-part target
+		// (folderScriptLocked). Of `Orders/Helpers.ssl` and
+		// `Lab/Helpers.ssl`, `Orders.Helpers.Total` means the first.
 		if !scriptMatched {
+			folder := parts[len(parts)-3]
+			var named, inFolder []*FileSymbols
 			for _, uri := range wi.byScriptName[script] {
 				if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
-					scriptMatched = true
-					if r, ok := procResolutionLocked(fs, procName); ok {
-						results = append(results, r)
+					named = append(named, fs)
+					if !fs.HasLayoutAnchor && strings.EqualFold(fs.ParentFolder, folder) {
+						inFolder = append(inFolder, fs)
 					}
+				}
+			}
+			if len(inFolder) > 0 {
+				named = inFolder
+			}
+			for _, fs := range named {
+				scriptMatched = true
+				if r, ok := procResolutionLocked(fs, procName); ok {
+					results = append(results, r)
 				}
 			}
 		}
@@ -1133,6 +1279,19 @@ func (wi *WorkspaceIndex) Files() []*FileSymbols {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].URI < out[j].URI })
 	return out
+}
+
+// AnyFile reports whether is holds for any indexed file. is runs under the
+// index's read lock and must not call back into the index.
+func (wi *WorkspaceIndex) AnyFile(is func(*FileSymbols) bool) bool {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	for _, fs := range wi.files {
+		if is(fs) {
+			return true
+		}
+	}
+	return false
 }
 
 // FileSymbolsFor returns the indexed symbols for a URI. The returned value

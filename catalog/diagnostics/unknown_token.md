@@ -42,6 +42,17 @@ history:
       Defers inside a statement of comment text stranded by a `;` (a
       banner's `..` leaders, say): comment_text_after_terminator reports
       the cause once, at error severity.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A character that does not show is named by its code point. A stray
+      byte-order mark between quotes read as `Unknown token: ''`; it is
+      now `Unknown token: U+FEFF, a byte-order mark that is not at the
+      start of the file`. Every mark of the run at the start of a file is
+      an encoding marker, not only the first
+      (feature.diagnostics_pipeline A46): a second one, which a client
+      that keeps the mark and writes its own makes, was reported here.
+      Found by an independent checker.
 issues: ["#291"]
 ---
 
@@ -49,7 +60,12 @@ issues: ["#291"]
 
 Flags every token the lexer classified as unknown — a character or sequence
 that fits no SSL token class (e.g. a backtick, `?`, `\`, or a non-ASCII
-letter). The range covers the token and the message quotes its text.
+letter). The range covers the token and the message quotes its text. A
+character that does not show (a byte-order mark away from the start of
+the file, a zero-width space, a control character) is named by its code
+point, since nothing would stand between the quotes: `Unknown token:
+U+FEFF, a byte-order mark that is not at the start of the file`,
+`Unknown token: U+200B, a character that does not show`.
 Error severity: such code cannot compile.
 
 It must NOT flag:
@@ -62,7 +78,8 @@ It must NOT flag:
   same guard covers qualified names (`:INHERIT MyCat.BaseClass;`), whose
   dotted segments follow an identifier;
 - a UTF-8 byte-order mark at the start of the file — an encoding marker,
-  which the lexer keeps as zero-width whitespace;
+  which the lexer keeps as whitespace — nor a further mark directly
+  after it or after white space before the first token;
 - dotted boolean literals (`.T.`, `.F.`) and dotted logical operators
   (`.AND.`, `.OR.`, `.NOT.`) — the lexer classifies those as literals and
   operators, so they never reach this rule;

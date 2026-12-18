@@ -1899,7 +1899,10 @@ func isSQLNameToken(t SQLToken) bool {
 	// A double-quoted or bracketed span is a quoted identifier in SQL
 	// (`FROM "Orders"`, `FROM [Orders]`);
 	// only single quotes make a literal (issue #327).
+	// So is a keyword that is also an everyday name: `SET Level = 2`,
+	// `FROM Sequence s` (sqlNameKeywords).
 	return t.Type == SQLTokenIdentifier || t.Type == SQLTokenFunction ||
+		t.Type == SQLTokenKeyword && sqlNameKeywords[strings.ToUpper(t.Text)] ||
 		(t.Type == SQLTokenString && (strings.HasPrefix(t.Text, `"`) || strings.HasPrefix(t.Text, "[")))
 }
 

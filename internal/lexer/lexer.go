@@ -124,12 +124,27 @@ func (l *Lexer) Tokenize() []Token {
 		l.pos = 1
 	}
 
+	// More marks may follow the first, and white space may stand before
+	// them (the place a server holds for the client's own mark): every
+	// mark with nothing but white space before it is an encoding marker.
+	leading := true
+
 	for l.pos < len(l.input) {
 		char := l.input[l.pos]
 
 		switch {
+		case char == '\uFEFF' && leading:
+			tokens = append(tokens, Token{Type: TokenWhitespace, Text: "\uFEFF", Line: l.line, Column: l.column, Offset: l.pos})
+			l.advance()
+			continue
+
 		case l.isWhitespace(char):
 			tokens = append(tokens, l.readWhitespace())
+			continue
+		}
+		leading = false
+
+		switch {
 
 		case char == '/' && l.peek(1) == '*':
 			tokens = append(tokens, l.readBlockComment())

@@ -70,6 +70,10 @@ type RegionInfo struct {
 	// itself for an unnamed region.
 	NameColumn int
 	NameLength int
+	// End is the position just after the closing marker, or the end of the
+	// text for a region that is not closed. EndLine is the line folding
+	// ends on, which is the marker's first.
+	End Position
 }
 
 type regionEvent struct {
@@ -78,6 +82,8 @@ type regionEvent struct {
 	IsStart    bool
 	NameColumn int
 	NameLength int
+	// End is the position just after a closing marker.
+	End Position
 }
 
 // GetDocumentSymbols returns all document symbols.
@@ -118,7 +124,7 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 			Kind: SymbolKindFunction,
 			Range: Range{
 				Start: Position{Line: proc.StartLine - 1, Character: 0},
-				End:   Position{Line: proc.EndLine - 1, Character: 0},
+				End:   procedureEnd(tokens, proc),
 			},
 			SelectionRange: procedureNameSelectionRange(tokens, proc),
 			Children:       nil,
@@ -217,8 +223,9 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 		regionParent[r] = innermost(regions[r].StartLine, regions[r].EndLine, r)
 	}
 	procRegion := make([]int, len(procSymbols))
-	for i, procSym := range procSymbols {
-		procRegion[i] = innermost(procSym.Range.Start.Line+1, procSym.Range.End.Line+1, len(regions))
+	for i := range procSymbols {
+		// By the lines folding uses: a range may end a line further on.
+		procRegion[i] = innermost(procedures[i].StartLine, procedures[i].EndLine, len(regions))
 	}
 	varRegion := make([]int, len(varSymbols))
 	for i, varSym := range varSymbols {
@@ -234,7 +241,7 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 			Kind: SymbolKindNamespace,
 			Range: Range{
 				Start: Position{Line: region.StartLine - 1, Character: 0},
-				End:   Position{Line: region.EndLine - 1, Character: 0},
+				End:   region.End,
 			},
 			SelectionRange: Range{
 				Start: Position{Line: region.StartLine - 1, Character: region.NameColumn},
@@ -280,6 +287,60 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 	}
 
 	return symbols
+}
+
+// procedureEnd returns the position just after the statement that ends
+// proc: the `;` of its :ENDPROC, or the keyword itself while the `;` is not
+// typed yet. A procedure with no :ENDPROC runs to the end of the text, as
+// its EndLine does. An editor asks which symbol's range holds the caret, so
+// a range that stopped at the start of the :ENDPROC line left that line
+// outside its own procedure.
+func procedureEnd(tokens []lexer.Token, proc parser.ProcedureInfo) Position {
+	// The :ENDPROC that ends proc is the first one after its header.
+	header := -1
+	for i, token := range tokens {
+		if token.Line > proc.EndLine {
+			break
+		}
+		if token.Type != lexer.TokenKeyword {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimPrefix(token.Text, ":")) {
+		case "PROCEDURE":
+			if header < 0 && token.Line == proc.StartLine {
+				if name := nextSignificantToken(tokens, i+1); name >= 0 && strings.EqualFold(tokens[name].Text, proc.Name) {
+					header = i
+				}
+			}
+		case "ENDPROC":
+			if header < 0 {
+				continue
+			}
+			if next := nextSignificantToken(tokens, i+1); next >= 0 && tokens[next].Type == lexer.TokenPunctuation && tokens[next].Text == ";" {
+				return tokenEnd(tokens[next])
+			}
+			return tokenEnd(token)
+		}
+	}
+	return textEnd(tokens)
+}
+
+// textEnd returns the position just after the last character the tokens
+// were read from.
+func textEnd(tokens []lexer.Token) Position {
+	for i := len(tokens) - 1; i >= 0; i-- {
+		if tokens[i].Type != lexer.TokenEOF {
+			return tokenEnd(tokens[i])
+		}
+	}
+	return Position{}
+}
+
+// ProcedureNameRange returns the range of proc's name on its header, in
+// characters: where a jump to the procedure lands, in its own file or from
+// another one.
+func ProcedureNameRange(tokens []lexer.Token, proc parser.ProcedureInfo) Range {
+	return procedureNameSelectionRange(tokens, proc)
 }
 
 // procedureNameSelectionRange returns the range covering exactly the
@@ -351,7 +412,7 @@ func ExtractRegions(tokens []lexer.Token) []RegionInfo {
 			}
 
 			if regionEndPattern.MatchString(text) {
-				events = append(events, regionEvent{Line: token.Line, IsStart: false})
+				events = append(events, regionEvent{Line: token.Line, IsStart: false, End: tokenEnd(token)})
 			}
 		}
 	}
@@ -393,6 +454,7 @@ func ExtractRegions(tokens []lexer.Token) []RegionInfo {
 			EndLine:    event.Line,
 			NameColumn: start.nameCol,
 			NameLength: start.nameLen,
+			End:        event.End,
 		})
 	}
 
@@ -403,6 +465,7 @@ func ExtractRegions(tokens []lexer.Token) []RegionInfo {
 			EndLine:    lastLine,
 			NameColumn: region.nameCol,
 			NameLength: region.nameLen,
+			End:        textEnd(tokens),
 		})
 	}
 

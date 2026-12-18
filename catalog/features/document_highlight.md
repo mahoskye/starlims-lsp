@@ -11,6 +11,9 @@ tests:
   - internal/providers/occurrences_test.go
   - internal/providers/document_highlight_test.go
   - internal/server/document_highlight_test.go
+  - internal/server/symbol_cursor_test.go
+  - internal/providers/class_navigation_test.go
+  - internal/server/class_navigation_test.go
 history:
   - date: 2026-12-14
     ref: "Phase B (ADR 0058 follow-up)"
@@ -35,6 +38,22 @@ history:
       parameter's declaration and its `@name` placeholders (A9). It
       marked the declaration alone and answered nothing on a
       placeholder, where references had come to list both.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The cursor is read as references read it (feature.references A30):
+      inside the variable of a `?name?` placeholder the variable's
+      occurrences are highlighted (A11), where a string was always silent;
+      on a word of a `RunDS` or dotted target that only spells a symbol
+      nothing is. In a SQL data source the `@` of a placeholder highlights
+      as its name does (A10).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Classes highlight as references list them (A12). A member after `:`
+      was always silent, so the calls of a method through `Me` and `Base`
+      and the uses of a field were not marked, from the member or from the
+      declaration.
 issues: []
 ---
 
@@ -57,14 +76,28 @@ occurrences of the symbol under the cursor, classifying each occurrence as
   - `Read` (`2`): all other symbol references and procedure dispatch call sites.
 - **Code blocks** (`{|x| ...}`) are read as code: the cursor may be inside
   one, and an occurrence there is classified by the code around it.
-- **Silence rules:** cursor inside a comment, inside a non-dispatch string, on a
-  member after `:`, or on a keyword/literal/operator token (`.T.`, `.F.`,
-  `.AND.`, `.OR.`, `.NOT.`) returns empty/nil. Unknown URIs return nil.
+- **Classes:** on a method, a field or a class that references follow
+  (`feature.references`, "Classes"), the highlights are the references in
+  this document: a method's header and its calls through `Me`, `Base` and
+  a variable whose class is settled, a field's `:DECLARE` and its member
+  uses, the name on `:CLASS` and the creates and inherits of the class,
+  whether the cursor is on the declaration or on a site, and whether the
+  declaration is in this document or in another. Only this document is
+  searched. The name on `:PROCEDURE`, `:CLASS` and in `:DECLARE` and the
+  target of an assignment (`Me:nSeen := …`) are `Write`, anything else
+  `Read`.
+- **Silence rules:** cursor inside a comment, inside a string or a `:REGION`
+  body that is not a use, on a member after `:` that reaches nothing the
+  workspace declares, or on a keyword/literal/operator
+  token (`.T.`, `.F.`, `.AND.`, `.OR.`, `.NOT.`) returns empty/nil. The strings
+  that are uses are a 1-part dispatch target and the variable of a `?name?`
+  placeholder (`feature.references` A30, A31). Unknown URIs return nil.
 - **SQL data sources:** the file is read as references read it
   (`feature.references` A28): the header, and of the SQL the `@name`
   placeholders alone. On a parameter or its placeholder the declaration
   is `Write` and each placeholder `Read`; a word of the SQL, a column
-  spelled like a parameter and a `--` comment have no highlight.
+  spelled like a parameter and a `--` comment have no highlight. The `@`
+  of a placeholder belongs to its name (`feature.references` A29).
 - **UTF-16 positions:** all returned ranges are converted to UTF-16 code units
   at the protocol boundary.
 
@@ -79,6 +112,9 @@ occurrences of the symbol under the cursor, classifying each occurrence as
 - A7: Given a variable used in a `?name?` SQL placeholder and in a code block beside a like-named member, when `textDocument/documentHighlight` is requested on it, then the placeholder and the variable in the block are highlighted as `Read` and the member is not.
 - A8: Given the cursor inside a code block, when `textDocument/documentHighlight` is requested on a parameter of the block, then its parameter list is `Write` and its uses in the block are `Read`; on a variable declared outside, every occurrence is returned and an assignment in the block is `Write`; on a member or a string's text there, the result is empty.
 - A9: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T WHERE L = @nLab`, when `textDocument/documentHighlight` is requested on `nLab` in the declaration or in `@nLab`, then the declaration (`Write`) and the placeholder (`Read`) are returned, the ranges references return, and the column is not.
+- A10: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `... AND L = @nLab`, when `textDocument/documentHighlight` is requested on the `@` of `@nLab`, then the declaration (`Write`) and the placeholder's name (`Read`) are returned, as from the `n` after it; on the first `@` of `@@nLab`, on an `@` in a string, in a comment, in the header or standing alone, and on an `@` in a script, nothing is returned.
+- A11: Given a parameter `sId` used in code, in `SQLExecute("... b = ?sId? ...")` and in a `:REGION` body holding `?sId?`, when `textDocument/documentHighlight` is requested on each letter of the name inside either placeholder, then the highlights are the ones requested on the use in code; requested inside a bare `DoProc("Calc")` target, they are the ones the procedure's header gives.
+- A12: Given a class with `:DECLARE nSeen;`, `:INHERIT Rules.BaseRule;` and methods that call `Me:Days(1)`, `Base:Days(2)`, `Me:Twice()` and assign and read `Me:nSeen`, and a script that creates an object of a class and calls it, when `textDocument/documentHighlight` is requested on a method's header, on the method name of a `Me:`, `Base:` or settled-variable call, on a field's name in its `:DECLARE` or in a member use, on the name on `:CLASS`, on a `CreateUdObject` string or on an `:INHERIT` path, then the ranges are exactly the ones references return in that document, with the name on `:PROCEDURE` and `:CLASS`, the field's `:DECLARE` and an assigned member `Write` and every other one `Read`; on a member of a receiver nothing settles nothing is returned.
 
 ## Rationale
 

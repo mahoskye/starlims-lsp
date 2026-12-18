@@ -17,6 +17,8 @@ the :PROCEDURE line is swallowed, so its :ENDPROC is unmatched
 :RETURN Upper(AllTrim(sCode));
 :ENDPROC;
 -- diagnostics --
+1:1-1:40 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of ':PROCEDURE CleanCode' on line 2: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
 5:1-5:9 error unmatched_block_end: Unexpected ':ENDPROC' without matching block start
 -- diagnostics [--strict --info] --
+1:1-1:40 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of ':PROCEDURE CleanCode' on line 2: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
 5:1-5:9 error unmatched_block_end: Unexpected ':ENDPROC' without matching block start

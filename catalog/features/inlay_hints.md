@@ -13,6 +13,8 @@ tests:
   - internal/providers/inlayhints_test.go
   - internal/providers/inlayhints_slots_test.go
   - internal/server/utf16_output_test.go
+  - internal/server/literal_targets_test.go
+  - internal/server/inlay_refresh_test.go
 history:
   - date: 2026-02-02
     ref: "b44eaf9"
@@ -63,6 +65,15 @@ history:
     ref: "v0.34.0 audit"
     note: >-
       Calls inside a code block are hinted (A14). They had no hints.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A procedure named in a bracket string has its parameters hinted
+      (A15), as one named in quotes: `DoProc([Calc], {100, 25.50})` calls
+      the procedure too. After an inlay hint setting changes, the server
+      asks the editor to fetch the hints again (A16). An editor asks again
+      only when the text changes, so it went on showing the hints of the
+      old settings.
 issues: ["#46"]
 ---
 
@@ -88,7 +99,10 @@ Serves `textDocument/inlayHint` with parameter-name hints:
   `:PROCEDURE` in the current document and the second is an array literal
   `{...}`, the procedure's own parameter names are additionally hinted
   inside the array; when the name is a variable, only the outer hints are
-  shown.
+  shown. The literal is one string alone, of any of the three kinds
+  (`"Calc"`, `'Calc'`, `[Calc]`), as every reader of a call's target takes
+  it (feature.cross_file_resolution, call targets): a name built by
+  concatenation names no procedure.
 - A skipped argument (`RunSQL(sSQL,, aValues)`) gets no hint and keeps its
   slot: the arguments after it are hinted with the parameters they bind to.
   The same holds for a skipped element of a DoProc/ExecFunction array. A
@@ -106,6 +120,12 @@ Serves `textDocument/inlayHint` with parameter-name hints:
   for signatures with fewer parameters than the threshold, and inner
   DoProc/ExecFunction array hints for target procedures with fewer
   parameters. The `sProcName:`/`aParams:` outer hints are always shown.
+- When `ssl.inlayHints.enabled` or `ssl.inlayHints.minParameterCount`
+  changes, the server sends `workspace/inlayHint/refresh`, so the editor
+  fetches the hints of the documents it shows again. The request goes only
+  to a client that announced `workspace.inlayHint.refreshSupport`, and only
+  when a value changed: a settings notification that leaves both as they
+  were, or changes other settings, sends none.
 - Only calls within the client-requested line range are processed.
 - Hint positions count characters in UTF-16 code units, the encoding
   the server advertises, so a character outside the Basic Multilingual
@@ -127,6 +147,8 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - A12: Given `RunSQL(s,, a);`, when hints are requested, then `s` is hinted `sCommandString:` and `a` is hinted `aValues:`, with no hint for the skipped connection name, whether or not a space separates the commas.
 - A13: Given `:PROCEDURE P;` with `:PARAMETERS nA, nB, nC;`, when hints are requested for `DoProc("P", {aX[1,2], 5, 6})`, then `nA:`, `nB:` and `nC:` precede `aX[1,2]`, `5` and `6`; for `DoProc("P", {x, {1,2}, y})` they precede `x`, `{1,2}` and `y`; and for `DoProc("P", {x,, y})` only `nA:` and `nC:` appear.
 - A14: Given `AEval(aRows, {|x| Left(x, 2)});`, when hints are computed, then the arguments of `Left` are hinted as well as those of `AEval`, also in a nested block and for a `DoProc` whose array names a procedure's parameters; on a block that spans lines only the calls on the requested lines are hinted, and a member call or a string in a block gets none.
+- A15: Given a document defining `:PROCEDURE LocalUp;` with `:PARAMETERS nA, nB;` and a call `DoProc([LocalUp], {1, 2});`, when hints are requested, then `nA:` and `nB:` are produced inside the array as for `DoProc("LocalUp", {1, 2})`; given `DoProc("Local" + sSuffix, {1, 2})` beside a procedure `Local`, then only the two outer hints are produced.
+- A16: Given a client that announced `workspace.inlayHint.refreshSupport`, when a `workspace/didChangeConfiguration` changes `ssl.inlayHints.enabled` or `ssl.inlayHints.minParameterCount`, then the server sends one `workspace/inlayHint/refresh` request; when the notification leaves both values as they were (the same values again, other settings, a value that is ignored), then it sends none; and a client that did not announce the capability is never sent one.
 
 ## Rationale
 

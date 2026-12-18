@@ -228,7 +228,13 @@ sNewStatus := Upper(AllTrim(sNewStatus));
 	:PARAMETERS sSampleId, sStatus, sUserId;
 	:DECLARE sSQL, bOk;
 
-	sSQL := "UPDATE LabSamples SET Status = ?, ChangedBy = ?, ChangedOn = ? WHERE SampleId = ?";
+	sSQL := "
+	    UPDATE LabSamples SET
+	        Status = ?,
+	        ChangedBy = ?,
+	        ChangedOn = ?
+	    WHERE SampleId = ?
+	";
 	bOk := RunSQL(sSQL,, {sStatus, sUserId, Now(), sSampleId});
 
 	:RETURN bOk;
