@@ -429,8 +429,9 @@ func (s *SSLServer) handleDidChange(context *glsp.Context, params *protocol.DidC
 	uri := canonicalURI(params.TextDocument.URI)
 	version := int(params.TextDocument.Version)
 
-	// Get current content
-	content, ok := s.documents.GetDocument(uri)
+	// Get current content, as the client holds it: its ranges count a
+	// byte-order mark it kept.
+	content, ok := s.documents.ClientText(uri)
 	if !ok {
 		return nil
 	}
@@ -762,7 +763,7 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	diagnostics = capDiagnostics(diagnostics, s.settings.MaxNumberOfProblems)
 
 	// Convert to protocol diagnostics, ranges in UTF-16 units (issue #307).
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	protocolDiags := make([]protocol.Diagnostic, 0, len(diagnostics))
 	for _, d := range diagnostics {
 		protocolDiags = append(protocolDiags, toProtocolDiagnostic(m, d))

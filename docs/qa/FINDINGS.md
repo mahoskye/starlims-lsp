@@ -112,26 +112,32 @@ may name an earlier parameter (`nNext := nLab + 1` becomes
 `:DEFAULT nNext, nLab + 1;`). What is open from it is below, marked
 *checker 7*.
 
+It also found one that was there before the round, for every kind of
+file: a byte-order mark kept in an open document. A client that sends
+U+FEFF as the first character of the text counts it, and the server gave
+it no place, so every answer on the first line was one place to the left
+and rename wrote over the character before the name
+(`:PARAMETERS sDay,zNewb;`). The server now holds white space where the
+client holds the mark, so every feature names the client's positions, and
+no edit starts before the mark (pipeline A40, rename A37). Checked over a
+real connection: 7,191 requests on eight documents, each asked with and
+without the mark, at every position.
+
+A fourth independent check (*checker 8*), of marked documents alone and
+not told what was changed, found no P1: about 4,400 positions on 85
+files against the same text without the mark, 1,327 random ranges, and
+480 change steps in which the server's text never left the client's. It
+found one P2, mended: the outline, a jump to a script, the call graph and
+a problem that covers the file still named the place before the mark,
+where typing pushes the mark into the file, and with the caret there
+nothing answered. The server now names the place after the mark and
+answers at the place before it as at the place after. A range of lines
+from the first also lost that line's indentation with the mark in front;
+mended with it. What is open from it is below.
+
 ### P1
 
-- **A byte-order mark kept in an open document moves every answer on its
-  first line one place to the left.** With U+FEFF as the first character
-  of the `didOpen` text, rename on `nLab` in
-  `:PARAMETERS sDay := "", nLab := 1;` writes over `" nLa"`: the line
-  becomes `:PARAMETERS sDay := "",zNewb := 1;`. Definition, references
-  and diagnostics on that line are one place left too; prepare rename is
-  right. With a comment under the mark the declaration is not found and
-  rename changes the placeholder alone. A script does the same
-  (`:PARAMETERS sDay;` becomes `:PARAMETERSzNewy;`). *Should:* the
-  catalog speaks of the mark in a closed file (references A25, rename
-  A32) and at the command line (cli contract A20), where it takes no
-  column; for an open document it is silent. The lexer's comment says
-  "Editors strip it before the server sees the document", and the server
-  relies on that. *Seen by:* server (checker 7), only where the client
-  sends the mark; the same in v0.35.0. Which clients send it was not
-  looked at. *Where:* the lexer gives the mark no column and the text
-  helpers count it; the fix is at the protocol boundary, for every
-  feature at once.
+None open.
 
 ### P2
 
@@ -161,6 +167,27 @@ may name an earlier parameter (`nNext := nLab + 1` becomes
 - **In a block, `"abc":Nope()` gets `unexpected_token` without the
   `unknown_keyword` a statement gets with it.** One finding for the text
   either way. *Seen by:* server.
+- **At the very start of a file that starts with a comment, completion
+  offers nothing;** at the start of a comment anywhere else it offers its
+  list, and so it does in the same file with a byte-order mark kept in
+  front. *Seen by:* server (the comparison for pipeline A40; checker 8).
+- **A second byte-order mark right after the first is an unknown token,
+  and formatting then puts two blank lines after the marks;** a SQL data
+  source that starts so is read as SSL. A client that keeps the mark and
+  also saves with one makes this file. The catalog speaks only of a mark
+  at the start. *Seen by:* server (checker 8).
+- **The unknown-token problem for a stray byte-order mark shows the mark
+  itself between its quotes,** which reads as `Unknown token: ''`. *Seen
+  by:* server (checker 8).
+- **A jump into a closed file that has a byte-order mark on disk names
+  its very start.** Ranges in a file read from disk are counted without
+  the mark (references A25, rename A32); a client that keeps the mark
+  when it opens the file lands in front of it. Not looked at further.
+  *Seen by:* server (checker 8 did not reach it; read from the catalog).
+- **Completion with the caret before a kept byte-order mark inserts
+  there:** the items carry no range, so the client writes at the caret,
+  in front of the mark. Typing there does the same without the server.
+  *Seen by:* server (checker 8).
 - **Of two `:PARAMETERS` statements in a SQL data source the second is
   followed as a declaration.** Hover on its `@nLab` says "parameter
   variable", references and rename take it for one, and

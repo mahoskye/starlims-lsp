@@ -15,7 +15,7 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 		return nil, nil
 	}
 
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	var highlights []providers.DocumentHighlight
 
 	// A SQL data source is read as references read it: its header and the
@@ -35,7 +35,7 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 		return nil, nil
 	}
 
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	out := make([]protocol.DocumentHighlight, 0, len(highlights))
 	for _, h := range highlights {
 		kind := protocol.DocumentHighlightKind(h.Kind)

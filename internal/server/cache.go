@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 
 	"starlims-lsp/internal/lexer"
@@ -25,21 +26,54 @@ type DocumentCache struct {
 type DocumentManager struct {
 	documents map[string]string         // URI -> content
 	cache     map[string]*DocumentCache // URI -> cache
-	mu        sync.RWMutex
+	// marked holds the documents whose client keeps a byte-order mark as
+	// the first character of the text (see SetDocument).
+	marked map[string]bool
+	mu     sync.RWMutex
 }
+
+// byteOrderMark is the UTF-8 byte-order mark, U+FEFF.
+const byteOrderMark = "\uFEFF"
+
+// markPlace is what the server holds where the client holds a byte-order
+// mark: a no-break space. Like the mark it is one character and one
+// UTF-16 unit. The lexer reads it as white space, and so does everything
+// that skips white space before the first statement; it is not a blank or
+// a tab, so nothing that copies a line's indentation copies it.
+const markPlace = "\u00a0"
 
 // NewDocumentManager creates a new DocumentManager.
 func NewDocumentManager() *DocumentManager {
 	return &DocumentManager{
 		documents: make(map[string]string),
 		cache:     make(map[string]*DocumentCache),
+		marked:    make(map[string]bool),
 	}
 }
 
 // SetDocument stores or updates a document.
+//
+// Most editors take a byte-order mark out of the text before they send it.
+// One that leaves it in counts it as the first character of the first
+// line, so every position it sends and expects on that line is one place
+// further right than in the text without the mark. The mark is an encoding
+// marker and no part of the code: the server keeps white space in its
+// place (markPlace). White space before the first statement changes
+// nothing the server says, and it takes the one place the client counts,
+// so every feature names the client's positions without knowing of the
+// mark. HasMark tells the few
+// places that write edits, which must not write over it (keepMark), and
+// ClientText gives the text as the client holds it.
 func (dm *DocumentManager) SetDocument(uri string, content string, version int) {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
+
+	if strings.HasPrefix(content, byteOrderMark) {
+		content = markPlace + content[len(byteOrderMark):]
+		dm.marked[uri] = true
+	} else {
+		delete(dm.marked, uri)
+	}
 
 	// Drop the parse of the old text. The version alone does not tell: a
 	// client may send new text under a version it already used.
@@ -55,6 +89,28 @@ func (dm *DocumentManager) GetDocument(uri string) (string, bool) {
 	defer dm.mu.RUnlock()
 
 	content, ok := dm.documents[uri]
+	return content, ok
+}
+
+// HasMark reports whether the client's text of uri starts with a
+// byte-order mark, which the stored text holds markPlace for.
+func (dm *DocumentManager) HasMark(uri string) bool {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+	return dm.marked[uri]
+}
+
+// ClientText returns the content of a document as the client holds it:
+// with its byte-order mark when the client sent one. Changes the client
+// sends are applied to this text.
+func (dm *DocumentManager) ClientText(uri string) (string, bool) {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+
+	content, ok := dm.documents[uri]
+	if ok && dm.marked[uri] {
+		content = byteOrderMark + content[len(markPlace):]
+	}
 	return content, ok
 }
 
@@ -78,6 +134,7 @@ func (dm *DocumentManager) RemoveDocument(uri string) {
 
 	delete(dm.documents, uri)
 	delete(dm.cache, uri)
+	delete(dm.marked, uri)
 }
 
 // GetCache returns the cached parse results for a document.

@@ -196,7 +196,7 @@ func (s *SSLServer) openGraphFile(uri string) graphFile {
 		regions:      providers.ExtractRegions(cache.Tokens),
 		sites:        providers.ExtractCallSites(cache.Tokens),
 		classSites:   providers.ExtractClassSites(cache.Tokens),
-		mapper:       newUTF16Mapper(content),
+		mapper:       s.mapperFor(uri, content),
 	}
 	for _, p := range cache.Procedures {
 		f.procedures = append(f.procedures, graphProcedure{name: p.Name, startLine: p.StartLine, endLine: p.EndLine})
@@ -213,8 +213,8 @@ func (s *SSLServer) indexedGraphFile(fs *FileSymbols) graphFile {
 		regions:      fs.Regions,
 		classSites:   fs.ClassSites,
 	}
-	if fs.HasAstral {
-		f.mapper = newUTF16Mapper(s.documentText(fs.URI))
+	if fs.HasAstral || s.documents.HasMark(fs.URI) {
+		f.mapper = s.mapperFor(fs.URI, s.documentText(fs.URI))
 	}
 	for _, p := range fs.Procedures {
 		f.procedures = append(f.procedures, graphProcedure{name: p.Name, startLine: p.StartLine, endLine: p.EndLine})
@@ -264,7 +264,7 @@ func (g *callGraph) addFile(f graphFile) {
 		ID:       f.uri,
 		Kind:     kind,
 		Name:     f.name,
-		Location: &protocol.Location{URI: f.uri},
+		Location: &protocol.Location{URI: f.uri, Range: f.mapper.rng(providers.Range{})},
 		IsClass:  f.isClass,
 	})
 	for _, p := range f.procedures {
@@ -273,7 +273,7 @@ func (g *callGraph) addFile(f graphFile) {
 			Kind:      GraphProcedure,
 			Name:      p.name,
 			Container: f.uri,
-			Location:  procedureLocation(f.uri, p.startLine, p.endLine),
+			Location:  f.procedureLocation(p.startLine, p.endLine),
 			Regions:   regionPath(f.regions, p.startLine),
 		})
 	}
@@ -281,11 +281,11 @@ func (g *callGraph) addFile(f graphFile) {
 
 // procedureLocation covers the lines from :PROCEDURE through :ENDPROC
 // (1-based), ending at the start of the line after.
-func procedureLocation(uri string, startLine, endLine int) *protocol.Location {
-	return &protocol.Location{URI: uri, Range: protocol.Range{
-		Start: protocol.Position{Line: protocol.UInteger(startLine - 1)},
-		End:   protocol.Position{Line: protocol.UInteger(endLine)},
-	}}
+func (f graphFile) procedureLocation(startLine, endLine int) *protocol.Location {
+	return &protocol.Location{URI: f.uri, Range: f.mapper.rng(providers.Range{
+		Start: providers.Position{Line: startLine - 1},
+		End:   providers.Position{Line: endLine},
+	})}
 }
 
 // regionPath names the regions that hold the 1-based line, outermost
@@ -518,7 +518,7 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 				Kind:      GraphProcedure,
 				Name:      r.ProcName,
 				Container: r.URI,
-				Location:  procedureLocation(r.URI, r.Line+1, r.Line+1),
+				Location:  graphFile{uri: r.URI, mapper: g.s.mapperFor(r.URI, "")}.procedureLocation(r.Line+1, r.Line+1),
 			})
 		}
 		if !slices.Contains(ids, id) {

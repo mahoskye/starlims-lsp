@@ -411,7 +411,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 
 	// LSP positions are 0-based UTF-16; our functions expect 1-based
 	// line and rune column.
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	content, cache, _ = s.symbolView(uri, version, content)
 
@@ -572,7 +572,7 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 	}
 
 	cache := s.documents.ParseDocument(uri, version)
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	content, cache, _ = s.symbolView(uri, version, content)
 
@@ -615,7 +615,7 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	// Get cached procedures and variables for scope-aware search
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	content, cache, _ = s.symbolView(uri, version, content)
 	s.syncLiveProcedures()
@@ -672,7 +672,7 @@ func (s *SSLServer) handleDocumentSymbol(context *glsp.Context, params *protocol
 	cache := s.documents.ParseDocument(uri, version)
 	symbols := providers.GetDocumentSymbolsFromTokens(cache.Tokens, cache.AST)
 
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	result := make([]protocol.DocumentSymbol, 0, len(symbols))
 	for _, sym := range symbols {
 		docSym := convertDocumentSymbol(m, sym)
@@ -988,7 +988,7 @@ func (s *SSLServer) handleFormatting(context *glsp.Context, params *protocol.Doc
 	// Get formatting edits
 	edits := providers.FormatDocument(content, s.settings.Formatting)
 
-	return newUTF16Mapper(content).textEdits(edits), nil
+	return s.mapperFor(uri, content).textEdits(edits), nil
 }
 
 // handleRangeFormatting handles document range formatting requests.
@@ -1008,16 +1008,36 @@ func (s *SSLServer) handleRangeFormatting(context *glsp.Context, params *protoco
 	// Get formatting edits for the specified range. The provider widens
 	// the range to whole lines and ignores both characters, so they need
 	// no conversion from UTF-16.
+	// The white space the server holds for a byte-order mark is no part
+	// of the first line: with it there, the line's own indentation would
+	// not be read as the selection's. The lines are formatted without it,
+	// and what comes back for the first line is one place further right.
+	text := content
+	marked := s.documents.HasMark(uri)
+	if marked {
+		text = content[len(markPlace):]
+	}
 	edits := providers.FormatDocumentRange(
-		content,
+		text,
 		int(params.Range.Start.Line),
 		int(params.Range.Start.Character),
 		lastSelectedLine(params.Range),
 		int(params.Range.End.Character),
 		s.settings.Formatting,
 	)
+	if marked {
+		for i := range edits {
+			r := &edits[i].Range
+			if r.Start.Line == 0 {
+				r.Start.Character++
+			}
+			if r.End.Line == 0 {
+				r.End.Character++
+			}
+		}
+	}
 
-	return newUTF16Mapper(content).textEdits(edits), nil
+	return s.mapperFor(uri, content).textEdits(edits), nil
 }
 
 // lastSelectedLine is the last line a selection holds text of. One that
@@ -1043,7 +1063,7 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
 
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	stored := content
 	content, cache, _ = s.symbolView(uri, version, content)
@@ -1061,7 +1081,7 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	}
 
 	return protocol.RangeWithPlaceholder{
-		Range:       newUTF16Mapper(stored).rng(result.Range),
+		Range:       s.mapperFor(uri, stored).rng(result.Range),
 		Placeholder: result.Placeholder,
 	}, nil
 }
@@ -1081,7 +1101,7 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	}
 
 	version := s.documentVersion[uri]
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	stored := content
 	content, cache, dataSource := s.symbolView(uri, version, content)
@@ -1178,7 +1198,7 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 	}
 
 	// Convert to protocol format: 0-based, the rune column as UTF-16.
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	result := make([]InlayHint, 0, len(hints))
 	kind := InlayHintKindParameter
 	for _, h := range hints {

@@ -55,7 +55,7 @@ func (s *SSLServer) handleSyntaxTree(params *SyntaxTreeParams) (*SyntaxTreeResul
 	return &SyntaxTreeResult{
 		URI:     uri,
 		Version: version,
-		Nodes:   syntaxTreeNodes(tree, newUTF16Mapper(content)),
+		Nodes:   syntaxTreeNodes(tree, s.mapperFor(uri, content)),
 	}, nil
 }
 

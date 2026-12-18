@@ -125,6 +125,12 @@ history:
       builder directive spelled like the parameter was renamed too, and a
       new name that was already an `@name` of the SQL was taken from the
       declaration and refused from the placeholder (A36).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In an open document that keeps its byte-order mark, the edit lands
+      on the name (A37). On the first line it landed one place to the
+      left: `:PARAMETERS sDay, nLab;` became `:PARAMETERS sDay,zNewb;`.
 issues: ["#43", "#125"]
 ---
 
@@ -292,6 +298,7 @@ issues: ["#43", "#125"]
 - A34: Given a class file with `:DECLARE nCount;` outside every procedure and `Me:nCount` in its methods, when prepare-rename or rename is invoked on `nCount` in the `:DECLARE`, then prepare-rename answers null and rename fails with an error that names the field, and no edits are produced; a parameter or local of the same name in a method is renamed as any other, and the `Me:nCount` beside it is left alone.
 - A35: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T /* the day */ WHERE N = '@nLab' AND L = @nLab`, with or without a `/* ... */` comment above, before, inside or after the `:PARAMETERS` statement, when `nLab` is renamed from its declaration or from `@nLab`, then the declaration and the placeholder are edited and the column, the string and the comment are not, nor a directive value `:TABLENAME := nLab;` above; rename and prepare-rename on the column `nLab` and on the directive's value answer nothing.
 - A36: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT A FROM T WHERE D = @sDay AND L = @nLab AND Z = @zzz`, when `sDay` is renamed to `zzz`, `ZZZ` or `nLab` from its declaration or from `@sDay`, then no edit is returned and the error names the new name; renamed to `SDAY`, or to the name of a column, it is renamed.
+- A37: Given an open document whose text starts with U+FEFF and declares `nLab` on its first line, when `nLab` is renamed, typed over behind the mark and renamed again, then each edit replaces the name and nothing else, and the mark stays the first character (`feature.diagnostics_pipeline` A40 has the rule for every feature).
 
 ## Rationale
 

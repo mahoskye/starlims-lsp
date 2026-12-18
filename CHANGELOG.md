@@ -120,6 +120,19 @@ continuation lines after such a string change their indentation.
   A9). A word of the SQL no longer answers hover or rename as if it were
   SSL. The name a caller passes in `RunDS("Cat.Orders", {{"nLab", 2}})` is
   still not edited.
+- **A byte-order mark kept in an open document no longer moves the
+  answers on its first line**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A40; [feature.rename](catalog/features/rename.md), A37). A client that
+  sends the mark as the first character of the text counts it; the server
+  did not, so problems, references and definition on the first line were
+  one place to the left and rename wrote over the character before the
+  name (`:PARAMETERS sDay, nLab;` became `:PARAMETERS sDay,zNewb;`). The
+  mark now takes the place the client counts, no edit removes it or
+  writes before it, and no jump or outline entry names the place in
+  front of it. Editors that take the mark out of the text they send
+  were not affected, and files read from disk are read without it as
+  before.
 - **A comment among a SQL data source's header statements no longer hides
   `:PARAMETERS`**
   ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),

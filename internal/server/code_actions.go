@@ -15,8 +15,8 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 		return nil, nil
 	}
 
-	startLine, startCol := toInternalPosition(content, params.Range.Start)
-	endLine, endCol := toInternalPosition(content, params.Range.End)
+	startLine, startCol := s.positionIn(uri, content, params.Range.Start)
+	endLine, endCol := s.positionIn(uri, content, params.Range.End)
 	reqRange := providers.Range{
 		Start: providers.Position{Line: startLine - 1, Character: startCol - 1},
 		End:   providers.Position{Line: endLine - 1, Character: endCol - 1},
@@ -41,7 +41,7 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 		return []protocol.CodeAction{}, nil
 	}
 
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	out := make([]protocol.CodeAction, 0, len(providerActions))
 	for _, a := range providerActions {
 		kind := protocol.CodeActionKind(a.Kind)

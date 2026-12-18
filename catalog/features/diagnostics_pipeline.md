@@ -242,6 +242,18 @@ history:
       keyword fix wrote over the wrong text; and the rules for SQL
       strings, literal types, `Me` and `Base`, delimiters and unreadable
       tokens were not among those run on a block.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A byte-order mark the client keeps in an open document takes the
+      one place the client counts for it (A40). The server gave it none,
+      as for a file read from disk: every answer on the first line was one
+      place to the left, and an edit there wrote over the character
+      before its target. With a comment under the mark a data source's
+      header was not found. Found by an independent checker; the same in
+      v0.35.0. A second checker, on the mend: the outline, a jump to the
+      script, the call graph and a problem that covers the file still
+      named the place before the mark, and nothing answered there.
 issues: []
 ---
 
@@ -378,6 +390,26 @@ rules (those are `diag.*` entries).
   the `;` an SSL comment ends at, and it is a `comment` token
   (feature.lexical_tokens). So a finding, a token and an edit after a
   comment stand on the text they name, whatever the comment holds.
+- A byte-order mark in an open document: most editors take the mark out
+  of the text they send, and a file read from disk is read without it
+  (`feature.cli_contract` A20). A client that sends U+FEFF as the first
+  character of a document counts it as the first character of the first
+  line. The server holds white space in its place, so the mark is no part
+  of the code and every position, in every feature, is the one the
+  client counts: the positions of the same text without the mark, one
+  place to the right on the first line. The place before the mark is no
+  place in the code. The server never names it: where the same text
+  without the mark has the very start of the file (the target of a jump
+  to a script, the start of the first procedure in the outline, a
+  problem that covers the file), the marked one has the place after the
+  mark, so no jump puts the caret where typing would push the mark into
+  the file. No edit the server returns starts before the mark or removes
+  it. Asked at the place before the mark, where such a client puts the
+  caret at the start of the file, the server answers as for the place
+  after it. A range of lines that starts with the first is formatted
+  with that line's own indentation as its base, as without the mark. The
+  client's changes are applied to the text as the client holds it, and a
+  client that takes the mark away has a document without one.
 - Code-block bodies: the lexer keeps `{|params| body}` as one token, and
   the rules read tokens and statement trees. The body of every block,
   and of the blocks inside it, is therefore read again as the one value
@@ -470,6 +502,7 @@ rules (those are `diag.*` entries).
 - A37: Given an open document with diagnostics, when it is closed, then an empty diagnostic set is published for it.
 - A38: Given a SQL data source whose header holds a `/* ... */` comment — on its own lines between two header statements (on one line or several, two on a line, with a `;` in it, holding a commented-out directive, or written the SSL way and closed by `;`), before a header statement on its line or closing on that line, after a directive or after `:PARAMETERS` on its line, or inside the `:PARAMETERS` list (on one line or over several) — or a `--` comment inside the list, or `:PARAMETERS` as the second statement on a line, when diagnostics are collected, then the header splits through the last line of the `:PARAMETERS` statement with every position kept, no diagnostic fires, and the entry parameters are the ones declared; a placeholder that is not declared is still reported below such a header; a comment followed by the SQL and not by a header statement stays with the body; and a `;` inside a quoted default does not end the statement. A finding after a comment on its line (`:PARAMETERS sDay := "", /* Größe */ sLab;`, `/* 日本 */ :parameters ...`, the same with a character outside the basic plane, and after a comment that began on an earlier line) is ranged on the text it names, counted in characters.
 - A39: Given a mistake an expression rule reports in a statement (`n > 1 and n < 5`, `oRow.Name`, `Helper(n, 1)` for a procedure of the file, `n === 1`, `aRows[0]`, `n * 1e5`, an unquoted `ExecFunction` target, `"a" + 1`, `"x" .AND. bFlag`, `Me:Total` outside a class, `select *` in a SQL string, `(n + 2]`, a string with no end, and the others listed in the test), when the same text is the body of a code block, then the same rule reports it with the same message and severity at its place in the block — in a block inside a block and in a block over several lines too, each once. A body that is not one expression (`{|n| n n}`, `{|n| n + 1, n + 2}`, `{|n| n +}`, an empty body) gets one `unexpected_token` on the token that breaks it, the closing `}` when the expression is cut short. Correct code in a block, a body that is an assignment, an assignment or an increment inside the body's expression, and a parameter named like a logical word get no diagnostic, and a suppression comment covers a finding in a block on its line.
+- A40: Given an open document whose text starts with U+FEFF (a script, a SQL data source, one with a comment on its first line), when diagnostics, references, definition, highlight, rename, formatting and the fixes for each problem are requested, then every range is that of the same text without the mark, one place to the right on the first line, and every edit applied to the client's text leaves the mark as its first character, once; no answer names the place before the mark (the outline, the syntax tree and the call graph start after it), and references, rename, hover and the fixes asked at that place answer as at the place after it.
 
 ## Rationale
 
