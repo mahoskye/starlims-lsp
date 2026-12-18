@@ -452,7 +452,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(tokens)...)
 	diagnostics = append(diagnostics, checkCollateJustification(tokens)...)
 	diagnostics = append(diagnostics, checkProcedureDeclarationSyntax(tokens)...)
-	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, ast, p)...)
+	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, procedures)...)
 	diagnostics = append(diagnostics, checkMissingQuotesInExecFunction(tokens)...)
 	diagnostics = append(diagnostics, checkBranchTargetLabels(tokens)...)
 	diagnostics = append(diagnostics, checkBranchLiteralTarget(tokens, calls)...)
@@ -472,6 +472,8 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkInvalidLimsTypeExComparison(tokens)...)
 	diagnostics = append(diagnostics, checkRegionEndMismatch(tokens)...)
 	diagnostics = append(diagnostics, checkCodeBlockStructure(tokens)...)
+	diagnostics = append(diagnostics, checkCodeBlockBodies(tokens, procedures, typeInfo, opts)...)
+	diagnostics = append(diagnostics, checkUnclosedCodeBlocks(tokens)...)
 	diagnostics = append(diagnostics, checkSQLConcatenationInjection(tokens, calls)...)
 
 	diagnostics = dropStrandedTextFindings(tokens, stranded, unparsedLineSpans(tokens, stmtExprs), diagnostics)
@@ -1925,11 +1927,10 @@ func checkProcedureDeclarationSyntax(tokens []lexer.Token) []Diagnostic {
 // distinguished from a vendor built-in missing from the published inventory
 // (SetLocationSQLServer, LimsCleanUp, SetAMPM in SYSTEMINIT-era stock
 // scripts), so it warns instead.
-func checkDirectProcedureCalls(tokens []lexer.Token, ast *parser.Node, p *parser.Parser) []Diagnostic {
+func checkDirectProcedureCalls(tokens []lexer.Token, procs []parser.ProcedureInfo) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	inFileProcs := make(map[string]bool)
-	procs := p.ExtractProcedures(ast)
 	for _, proc := range procs {
 		inFileProcs[strings.ToUpper(proc.Name)] = true
 	}
@@ -2646,12 +2647,17 @@ func isProcedureLibraryFile(tokens []lexer.Token) bool {
 	return sawProcedure
 }
 
-// checkClassReferenceForms validates source-of-truth rules for Me and Base.
-func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
-	var diagnostics []Diagnostic
+// classReferenceContext is what the file says about where Me and Base
+// may stand: its :CLASS, whether that class inherits, and whether a file
+// with no class may be an include library.
+type classReferenceContext struct {
+	classToken         *lexer.Token
+	hasInherit         bool
+	isProcedureLibrary bool
+}
 
-	var classToken *lexer.Token
-	hasInherit := false
+func classReferenceContextOf(tokens []lexer.Token) classReferenceContext {
+	var ctx classReferenceContext
 	for i := range tokens {
 		token := &tokens[i]
 		if token.Type != lexer.TokenKeyword {
@@ -2660,17 +2666,31 @@ func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
 
 		switch strings.ToUpper(strings.TrimPrefix(token.Text, ":")) {
 		case "CLASS":
-			if classToken == nil {
-				classToken = token
+			if ctx.classToken == nil {
+				ctx.classToken = token
 			}
 		case "INHERIT":
-			if classToken != nil {
-				hasInherit = true
+			if ctx.classToken != nil {
+				ctx.hasInherit = true
 			}
 		}
 	}
+	ctx.isProcedureLibrary = ctx.classToken == nil && isProcedureLibraryFile(tokens)
+	return ctx
+}
 
-	isProcedureLibrary := classToken == nil && isProcedureLibraryFile(tokens)
+// checkClassReferenceForms validates source-of-truth rules for Me and Base.
+func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
+	return checkClassReferenceFormsIn(tokens, classReferenceContextOf(tokens))
+}
+
+// checkClassReferenceFormsIn judges the Me and Base written in tokens by
+// what the file says of its class. tokens may be the body of a code block
+// (feature.diagnostics_pipeline A39).
+func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext) []Diagnostic {
+	var diagnostics []Diagnostic
+	classToken, hasInherit, isProcedureLibrary := ctx.classToken, ctx.hasInherit, ctx.isProcedureLibrary
+
 	// Declared names anywhere in a :DECLARE / :PARAMETERS / :PUBLIC list,
 	// not only the first one after the keyword (issue #255).
 	roles := parser.IdentifierRoles(tokens)
@@ -2996,6 +3016,13 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 		stack = stack[:len(stack)-1]
 	}
 
+	// A code block that never closes holds the rest of the file, and with
+	// it the closers of everything open before it. Those openers are
+	// symptoms; the block's `{` is the finding (checkUnclosedCodeBlocks).
+	if endsInOpenCodeBlock(tokens) {
+		return diagnostics
+	}
+
 	// Report unclosed delimiters
 	for _, item := range stack {
 		diagnostics = append(diagnostics, Diagnostic{
@@ -3166,6 +3193,12 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 				}
 			}
 		}
+	}
+
+	// A code block that never closes holds the rest of the file, the
+	// closing keywords too: one finding, on its `{` (checkUnclosedCodeBlocks).
+	if endsInOpenCodeBlock(tokens) {
+		return diagnostics
 	}
 
 	// Report any remaining unclosed blocks
@@ -4125,31 +4158,34 @@ func unterminatedDeclareBefore(tokens []lexer.Token, idx int) int {
 	return -1
 }
 
-// checkDeclareInitializer flags inline initializers in :DECLARE statements
-// (diag.declare_initializer, issue #138). Authoritative SSL accepts only
-// :DECLARE ident(, ident)*; in every context — procedure locals, script
-// level, class fields, and data-source files alike — so each := between the
-// :DECLARE keyword and its terminating ; is a syntax error. Initialization
-// belongs in a separate assignment statement (for class fields, in the
-// Constructor).
+// checkDeclareInitializer flags inline initializers in :DECLARE and
+// :PUBLIC statements (diag.declare_initializer, issue #138). Authoritative
+// SSL accepts only :DECLARE ident(, ident)*; in every context — procedure
+// locals, script level, class fields, and data-source files alike — and
+// :PUBLIC takes the same list, so each := between the keyword and its
+// terminating ; is a syntax error. Initialization belongs in a separate
+// assignment statement (for class fields, in the Constructor).
 func checkDeclareInitializer(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	// The list ends where declarationListEnd says: after a list that is
 	// missing its `;`, the `:=` of the next statement is no initializer.
-	listEnd := 0
+	listEnd, keyword := 0, ""
 	for i, token := range tokens {
 		switch {
 		case token.Type == lexer.TokenKeyword:
 			listEnd = 0
-			if strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "DECLARE") {
-				listEnd = declarationListEnd(tokens, i)
+			// :PUBLIC takes names only, as :DECLARE does. :PARAMETERS is
+			// not here: its `:=` is a default, which a data source needs
+			// (inline_default_outside_datasource judges it elsewhere).
+			if kw := strings.ToUpper(strings.TrimPrefix(token.Text, ":")); kw == "DECLARE" || kw == "PUBLIC" {
+				listEnd, keyword = declarationListEnd(tokens, i), kw
 			}
 		case i < listEnd && token.Type == lexer.TokenOperator && token.Text == ":=":
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
-				Message:  "':DECLARE' accepts only a comma-separated list of variable names - assign the value in a separate statement",
+				Message:  "':" + keyword + "' accepts only a comma-separated list of variable names - assign the value in a separate statement",
 				Source:   "ssl-lsp",
 				Code:     CodeDeclareInitializer,
 			})
@@ -7630,6 +7666,11 @@ func checkCodeBlockStructure(tokens []lexer.Token) []Diagnostic {
 
 	for _, token := range tokens {
 		if token.Type != lexer.TokenCodeBlock {
+			continue
+		}
+		// A block that never closes is unclosed_delimiter's alone: while
+		// `{|` is being typed there is no parameter list to judge yet.
+		if token.Unterminated {
 			continue
 		}
 		text := token.Text

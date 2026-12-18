@@ -9,6 +9,7 @@ import (
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
+	"starlims-lsp/internal/providers"
 )
 
 // DocumentCache stores parsed document information.
@@ -172,4 +173,21 @@ func (dm *DocumentManager) AllDocuments() []string {
 		uris = append(uris, uri)
 	}
 	return uris
+}
+
+// symbolView returns the text and the parse that hover, definition,
+// references and rename read for a document. For a SQL-mode data source
+// that is its header and the names of its `@name` placeholders
+// (providers.DataSourceSymbolText): the SQL is not SSL, and read as SSL a
+// comment hid the :PARAMETERS line or the rest of the query. The view
+// keeps every position, so the caller converts positions against the
+// stored text as before; dataSource says the view is in force. For any
+// other document it is the stored text and its cached parse.
+func (s *SSLServer) symbolView(uri string, version int, content string) (text string, cache *DocumentCache, dataSource bool) {
+	if isDataSourceURI(uri) {
+		if view, ok := providers.DataSourceSymbolText(content); ok {
+			return view, parseContent(uri, version, view), true
+		}
+	}
+	return content, s.documents.ParseDocument(uri, version), false
 }

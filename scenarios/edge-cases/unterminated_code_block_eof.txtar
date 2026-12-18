@@ -1,5 +1,6 @@
 A code block literal left open at the end of the file swallows the rest of
-the input; unclosed_delimiter's catalog entry lists this as a known gap.
+the input, and unclosed_delimiter reports its `{`. The formatter leaves
+the text as it is.
 -- input.ssl --
 :DECLARE fnDouble;
 fnDouble := {|n| n * 2;
@@ -7,4 +8,6 @@ fnDouble := {|n| n * 2;
 :DECLARE fnDouble;
 fnDouble := {|n| n * 2;
 -- diagnostics --
+2:13-2:14 error unclosed_delimiter: Unclosed '{' - the code block has no closing '}', so the rest of the file is read as its body
 -- diagnostics [--strict --info] --
+2:13-2:14 error unclosed_delimiter: Unclosed '{' - the code block has no closing '}', so the rest of the file is read as its body

@@ -101,6 +101,13 @@ history:
       includeDeclaration applies to a code block's parameters (A26), and the
       calls inside a block are call sites (A27): references and rename from
       another file, the call graph and the semantic tokens missed them.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source the references of a parameter are its
+      declaration and its `@name` placeholders (A28). The file was read as
+      SSL, so a comment in the header or in the SQL hid one half, and a
+      column spelled like the parameter was listed as a use.
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -192,6 +199,16 @@ issues: ["#42", "#43", "#125"]
   document's current text (the open buffer, or the file on disk for a
   closed file), so a character outside the Basic Multilingual Plane
   earlier on the line cannot shift it (issue #307).
+- In a SQL data source (`feature.diagnostics_pipeline`, the header then
+  SQL), a parameter is its declaration in `:PARAMETERS` and each `@name`
+  in the SQL. The header is read as the diagnostics read it, so a comment
+  among its statements hides nothing; of the SQL only the `@name`
+  placeholders are read, the ones `datasource_undeclared_placeholder`
+  reads: outside a string and a comment, and not `@@name`. A column or a
+  SQL word spelled like a parameter, the text of a string, a commented
+  `@name` and a `?name?` (not substituted there) are not uses. Neither is
+  the bare value of a builder directive: `:TABLENAME := nLab;` names a
+  table.
 
 ## Acceptance
 
@@ -222,6 +239,7 @@ issues: ["#42", "#43", "#125"]
 - A25: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when references are requested, then its range counts from the first character after the mark.
 - A26: Given `{|nV| nV * nV}`, when references to the parameter `nV` are requested with `includeDeclaration: false`, then the two uses are returned and the parameter list is not.
 - A27: Given `ExecFunction("Cat.Script.Go")` or `RunDS("Cat.Rows")` inside a code block, nested or on a later line, when call sites are collected, then each is one, at the range of the string's content; call-shaped text in a string is not.
+- A28: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T /* the day */ WHERE N = '@nLab' AND L = @nLab`, with or without a `/* ... */` comment among its header statements, when references are requested on `nLab` from its declaration or from `@nLab`, then exactly the declaration and the placeholder are returned; on the column `nLab` none are.
 
 ## Rationale
 

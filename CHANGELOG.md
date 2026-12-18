@@ -44,6 +44,13 @@ continuation lines after such a string change their indentation.
   ([feature.cli_contract](catalog/features/cli_contract.md), A20). `--format`
   put two blank lines between the mark and a `:PROCEDURE` on the first line,
   so `--check` failed a formatted file. No corpus file starts with one.
+- **A comment in a code block keeps its braces**
+  ([fmt.code_block_literals](catalog/formatting/code_block_literals.md)).
+  A brace in a comment inside a block counted for the block's end:
+  `{|q| /* a } brace; q+1}` came back with the comment as `/* a} brace;`
+  and the rest of the body on a line of its own, and `{` in a comment left
+  the file as written. The block is now read to its own `}` and laid out
+  as any other. No corpus file has one: all 6,228 format as before.
 
 ### Added
 - **`--format --detect-sql-strings`** turns `ssl.format.sql.detectSQLStrings`
@@ -65,6 +72,68 @@ continuation lines after such a string change their indentation.
   names are never renamed, so the field is now refused like one; a parameter
   or local of the same name still renames.
 
+- **A mistake inside a code block is reported**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A39). A block is one token to the lexer, and no rule looked into it:
+  `{|n| n > 1 and n < 5}`, `{|o| o.Name}`, `{|n| Helper(n, 1)}`,
+  `{|n| n === 1}`, `{|a| a[0]}` and the like got no problem, where the same
+  text in a statement is an error. The rules that can judge an expression by
+  itself now judge a block's body, with the same message and severity, and a
+  body that is not one expression (`{|n| n n}`, `{|n| n + 1, n + 2}`,
+  `{|n|}`) is an `unexpected_token`. The rules that need the file around
+  the block are listed in the catalog entry and still do not look inside
+  one. No fix edits the text of a block; a finding on an inner line of a
+  block over several lines is offered `Suppress '<code>' in this file`
+  ([feature.code_actions](catalog/features/code_actions.md), A15).
+  Of the 6,228 corpus files two gain findings, four `direct_procedure_call`
+  warnings and two `equals_vs_strict_equals` notes, all in blocks; none
+  stops validating.
+- **A code block that never closes is reported**
+  ([diag.unclosed_delimiter](catalog/diagnostics/unclosed_delimiter.md)).
+  `fn := {|q| q + 1;` reads the rest of the file as the block's body, and
+  the file validated clean whatever followed. Its `{` is now an
+  `unclosed_delimiter`, the one finding for it. This was the entry's known
+  gap. A brace in a comment inside a block is text, as one in a string is:
+  `{|q| /* a } brace; q + 1}` was reported as a stray `}` and more.
+  No corpus file has either.
+- **`:PUBLIC gCount := 1;` is reported**
+  ([diag.declare_initializer](catalog/diagnostics/declare_initializer.md)).
+  A `:=` in a `:PUBLIC` list got no problem, though the statement does not
+  compile; `:DECLARE gCount := 1;` was reported. No corpus file has the
+  shape.
+- **A SQL data source's parameter is renamed with its `@name` placeholders,
+  all or none** ([feature.rename](catalog/features/rename.md), A35;
+  [feature.references](catalog/features/references.md), A28). Rename,
+  references, hover and go to definition read the file as SSL. With a
+  `/* ... */` comment in the header, rename on `@nLab` changed the SQL and
+  left `:PARAMETERS`; with a comment in the SQL it was the other way
+  round; and a column spelled like the parameter was renamed with it. They
+  now read the header as the diagnostics do, and of the SQL the `@name`
+  placeholders alone: a column, the text of a string, a commented `@name`
+  and a `?name?` are not the parameter, and neither is the value of a
+  builder directive (`:TABLENAME := nLab;`), which was renamed too. A new
+  name that is already an `@name` of the SQL is refused with the reason;
+  from the declaration it was taken, and two names became one
+  ([feature.rename](catalog/features/rename.md), A36). Document highlight
+  marks what references list
+  ([feature.document_highlight](catalog/features/document_highlight.md),
+  A9). A word of the SQL no longer answers hover or rename as if it were
+  SSL. The name a caller passes in `RunDS("Cat.Orders", {{"nLab", 2}})` is
+  still not edited.
+- **A comment among a SQL data source's header statements no longer hides
+  `:PARAMETERS`**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A38). With `/* ... */` between `:DSN := LIMS;` and `:PARAMETERS`, before
+  or after a header statement on its line, or inside the parameter list,
+  hover on the `RunDS` target said "No parameters" and `--validate`
+  reported a stray `;` and every `@name` as undeclared. A `--` comment
+  inside the list was read as a parameter. One corpus data source has such
+  a comment; it validates now.
+- **Positions after a comment in a SQL data source's header are exact.** A
+  comment holding a character longer than one byte (`/* Prüfgröße */`) put
+  every finding and token after it on its line too far right, and the fix
+  for a lower-case `:parameters` there wrote `:PARAMETERS` over the wrong
+  text.
 - **Completion keeps the member list while a member name is typed**
   ([feature.completion](catalog/features/completion.md), A21). Asked for
   after `Me:Coun`, the answer was the general list, whose `Me:CountsDay(...)`

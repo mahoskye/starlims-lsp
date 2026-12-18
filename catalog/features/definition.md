@@ -101,6 +101,12 @@ history:
     note: >-
       Works inside a code block (A23). The lexer keeps a block as one token
       that counted as a string, so every name in it answered null.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source, definition on a parameter or on its `@name`
+      placeholder answers its declaration, whatever comments the header
+      holds (feature.references A28 has the reading).
 issues: ["#41"]
 ---
 

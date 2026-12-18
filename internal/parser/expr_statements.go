@@ -105,6 +105,47 @@ func ExtractStatementExpressions(tokens []lexer.Token) []StatementExprs {
 	return out
 }
 
+// ExtractValueExpressions parses tokens as one value: the body of a code
+// block, which is an expression and not a statement. The last token of
+// the run is the one that closes the value (the block's `}`), whatever it
+// is. A body that is an assignment (`nSum := nSum + nValue`) is returned
+// as the assignment it reads as; anything else is parsed as a `:RETURN`
+// value is, so that it may begin with a literal and a `=` in it is a
+// comparison. Unexpected is the first token that is not part of the one
+// value: the closing token itself when the value is cut short, or what
+// stands between a finished value and the closing token; a run with
+// nothing before its closing token has no value, and that token is the
+// unexpected one. The result has one entry.
+func ExtractValueExpressions(tokens []lexer.Token) []StatementExprs {
+	end := len(tokens) - 1
+	if end < 0 {
+		return nil
+	}
+	start := nextSignificantIndex(tokens, 0, end-1)
+	if start < 0 {
+		// Nothing before the closing token: the value is missing.
+		return []StatementExprs{{Start: end, End: end, Kind: StmtReturn, Exprs: []*Expr{unknownAt(end)}, Unexpected: end, Expected: "an expression"}}
+	}
+	se := StatementExprs{Start: start, End: end, Kind: StmtReturn, Unexpected: -1}
+	from := start
+	if lhs, next, fail := parseExpressionAt(tokens, start); fail < 0 {
+		if op := nextSignificantIndex(tokens, next, end-1); op >= 0 &&
+			tokens[op].Type == lexer.TokenOperator && isAssignmentOperator(tokens[op].Text) {
+			se.Kind, se.Assign, se.Exprs, from = StmtAssign, tokens[op].Text, []*Expr{lhs}, op+1
+		}
+	}
+	e, next, fail := parseValueAt(tokens, from)
+	se.Exprs = append(se.Exprs, e)
+	if idx, expected := exprFailure(tokens, from, fail, end, "an expression"); idx >= 0 {
+		se.Unexpected, se.Expected = idx, expected
+	} else if idx := nextSignificantIndex(tokens, next, end-1); idx >= 0 {
+		se.Unexpected = idx
+	} else {
+		se.Complete = true
+	}
+	return []StatementExprs{se}
+}
+
 // statementEnd returns the index of the statement's terminating `;`, or
 // the last token index when unterminated. Bracket depth is deliberately
 // not tracked: a `;` can never legally sit inside brackets (strings,

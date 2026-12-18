@@ -111,6 +111,20 @@ history:
       A class field is not renamed (A34). From its `:DECLARE` the rename
       changed the declaration and left every `Me:field` use, with no
       error: the class then declared a name nothing used.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A SQL data source's parameter is renamed with its `@name`
+      placeholders, all or none (A35). The file was read as SSL: a
+      `/* ... */` comment in the header took the `:PARAMETERS` line with
+      it and only the SQL changed, a comment in the SQL took the rest of
+      the query and only the declaration changed, and a column spelled
+      like the parameter was renamed with it. An independent checker found
+      the first; the other two came with reading the cause. A further
+      checker found two more, mended with them: the bare value of a
+      builder directive spelled like the parameter was renamed too, and a
+      new name that was already an `@name` of the SQL was taken from the
+      declaration and refused from the placeholder (A36).
 issues: ["#43", "#125"]
 ---
 
@@ -222,6 +236,23 @@ issues: ["#43", "#125"]
   against that document's current text — the open buffer, or the file on
   disk for a closed file — so a character outside the Basic Multilingual
   Plane earlier on the line cannot shift an edit (issue #307).
+- In a SQL data source (`feature.diagnostics_pipeline`, the header then
+  SQL), a parameter is its declaration in `:PARAMETERS` and each `@name`
+  in the SQL. The header is read as the diagnostics read it, so a comment
+  among its statements hides nothing; of the SQL only the `@name`
+  placeholders are read, the ones `datasource_undeclared_placeholder`
+  reads: outside a string and a comment, and not `@@name`. A column or a
+  SQL word spelled like a parameter, the text of a string, a commented
+  `@name` and a `?name?` (not substituted there) are not uses. Neither is
+  the bare value of a builder directive: `:TABLENAME := nLab;` names a
+  table.
+  Rename from the declaration or from a placeholder edits the declaration
+  and every placeholder, whatever its letter case, and nothing else; on a
+  column or a word of the SQL there is nothing to rename. A new name that
+  is already another parameter or an `@name` of the SQL, declared or not,
+  is refused with the error that names it, from the declaration and from
+  a placeholder alike; a column's name is free, and so is the parameter's
+  own name in other letters.
 
 ## Acceptance
 
@@ -259,6 +290,8 @@ issues: ["#43", "#125"]
 - A32: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when a cross-file rename edits it, then the edit range counts from the first character after the mark.
 - A33: Given the cursor inside a code block, when a variable declared outside it is renamed, then its declaration and every use are edited; when a parameter of the block is renamed, then only that block's parameter list and uses are, and a name the block already uses is refused; a member, string, comment, dotted-literal letter or built-in function there is rejected by prepare-rename and rename.
 - A34: Given a class file with `:DECLARE nCount;` outside every procedure and `Me:nCount` in its methods, when prepare-rename or rename is invoked on `nCount` in the `:DECLARE`, then prepare-rename answers null and rename fails with an error that names the field, and no edits are produced; a parameter or local of the same name in a method is renamed as any other, and the `Me:nCount` beside it is left alone.
+- A35: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T /* the day */ WHERE N = '@nLab' AND L = @nLab`, with or without a `/* ... */` comment above, before, inside or after the `:PARAMETERS` statement, when `nLab` is renamed from its declaration or from `@nLab`, then the declaration and the placeholder are edited and the column, the string and the comment are not, nor a directive value `:TABLENAME := nLab;` above; rename and prepare-rename on the column `nLab` and on the directive's value answer nothing.
+- A36: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT A FROM T WHERE D = @sDay AND L = @nLab AND Z = @zzz`, when `sDay` is renamed to `zzz`, `ZZZ` or `nLab` from its declaration or from `@sDay`, then no edit is returned and the error names the new name; renamed to `SDAY`, or to the name of a column, it is renamed.
 
 ## Rationale
 
@@ -289,6 +322,10 @@ splice the new name into the wrong bytes.
 
 ## Known gaps
 
+- **A data source's callers.** Renaming a data source's parameter does
+  not edit the name where a caller passes it,
+  `RunDS("Cat.Orders", {{"nLab", 2}})`: the pair is a string in another
+  file, and no feature reads it as the parameter.
 - **Class-method channel.** `obj:Method()` / `Base:Method()` calls into
   class scripts via bare identifiers are invisible; the issue #125
   class-file gate refuses cross-file rename for class-file procedures

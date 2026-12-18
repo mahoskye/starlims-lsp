@@ -123,6 +123,13 @@ history:
       another procedure's parameter. Member hover tells like-named
       receivers in different procedures apart (A29). A code block's
       content hovers (A30); the whole block was taken for a string.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source a parameter hovers on its declaration and on
+      its `@name` placeholders, whatever comments the header holds; the
+      SQL's own words do not hover as SSL (feature.references A28 has the
+      reading).
 issues: ["#252"]
 ---
 

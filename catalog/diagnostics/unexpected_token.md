@@ -181,6 +181,13 @@ history:
       so the statement after the list was reported as an initializer and as
       a second declaration of its own name (`:DECLARE a, b` then `a := 1;`).
       Both rules now end the list where this rule reports it broken.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The body of a code block is judged: it is one expression, and a
+      block was one token no rule looked into, so `{|n| n n}`,
+      `{|n| n + 1, n + 2}` and an empty body got no diagnostic
+      (feature.diagnostics_pipeline A39).
 issues: ["#240", "#244", "#246", "#291"]
 ---
 
@@ -193,6 +200,18 @@ grammatical statement; when consumption stops before the terminating `;`
 on is unexpected. The range covers that token and the message names its
 class, its text, and what was expected
 (`Unexpected identifier 'is' - expected an operator or ';'`).
+
+The body of a code block is one expression, and it is judged the same
+way: the first token that is not part of that expression is unexpected —
+a word where an operator was due (`{|n| n n}`), the comma before a second
+expression (`{|n| n + 1, n + 2}`), or the closing `}` where the
+expression is cut short or missing (`{|n| n +}`, `{|n|}`). What ends a
+body is its `}`, so the message names that where a statement's names the
+`;` (`Unexpected identifier 'n' - expected an operator or '}'`). A body
+that is an assignment is one expression. In a block inside a block each
+body is judged on its own. An opener left open in a body, a closer with
+no opener, and a string with no end are their own rules' findings there
+as in a statement.
 
 A `:` that starts a statement with nothing before it to be a
 member-access receiver — `:;`, `: IF x;`, a trailing `:` — is unexpected

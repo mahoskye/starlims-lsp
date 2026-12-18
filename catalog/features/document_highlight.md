@@ -28,6 +28,13 @@ history:
     note: >-
       Answers with the cursor inside a code block, and classifies writes there
       (A8). It returned nothing, and an assignment in a block was a `Read`.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source, highlight marks what references list: a
+      parameter's declaration and its `@name` placeholders (A9). It
+      marked the declaration alone and answered nothing on a
+      placeholder, where references had come to list both.
 issues: []
 ---
 
@@ -53,6 +60,11 @@ occurrences of the symbol under the cursor, classifying each occurrence as
 - **Silence rules:** cursor inside a comment, inside a non-dispatch string, on a
   member after `:`, or on a keyword/literal/operator token (`.T.`, `.F.`,
   `.AND.`, `.OR.`, `.NOT.`) returns empty/nil. Unknown URIs return nil.
+- **SQL data sources:** the file is read as references read it
+  (`feature.references` A28): the header, and of the SQL the `@name`
+  placeholders alone. On a parameter or its placeholder the declaration
+  is `Write` and each placeholder `Read`; a word of the SQL, a column
+  spelled like a parameter and a `--` comment have no highlight.
 - **UTF-16 positions:** all returned ranges are converted to UTF-16 code units
   at the protocol boundary.
 
@@ -66,6 +78,7 @@ occurrences of the symbol under the cursor, classifying each occurrence as
 - A6: Given a line with non-ASCII and astral characters before highlighted occurrences, or an unopened URI, when `textDocument/documentHighlight` is requested, then ranges align in UTF-16 code units and unopened URIs return nil safely.
 - A7: Given a variable used in a `?name?` SQL placeholder and in a code block beside a like-named member, when `textDocument/documentHighlight` is requested on it, then the placeholder and the variable in the block are highlighted as `Read` and the member is not.
 - A8: Given the cursor inside a code block, when `textDocument/documentHighlight` is requested on a parameter of the block, then its parameter list is `Write` and its uses in the block are `Read`; on a variable declared outside, every occurrence is returned and an assignment in the block is `Write`; on a member or a string's text there, the result is empty.
+- A9: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T WHERE L = @nLab`, when `textDocument/documentHighlight` is requested on `nLab` in the declaration or in `@nLab`, then the declaration (`Write`) and the placeholder (`Read`) are returned, the ranges references return, and the column is not.
 
 ## Rationale
 

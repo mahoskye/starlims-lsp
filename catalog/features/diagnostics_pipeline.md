@@ -225,6 +225,23 @@ history:
       longer discards all the others without a word (A36). Closing a
       document clears its diagnostics (A37), as the LSP specification asks
       of single-file diagnostics.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A `/* ... */` comment among a SQL data source's header statements is
+      transparent, as a `--` comment already was (A38): it hid
+      `:PARAMETERS`, and the file then reported a stray `;` and every
+      `@name` as undeclared. The rules that judge an expression now judge
+      the body of a code block too (A39): a block is one token to the
+      lexer, so a mistake written in one was reported by no rule. An
+      independent check of the mend found more of both, mended with it: a
+      comment before a header statement on its line, two comments on a
+      line, and a comment in the list of a second statement on a line
+      still hid the parameters; after a comment holding a character
+      longer than one byte, every position on the line was late, and the
+      keyword fix wrote over the wrong text; and the rules for SQL
+      strings, literal types, `Me` and `Base`, delimiters and unreadable
+      tokens were not among those run on a block.
 issues: []
 ---
 
@@ -337,6 +354,56 @@ rules (those are `diag.*` entries).
   counts as a SQL comment — such content keeps its SSL diagnostics. A
   recognized header followed by an empty body (directives-only stub)
   keeps header-only diagnostics.
+- Comments among the header statements: a data source's comments are
+  taken out before its directives and parameters are read, so a comment
+  may stand anywhere in the header. Between two header statements, a run
+  of `--` lines and `/* ... */` blocks (on one line or several, more
+  than one on a line, and a block written the SSL way, closed by `;`) is
+  masked out of the header when a further header statement follows it,
+  on a line of its own or on the line the run's last comment closes on;
+  a comment run followed by the SQL stays with the body. In a header
+  statement and after it, a `/* ... */` comment that closes on its line
+  ends nothing, whatever `;` it holds; neither does a `--` comment to
+  the end of its line, nor a `/* ... */` comment that runs over lines
+  and closes before the next `;`. A second header statement may follow
+  the first on its line. A `;` inside a quoted default does not end the
+  statement.
+- Positions after a masked comment: a comment on a line of its own, and
+  the part of one that begins on an earlier line, becomes white space
+  of the same width: the line keeps its count of bytes and its count
+  of characters, shared out among spaces of one, two and three bytes
+  (space, no-break space, em space), so what follows it on the line
+  stays where it was, whatever the comment holds. A `/* ... */` comment that
+  shares its line with a statement stays a comment: its `*/` is read as
+  the `;` an SSL comment ends at, and it is a `comment` token
+  (feature.lexical_tokens). So a finding, a token and an edit after a
+  comment stand on the text they name, whatever the comment holds.
+- Code-block bodies: the lexer keeps `{|params| body}` as one token, and
+  the rules read tokens and statement trees. The body of every block,
+  and of the blocks inside it, is therefore read again as the one value
+  it is, and the rules that can judge an expression by itself are run on
+  it: the same code, message and severity as in a statement, at the
+  finding's place in the block. Those are the rules for operators and
+  operands, literals and their types, calls and their arguments, member
+  and index access, SQL strings, `Me` and `Base`, delimiters, strings
+  with no end and tokens the lexer cannot read, and the structure of a
+  block inside the block. A body that is not one expression is
+  `unexpected_token`'s, worded for the `}` that ends it. A body that is
+  an assignment (`{|n| nSum := nSum + n}`) is read as that assignment.
+  The parameter list is not judged. Not run on a body: rules about
+  statements, declarations and structure, which have nothing to judge
+  there; `nested_iif`, which leaves a block alone by its own
+  description; `one_assignment_per_statement` and
+  `increment_as_statement`, because a block holds one expression and has
+  no statement to move an assignment to; and the rules that need the
+  file around the block — a variable's type or declaration
+  (`invalid_native_member` on a variable, `global_assignment`, the
+  opt-in name and type rules), the class's fields and methods
+  (`doproc_in_class`, `unqualified_field_assignment`,
+  `unqualified_field_read`), and the file's labels
+  (`branch_target_label`). A block whose braces never balance is not a
+  block with a body: it holds the rest of the file, and
+  `unclosed_delimiter` reports its `{`.
 - The data-source check set requires inline `:PARAMETERS` defaults:
   `datasource_default_required` reports a data-source parameter written
   without one (`:PARAMETERS p1;`), because the builder fails at run time
@@ -401,6 +468,8 @@ rules (those are `diag.*` entries).
 - A35: Given an open document that dispatches to a class file through `ExecFunction`, opened before the workspace index is complete, when indexing finishes, then `execfunction_class_target` is published without an edit; when the target becomes a script on disk, then the finding is withdrawn; and a document whose workspace inputs did not change is not published again.
 - A36: Given settings in which some values have the wrong type (`indentSize: "8"`, a rule set to `false`) or are negative where a count is expected, when they are applied, then each such value is ignored and named on stderr and every other setting applies.
 - A37: Given an open document with diagnostics, when it is closed, then an empty diagnostic set is published for it.
+- A38: Given a SQL data source whose header holds a `/* ... */` comment — on its own lines between two header statements (on one line or several, two on a line, with a `;` in it, holding a commented-out directive, or written the SSL way and closed by `;`), before a header statement on its line or closing on that line, after a directive or after `:PARAMETERS` on its line, or inside the `:PARAMETERS` list (on one line or over several) — or a `--` comment inside the list, or `:PARAMETERS` as the second statement on a line, when diagnostics are collected, then the header splits through the last line of the `:PARAMETERS` statement with every position kept, no diagnostic fires, and the entry parameters are the ones declared; a placeholder that is not declared is still reported below such a header; a comment followed by the SQL and not by a header statement stays with the body; and a `;` inside a quoted default does not end the statement. A finding after a comment on its line (`:PARAMETERS sDay := "", /* Größe */ sLab;`, `/* 日本 */ :parameters ...`, the same with a character outside the basic plane, and after a comment that began on an earlier line) is ranged on the text it names, counted in characters.
+- A39: Given a mistake an expression rule reports in a statement (`n > 1 and n < 5`, `oRow.Name`, `Helper(n, 1)` for a procedure of the file, `n === 1`, `aRows[0]`, `n * 1e5`, an unquoted `ExecFunction` target, `"a" + 1`, `"x" .AND. bFlag`, `Me:Total` outside a class, `select *` in a SQL string, `(n + 2]`, a string with no end, and the others listed in the test), when the same text is the body of a code block, then the same rule reports it with the same message and severity at its place in the block — in a block inside a block and in a block over several lines too, each once. A body that is not one expression (`{|n| n n}`, `{|n| n + 1, n + 2}`, `{|n| n +}`, an empty body) gets one `unexpected_token` on the token that breaks it, the closing `}` when the expression is cut short. Correct code in a block, a body that is an assignment, an assignment or an increment inside the body's expression, and a parameter named like a logical word get no diagnostic, and a suppression comment covers a finding in a block on its line.
 
 ## Rationale
 

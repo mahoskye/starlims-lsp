@@ -33,6 +33,13 @@ history:
       and a built-in instantiation's `{` to its class name (`Email{}`), as
       in a statement; the body normalizer used to insert a space before
       `[`.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A comment in a body is read as a comment by the lexer: a brace in
+      it neither opens nor closes the block. `{|q| /* a } brace; q+1}`
+      ended at the comment's brace, so the comment came back as
+      `/* a} brace;` and the rest of the body as a statement of its own.
 issues: ["#91", "#326"]
 ---
 
@@ -46,9 +53,11 @@ spacing is left as written). The body takes the same canonical forms as
 any statement: keyword and literal casing (`.and.` → `.AND.`, `.t.` →
 `.T.`, `nil` → `NIL`, `me:` → `Me:`; fmt.keyword_case) and built-in call
 casing (fmt.builtin_function_case). String content inside the body is
-preserved verbatim (D7) — braces inside a string literal neither open nor
+preserved verbatim (D7), and so is a comment in the body — braces inside a
+comment or a string literal neither open nor
 close the code block — and unary signs stay glued to their operands. An
-empty body is written `{|params|}`.
+empty body is written `{|params|}` (it does not compile, and
+`unexpected_token` says so; the formatter still gives it one form).
 
 Normalization is conservative: a literal that cannot be handled safely — a
 missing parameter delimiter, a nested code block, or a multi-line body —

@@ -412,6 +412,8 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	// LSP positions are 0-based UTF-16; our functions expect 1-based
 	// line and rune column.
 	line, column := toInternalPosition(content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _ = s.symbolView(uri, version, content)
 
 	// The lexer keeps a code block as one token. Inside one, its content
 	// answers as any other code does.
@@ -571,6 +573,8 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 
 	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _ = s.symbolView(uri, version, content)
 
 	s.syncLiveProcedures()
 	locations := providers.FindDefinitionCrossFile(
@@ -612,6 +616,8 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _ = s.symbolView(uri, version, content)
 	s.syncLiveProcedures()
 
 	// Cursor on a dotted dispatch string: the subject is the resolved
@@ -1038,6 +1044,9 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	cache := s.documents.ParseDocument(uri, version)
 
 	line, column := toInternalPosition(content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	stored := content
+	content, cache, _ = s.symbolView(uri, version, content)
 	result := providers.PrepareRename(
 		content,
 		line,
@@ -1052,7 +1061,7 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	}
 
 	return protocol.RangeWithPlaceholder{
-		Range:       newUTF16Mapper(content).rng(result.Range),
+		Range:       newUTF16Mapper(stored).rng(result.Range),
 		Placeholder: result.Placeholder,
 	}, nil
 }
@@ -1072,8 +1081,19 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	}
 
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
 	line, column := toInternalPosition(content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	stored := content
+	content, cache, dataSource := s.symbolView(uri, version, content)
+	if dataSource {
+		// A parameter renamed to another parameter's name, or to an
+		// `@name` the SQL already has, would become one with it.
+		word := lexer.GetWordAtPosition(content, line, column)
+		if word != "" && !strings.EqualFold(word, params.NewName) && providers.DataSourceNameTaken(stored, params.NewName) &&
+			providers.PrepareRename(content, line, column, uri, cache.Procedures, cache.Variables) != nil {
+			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+		}
+	}
 	s.syncLiveProcedures()
 
 	if s.workspaceIndex != nil {

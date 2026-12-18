@@ -37,6 +37,14 @@ history:
       The suppression fix for a problem on a `:PROCEDURE` line put its
       comment between a `/*@private;` annotation and the procedure, which
       leaves the procedure public. There the fix is the file form (A14).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The rules now report inside a code block
+      (feature.diagnostics_pipeline A39). A finding on a line inside a
+      block that began on an earlier line is offered the file form of the
+      suppression (A15): a comment above that line would stand inside the
+      block. No automatic fix edits the text of a block (A8).
 issues: []
 ---
 
@@ -75,8 +83,9 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   every coded SSL diagnostic except `internal_error` (and omitted in SQL-mode
   data-source headers, where inserted SSL comments do not round-trip through
   header splitting, as well as on interior lines of multi-line string, comment,
-  region-body, or code-block tokens where inserting a comment would corrupt the
-  literal and cannot suppress the diagnostic). Inserts
+  or region-body tokens where inserting a comment would corrupt the literal and
+  cannot suppress the diagnostic; on an interior line of a code block the
+  file form is offered, A15). Inserts
   `/* @ssl-disable-next-line <code>;` matching the target line's indentation
   (or merges `, <code>` into an existing `@ssl-disable-next-line` comment
   directly above the line without duplicating an already-listed code). Excluded
@@ -115,6 +124,7 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A12: Given a `script_size_ceiling` or `script_size_review` diagnostic, when its suppression quick fix is applied, then `/* @ssl-disable <code>;` is inserted at the top of the file and the diagnostic is gone.
 - A13: Given sample code for every fixable diagnostic, when any single quick fix or `source.fixAll` is applied, then the result has no error-severity diagnostic the original did not have, and repeated `source.fixAll` requests reach code they offer nothing on within three passes (a fix nested inside another waits for the next pass).
 - A14: Given a diagnostic on a `:PROCEDURE` line in a script that has a `/*@private;` or `/*@protected;` annotation in force on the line before it, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' in this file` and inserts `/* @ssl-disable <code>;` at the top of the file; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone and `visibility_annotation` reports nothing. With an ordinary comment above the line, an annotation a blank line away, or an annotation in a `:CLASS` file, where it has no effect, the fix is the line form.
+- A15: Given a diagnostic on a line inside a code block that began on an earlier line, when its suppression fix is requested, then the one offered is `Suppress '<code>' in this file`, which inserts `/* @ssl-disable <code>;` at the top of the file; for a diagnostic in a block on the line the block begins on, the fix is the line form above that line. No other fix, preferred or not, and no `source.fixAll` edit is offered for a diagnostic inside a block — also for a rule that has a fix in a statement (`Empty(q,,)`), and where that fix would take a comment with it.
 
 ## Rationale
 

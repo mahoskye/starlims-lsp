@@ -18,8 +18,8 @@ before it was written down. Two `P1` were mended in the round: a class field
 renamed from its `:DECLARE` changed the declaration only (rename A34), and
 formatting rewrote an English message that starts with a SQL verb as SQL
 (formatting A17: a string is read for SQL only where a SQL function takes
-it, unless `ssl.format.sql.detectSQLStrings` is turned on). One is open,
-because the maintainer has to choose first.
+it, unless `ssl.format.sql.detectSQLStrings` is turned on). A third was mended
+after the round, below.
 
 The nine `P2` of the round were mended after it, each with a test and a
 break: mixed line endings after formatting (formatting A10), Format
@@ -45,36 +45,110 @@ or `ExecFunction` target named the saved file's parameters while
 definition followed the open buffer (cross-file A29). What it found that
 was there before the mends is below, marked *checker 4*.
 
+The `P1` and the two `P2` that were open after that are mended too, each
+with a test and a break. What STARLIMS does with each shape was asked of
+the SSL runner built from the compiler's source, with SSL written for the
+question; the earlier Designer runs hold nothing on any of the three, and
+none of them has been run in STARLIMS itself.
+
+- **The rules look inside a code block** (diagnostics pipeline A39, code
+  actions A15). The finding named three rules; 35 of 37 mistakes tried
+  were reported in a statement and not in a block. The runner refuses
+  `and`, `.Name` and a direct call in a block as it does in a statement.
+  The rules that can judge an expression by itself now judge a block's
+  body, and a body that is not one expression is an `unexpected_token`.
+  Chosen with it: no fix edits the text of a block, and a finding on an
+  inner line of a block over several lines is offered the whole-file
+  Suppress.
+- **`:PUBLIC a := 1;` is a `declare_initializer`.** The runner refuses it
+  with the error it gives `:DECLARE a := 1;`.
+- **A `/* ... */` comment among a SQL data source's header statements is
+  transparent** (diagnostics pipeline A38, cross-file A29). The runner's
+  data source builder takes comments out before it reads the directives,
+  and gives the same parameters and SQL with the comment as without.
+
+A fifth checker, not told what the mends were for, tried the three. What
+it found was mended with them: the fix for `trailing_skip_commas` edited
+the text of a block and took a comment with it; after a comment holding a
+character longer than one byte, every position on a data source's header
+line was late, and the keyword fix wrote over the wrong text (there before
+the mend for a comment at the top of the file); a comment before
+`:PARAMETERS` on its line, two comments on a line, a comment in the list
+of a second statement on a line and a `--` comment in the list still hid
+the parameters; the rules for SQL strings, literal types, `Me` and `Base`,
+delimiters and unreadable tokens were not among those run on a block; and
+every block cost a pass over the whole file. Its pairs led to one more: a
+code block that never closes read the rest of the file as its body and
+got no problem at all, the known gap of `unclosed_delimiter`, now
+reported on the block's `{`. What is still open from it is below, marked
+*checker 5*.
+
+A sixth checker then tried the reworked header reading and the block
+rules. Mended with them: a comment over lines that opens after another on
+its line still hid `:PARAMETERS`; a never-closed block came with the
+`:PROCEDURE` and the `(` around it reported as unclosed too, and with
+`code_block_structure` while `{|` was being typed; and a brace in a
+comment inside a block counted for the block's end, where the runner
+evaluates `{|q| /* a } brace; q + 1}` and `{|q| /* a { brace; q + 1}`
+alike. It also found one that was there before the round: in a SQL data
+source with a `/* ... */` comment in its header, rename changed a
+parameter's `@name` in the SQL and left its declaration, or the other way
+round. Rename, references, hover and definition read the file as SSL,
+where a comment runs to the next `;`. Reading the cause showed two more of
+its kind: a comment in the SQL hid the placeholders after it, and a column
+spelled like the parameter was renamed with it. The four now read the
+header as the diagnostics do and, of the SQL, the `@name` placeholders
+alone (rename A35, references A28).
+
+A seventh checker tried that reading on 77 data source shapes at every
+position. Mended with it: the bare value of a builder directive spelled
+like a parameter (`:TABLENAME := nLab;`) was renamed with the parameter; a
+new name that was already an `@name` of the SQL was taken from the
+declaration and refused from the placeholder (rename A36); and document
+highlight marked less than references listed (document highlight A9). The
+runner settled two of its questions: of two `:PARAMETERS` statements it
+reads the first and sends the second to the database as SQL, and a default
+may name an earlier parameter (`nNext := nLab + 1` becomes
+`:DEFAULT nNext, nLab + 1;`). What is open from it is below, marked
+*checker 7*.
+
 ### P1
 
-- **The always-on rules do not look inside a code block.**
-  `fnA := {|n| n > 1 and n < 5};`, `{|o| o.Name}` and `{|n| Helper(n, 1)}`
-  get no problem; the same `and`, `.Name` and `Helper(1, 1)` in a statement
-  are errors (`bare_logical_operator`, `dot_property_access`,
-  `direct_procedure_call`). *Should:* the three rules name no exemption for
-  code blocks, as `nested_iif` and others do. *Seen by:* server. *Not seen:*
-  STARLIMS refusing them in a block. *Where:* the rules read lexer tokens and
-  a block is one token. *To choose:* whether a block's text is in the rules'
-  reach, and whether a fix may then edit it (Fix All is tested never to).
+- **A byte-order mark kept in an open document moves every answer on its
+  first line one place to the left.** With U+FEFF as the first character
+  of the `didOpen` text, rename on `nLab` in
+  `:PARAMETERS sDay := "", nLab := 1;` writes over `" nLa"`: the line
+  becomes `:PARAMETERS sDay := "",zNewb := 1;`. Definition, references
+  and diagnostics on that line are one place left too; prepare rename is
+  right. With a comment under the mark the declaration is not found and
+  rename changes the placeholder alone. A script does the same
+  (`:PARAMETERS sDay;` becomes `:PARAMETERSzNewy;`). *Should:* the
+  catalog speaks of the mark in a closed file (references A25, rename
+  A32) and at the command line (cli contract A20), where it takes no
+  column; for an open document it is silent. The lexer's comment says
+  "Editors strip it before the server sees the document", and the server
+  relies on that. *Seen by:* server (checker 7), only where the client
+  sends the mark; the same in v0.35.0. Which clients send it was not
+  looked at. *Where:* the lexer gives the mark no column and the text
+  helpers count it; the fix is at the protocol boundary, for every
+  feature at once.
 
 ### P2
 
-- **`:PUBLIC a := 1;` gets no problem.** Nor does `:PUBLIC a, b := 1, c;`.
-  `:DECLARE a := 1;` gets `declare_initializer`, and `:PUBLIC a = 1;` and
-  `:PUBLIC a b;` get `unexpected_token`. *Should:* unexpected_token leaves
-  a `:=` in a list "to the rule that names them" (`declare_initializer`,
-  `inline_default_outside_datasource`), and neither names `:PUBLIC`.
-  *Seen by:* `--validate` (checker 4). *Not seen:* what STARLIMS does with
-  it.
-- **In a SQL data source, a `/* ... */` comment between or after the
-  directives hides `:PARAMETERS`.** `:DSN := LIMS;` / `/* note */` /
-  `:PARAMETERS sDay := "";` gives "No parameters" on hover, definition on
-  line 0, and `--validate` reports `datasource_sql_semicolon` at the `;`
-  of `:PARAMETERS` and each `@name` as undeclared. So does the comment
-  after `:DSN := LIMS;` on its line. The same with `/* note;` or `--`, and
-  the comment at the top of the file, are read rightly (cross-file A29
-  names that order). *Seen by:* server (checker 4). *Not seen:* a data
-  source written so, or STARLIMS taking one.
+- **The rules that need the file around a code block do not look inside
+  it.** In a class, `{|q| DoProc("Helper", {q})}` gets no
+  `doproc_in_class` and `{|q| nTotal := q}` no
+  `unqualified_field_assignment`; `{|q| Branch("SKIP")}` gets no
+  `branch_target_label`; `{|q| aItems:Count}` no `invalid_native_member`,
+  where the type comes from the variable; `{|q| MYUSERNAME := q}` no
+  `global_assignment`. The opt-in rules `undeclared_variable`,
+  `invalid_sql_param` and `hungarian_type_mismatch` are silent in a block
+  too. *Should:* the same finding as in a statement; the catalog names
+  these as not run (diagnostics pipeline, code-block bodies), so the
+  server says nothing untrue of itself, and a developer still gets no
+  word. *Seen by:* server (checker 5). *Where:* a body is judged by
+  itself, and these rules read the class's methods and fields, the
+  file's labels or its declarations.
 
 ### P3
 
@@ -82,8 +156,41 @@ was there before the mends is below, marked *checker 4*.
   block.** In `AEval(aRows, {|x| SubStr(x[1, 2], 3)})` the cursor in
   `SubStr` gets `AEval`, parameter 1; in `fn := {|x| SubStr(x, 1)};` it
   gets nothing. *Should:* signature help, "the innermost enclosing call's
-  signature MUST be shown". A block is one token, as in the `P1` above.
-  *Seen by:* server (checker 4).
+  signature MUST be shown". A block is one token, and signature help does
+  not look into it as the rules now do. *Seen by:* server (checker 4).
+- **In a block, `"abc":Nope()` gets `unexpected_token` without the
+  `unknown_keyword` a statement gets with it.** One finding for the text
+  either way. *Seen by:* server.
+- **Of two `:PARAMETERS` statements in a SQL data source the second is
+  followed as a declaration.** Hover on its `@nLab` says "parameter
+  variable", references and rename take it for one, and
+  `datasource_undeclared_placeholder` says, rightly, that `@nLab` has no
+  declaration: the runner reads the first statement only. Nothing reports
+  the second statement itself. *Seen by:* server (checker 7).
+- **`redeclare_is_noop` on a default that names an earlier parameter**
+  (`:PARAMETERS nLab := 1, nNext := nLab + 1;`): the `nLab` in the default
+  is a use, and the runner accepts it. *Seen by:* server (checker 7); the
+  same in v0.35.0.
+- **Hover's "Declared at" counts characters, not the editor's columns:**
+  after `/* 😀😀 */` on the line it names column 34 where definition
+  answers column 36. *Seen by:* server (checker 7).
+- **On the `@` of a placeholder nothing answers;** hover, prepare rename
+  and references start at the first letter of the name. For `?sId?` hover
+  answers on every character (hover A26). *Seen by:* server (checker 7).
+- **References asked from a word inside a comment or a string answer that
+  word's symbol,** in a data source header and in a script alike. *Seen
+  by:* server (checker 7); the same in v0.35.0.
+- **A SQL data source is read as SSL, with errors that are not so,** when
+  the `;` after `:PARAMETERS` is missing, and when its lines end in a bare
+  CR. *Seen by:* server (checker 7); the same in v0.35.0.
+- **With SQL on the header's own line after a comment**
+  (`:PARAMETERS sDay := ""; /* c */ SELECT ...`), the file is read as SSL,
+  as it is without the comment, and `comment_text_after_terminator` points
+  at the `/` of `*/`. *Seen by:* server (checker 6).
+- **In a data source header, a `/* ...` comment over lines inside the
+  `:PARAMETERS` list with a `;` in it ends the list at that `;`.** It is
+  read the SSL way, as the catalog has it for a comment closed by `;`.
+  *Seen by:* server.
 - **A file whose line ends are CR alone is not read as lines.**
   `--format` leaves the CR inside a comment and joins the comment to the
   statement before it; over LSP lines are counted by LF only, so a client
@@ -142,6 +249,18 @@ was there before the mends is below, marked *checker 4*.
 The catalog describes each of these, so none is a defect. The first two do
 the harm of a `P1`.
 
+- **A `--` comment in the middle of a line that holds `:=` makes a SQL
+  data source an SSL one:** `SELECT A FROM T -- was x := 1` gets
+  `unknown_token` on each `@`. A `--` comment at the start of a line, a
+  `/* */` comment and a string do not (pipeline A26: "a mid-line `--`
+  (SSL decrement territory) does not suppress marker detection").
+  *Seen by:* server (checker 7).
+- **Completion in the SQL of a data source offers SSL,** and none of the
+  file's parameters after `@`. *Seen by:* server (checker 7).
+- **Renaming a data source's parameter does not edit its callers.** The
+  name a caller passes, `RunDS("Lab.Orders", {{"nLab", 2}})`, is a string
+  in another file and stays as it was; nothing reports the pair as naming
+  no parameter. *Seen by:* server (checker 6's rename script).
 - **A rename skips a caller it cannot tell apart, without a word.** With
   `Helpers.ssl` in two folders, renaming `Total` in one leaves
   `ExecFunction("Orders.Helpers.Total")` as it was, and that call then goes

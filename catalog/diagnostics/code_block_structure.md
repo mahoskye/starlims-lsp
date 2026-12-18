@@ -29,6 +29,12 @@ history:
       authoritative: the style-guide record code_block_structure (level
       authoritative) names this rule in enforced_by, so the guide is not
       silent.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A block that never closes is not judged: it is `unclosed_delimiter`'s
+      finding alone. While `{|` was being typed, the block was called a
+      `{|| ...}` before its parameter list was written.
 issues: []
 ---
 
