@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Formatting changes
+
+On the production corpus, 1,001 of 6,228 files format differently from
+v0.35.0: 35,577 lines become 23,988. All of it is SQL in a string that no SQL
+function takes, which is now left as written; with `detectSQLStrings` on,
+every file formats exactly as under v0.35.0. Code already formatted by
+v0.35.0 keeps its SQL layout, so there is nothing to reformat. In 2 files two
+continuation lines after such a string change their indentation.
+
+- **A string is formatted as SQL only where a SQL function takes it**
+  ([feature.formatting](catalog/features/formatting.md), A17).
+  `ssl.format.sql.detectSQLStrings` is now `false` by default. With it on, a
+  message that starts with a SQL verb could be taken for a query:
+  `InfoMes("Select Sample, Test, Result from the grid and click Export to
+  send them to the customer by e-mail today")` came back split over five
+  lines, with `AND`, `TO` and `BY` upper-cased and `e-mail` as `e - mail`.
+  `SQLExecute("...")`, `LSearch("...")`, `RunSQL("...")` and the other SQL
+  functions are formatted as before. A query held in a variable
+  (`sSQL := "select ...";`) is now left as written, also when its line runs
+  past the limit; SQL already formatted is not changed back. Set
+  `ssl.format.sql.detectSQLStrings: true`, or pass `--detect-sql-strings` to
+  `--format`, to have such strings read for SQL as before. A client that
+  sends the setting itself keeps what it sends.
+
+### Added
+- **`--format --detect-sql-strings`** turns `ssl.format.sql.detectSQLStrings`
+  on from the command line, which reads no settings file.
+
 ### Fixed
 - **`Folder.Script` finds a script outside the canonical layout**
   ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
@@ -16,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   else resolves, and to exactly one matching script, so targets that resolved
   before are unchanged. An `ExecFunction` that reaches a class file this way
   is now reported by `execfunction_class_target`.
+- **Renaming a class field is refused, with the reason**
+  ([feature.rename](catalog/features/rename.md), A34). From the field's
+  `:DECLARE` the rename changed the declaration and left every `Me:field`
+  use, without an error, so the class declared a name nothing used. Member
+  names are never renamed, so the field is now refused like one; a parameter
+  or local of the same name still renames.
 
 ## [0.35.0] - 2026-12-15
 

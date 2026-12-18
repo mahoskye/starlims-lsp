@@ -12,6 +12,8 @@ config:
   - ssl.format.sql.indentSize
   - ssl.format.sql.maxLineLength
   - ssl.format.sql.detectSQLStrings
+spec_options:
+  sql.detect_sql_strings: true
 tests:
   - internal/providers/sql_formatter_test.go
   - internal/providers/sql_formatter_preservation_test.go
@@ -186,6 +188,16 @@ history:
       `#Work` and `##Shared` are read as one name. A query whose first
       table was a temporary table was not detected as SQL and kept its
       layout.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      Detection outside a SQL function call is off by default. The guard
+      against prose holds for the sentences it was written from and not
+      for the next one: of 34 long everyday messages that start with a SQL
+      verb, 2 were rewritten on one line and 5 written over two lines,
+      and of 38 short ones written over two lines, 20. The examples below
+      run with `ssl.format.sql.detectSQLStrings` on, so they still pin
+      what detection does when it is asked for.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -201,10 +213,11 @@ authoritative S-rules; layout fixes cite that document, not this entry.
 String literals are literal text and are never reformatted — with one
 deliberate exception: a string whose content is detected as a SQL statement
 is formatted by the SQL engine when `ssl.format.sql.enabled` is on
-(default). Detection applies to any string literal when
-`ssl.format.sql.detectSQLStrings` is on (default); with it off, only
-strings inside known SQL function calls (SQLExecute, LSearch, RunSQL, …)
-are considered. Within the exception:
+(default). By default only a string inside a known SQL function call
+(SQLExecute, LSearch, RunSQL, …) is considered: there the code says it is
+SQL. With `ssl.format.sql.detectSQLStrings` on, detection applies to any
+string literal, and a message with the shape of a query can then be
+taken for one. Within the exception:
 
 - Single-line SQL that fits within `ssl.format.maxLineLength` on its
   current line is left exactly as written — including its keyword casing
@@ -321,6 +334,9 @@ are considered. Within the exception:
   lexer understands Oracle-style `:bind` variables.
 
 ## Examples
+
+The examples run with `ssl.format.sql.detectSQLStrings` on (this entry's
+`spec_options`), since most hold a query in a variable.
 
 Short SQL that fits its line is untouched, casing and all; non-SQL strings
 are always untouched:

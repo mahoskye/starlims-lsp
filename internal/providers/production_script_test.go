@@ -79,7 +79,7 @@ func TestProductionScript_CleanUnderStrictProfile(t *testing.T) {
 }
 
 func TestProductionScript_FormatterStable(t *testing.T) {
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 	fmtOnce := func(text string) string {
 		edits := FormatDocument(text, opts)
 		if len(edits) == 0 {

@@ -103,7 +103,8 @@ encoded. Options default to `DefaultDiagnosticOptions()` plus the entry's
 `check_undeclared_vars` or `is_endpoint_file`).
 
 **Formatter.** Each `### Before` fence is formatted with
-`DefaultFormattingOptions()` plus `spec_options` and must byte-equal the
+`DefaultFormattingOptions()` plus `spec_options` (a dotted key such as
+`sql.detect_sql_strings` sets a nested option) and must byte-equal the
 following `### After` fence. A `### Idempotent` fence must format to itself.
 Every `### After` fence is additionally re-formatted and must be stable
 (format-twice byte-equal, feature.formatting A6); the corpus-level

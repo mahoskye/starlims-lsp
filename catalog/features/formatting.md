@@ -129,6 +129,18 @@ history:
       and the lines after it, were pushed in to the first line's
       indentation. Of 36,960 random ranges of formatted corpus code,
       4,084 changed before and 2 after.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      `ssl.format.sql.detectSQLStrings` is off by default (A17). A message
+      that starts with a SQL verb cannot be told from a query by its
+      shape, and one taken for a query came back as text the user reads,
+      changed: `InfoMes("Select Sample, Test, Result from the grid and
+      click Export to send them to the customer by e-mail today")` was
+      split over five lines with `AND`, `TO` and `BY` upper-cased and
+      `e-mail` written `e - mail`. A string a SQL function takes is
+      formatted as before; a query held in a variable is formatted when
+      the setting is turned on.
 issues: ["#325"]
 ---
 
@@ -192,8 +204,10 @@ not restate them.
   standalone string structurally recognized as SQL — are delegated to the
   SQL formatter under the `ssl.format.sql.*` options. Strings not
   recognized as SQL MUST pass through unchanged. With `detectSQLStrings`
-  off, standalone strings are never touched but SQL-function arguments are
-  still formatted. `ssl.format.sql.enabled: false` disables the hand-off
+  off, which is the default, standalone strings are never touched but
+  SQL-function arguments are still formatted. Detection is a guess from
+  the shape of the text, and a message can have the shape of a query, so
+  it is asked for and never assumed. `ssl.format.sql.enabled: false` disables the hand-off
   entirely.
 - Output uses LF line endings; CRLF input is normalized (the style-guide
   schema mandates `files.line_endings: lf`). On Windows-authored files this
@@ -241,6 +255,7 @@ not restate them.
 - A14: Given the output of a full format of code that validates without errors, when any one of its lines is range-formatted under the same options, then the result is unchanged — and a range whose formatting does not converge is declined with no edit (issue #325).
 - A15: Given a statement that leaves a bracket open before its `;`, when a range on its lines is formatted, then the edit ends with that statement and does not reach the statements after it; a line after the `;` is range-formatted as a statement of its own; and a full format keeps the indentation of the statements after it (issue #375).
 - A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; and given a first line indented less than its depth, then it stays where it is and the closers after it step out from there.
+- A17: Given default settings and a string that no SQL function takes (assigned to a variable, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
 
 ## Rationale
 

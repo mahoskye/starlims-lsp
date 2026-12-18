@@ -253,3 +253,23 @@ but the runtime matches a `Branch()` target against the label text
 exactly, so a target written for the compact form no longer reaches its
 label. The formatter changes what the code does there. This is already
 present on the train, not caused by this branch, and is a follow-up.
+
+## 2026-12-17 — `detectSQLStrings` off by default (QA round before v0.36)
+
+**Binaries:** `main` at `1cfb2d7`, whose formatter is v0.35.0's, and the
+`chore/qa-round` build in which `ssl.format.sql.detectSQLStrings` is off by
+default (feature.formatting A17). Same corpus: 4,620 server scripts and
+1,608 data sources. Each file was formatted by both builds and the outputs
+compared; no file failed to format under either.
+
+- 1,001 files format differently (738 server scripts, 263 data sources):
+  35,577 lines under v0.35.0 become 23,988.
+- With `--detect-sql-strings` the new build's output is byte-identical to
+  v0.35.0's on all 6,228 files, so the whole difference is the default.
+- Both builds change 5,350 files from their original text.
+- Formatting v0.35.0's output again with the new default changes 2 files,
+  two lines each, indentation only, and a further pass changes nothing.
+  They are the arguments of a call that follows a reflowed SQL string
+  (`"..." + IIf(a,` then the arguments on their own lines): after a SQL
+  string they were aligned under the call's parenthesis, and after a string
+  that is not read as SQL they are indented one tab.

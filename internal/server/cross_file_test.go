@@ -133,6 +133,29 @@ func TestResolveDispatch_CaseInsensitive(t *testing.T) {
 	}
 }
 
+// [spec feature.cross_file_resolution/A8] The category and the script are
+// matched without regard to case themselves. The test above cannot tell:
+// its procedure is the only one of its name in the workspace, so a call
+// whose category or script does not match is still found by that name.
+// Here two scripts have the procedure, and only the path tells them apart.
+func TestResolveDispatch_CaseInsensitive_PathNotOnlyProcedure(t *testing.T) {
+	wi, dir := newResolverIndex(t)
+	utils := writeAndIndex(t, wi, dir, "Server Scripts/LIMS_UTILS/HELPERS.srvscr", helperScript)
+	orders := writeAndIndex(t, wi, dir, "Server Scripts/ORDERS/HELPERS.srvscr", helperScript)
+
+	for target, want := range map[string]string{
+		"lims_utils.helpers.calculatetotal": utils,
+		"Lims_Utils.Helpers.CalculateTotal": utils,
+		"orders.helpers.CALCULATETOTAL":     orders,
+		"Orders.HELPERS.calculateTotal":     orders,
+	} {
+		res := wi.ResolveDispatchTarget(target)
+		if len(res) != 1 || res[0].URI != want {
+			t.Errorf("target %q: expected only %s, got %+v", target, want, res)
+		}
+	}
+}
+
 // [spec feature.cross_file_resolution/A9]
 func TestResolveDispatch_Ambiguous_AnchoredFirst(t *testing.T) {
 	wi, dir := newResolverIndex(t)

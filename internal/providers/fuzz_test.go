@@ -103,7 +103,7 @@ func FuzzGetDiagnostics(f *testing.F) {
 func FuzzFormat(f *testing.F) {
 	addCorpusSeeds(f)
 	f.Fuzz(func(t *testing.T, src string) {
-		opts := DefaultFormattingOptions()
+		opts := sqlDetecting()
 		edits := FormatDocument(src, opts)
 		if len(edits) == 0 {
 			return // the formatter declined (e.g. unterminated string)
@@ -123,7 +123,7 @@ func FuzzFormatRange(f *testing.F) {
 	addCorpusSeeds(f)
 	f.Fuzz(func(t *testing.T, src string) {
 		lines := strings.Count(src, "\n") + 1
-		opts := DefaultFormattingOptions()
+		opts := sqlDetecting()
 		for _, w := range [][2]int{{0, lines - 1}, {lines / 2, lines - 1}, {0, lines / 3}, {-1, lines + 5}, {lines, 0}} {
 			_ = FormatDocumentRange(src, w[0], 0, w[1], 0, opts)
 		}
@@ -139,7 +139,7 @@ func FuzzFormatRange(f *testing.F) {
 func FuzzFormatRangeStable(f *testing.F) {
 	addCorpusSeeds(f)
 	f.Fuzz(func(t *testing.T, src string) {
-		opts := DefaultFormattingOptions()
+		opts := sqlDetecting()
 		full := FormatDocument(src, opts)
 		if len(full) == 0 {
 			return

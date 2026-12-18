@@ -1037,6 +1037,10 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		if providers.RenameConflicts(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
 			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
 		}
+		if providers.RenamesClassField(content, line, column, cache.Procedures, cache.Variables) {
+			field := lexer.GetWordAtPosition(content, line, column)
+			return nil, fmt.Errorf("cannot rename: '%s' is a field of this class, used as Me:%s and through its objects, here and in other files; rename does not edit member names", field, field)
+		}
 		return nil, nil
 	}
 

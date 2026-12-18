@@ -62,7 +62,7 @@ The SSL formatter provides consistent code formatting for STARLIMS Scripting Lan
 | `ssl.format.sql.identifierCase` | string | `"preserve"` | Identifier casing: `preserve` (dialect-safe default), `lower`, `upper` |
 | `ssl.format.sql.indentSize` | int | `4` | Spaces per SQL indent |
 | `ssl.format.sql.maxLineLength` | int | `90` | Max line length for SQL |
-| `ssl.format.sql.detectSQLStrings` | bool | `true` | Auto-detect and format SQL-looking standalone strings |
+| `ssl.format.sql.detectSQLStrings` | bool | `false` | Also detect and format SQL in strings no SQL function takes |
 
 ### 3.3 SQL Styles
 
@@ -226,7 +226,7 @@ sSQL := "
 ";
 ```
 
-This feature is controlled by `ssl.format.sql.detectSQLStrings` (default: `true`).
+This feature is controlled by `ssl.format.sql.detectSQLStrings` (default: `false`). It is off by default because a message that starts with a SQL verb can have the shape of a query and would be rewritten as one; a string passed to a SQL function is formatted either way.
 
 The default SQL style is `canonicalCompact`, which matches the compact reference in the upstream style guide, [`sql-canonical-compact-reference.md`](https://github.com/mahoskye/ssl-style-guide/blob/main/ssl-style-guide/sql-canonical-compact-reference.md):
 
@@ -440,7 +440,7 @@ x := 5;
 
 ```ssl
 /* Test: SQL in variable assignment is detected and formatted;
-/* Config: sql.detectSQLStrings = true (default);
+/* Config: sql.detectSQLStrings = true (default: false);
 /* Before:;
 sSQL := "select id, name from users where active = 1";
 
@@ -495,7 +495,7 @@ SQL is detected in two ways:
 1. **Function Arguments:** First argument of known SQL functions:
    `SQLExecute`, `GetDataSet`, `RunSQL`, `LSearch`, `LSelect`, etc.
 
-2. **Auto-Detection:** Any string literal that matches SQL patterns (when `detectSQLStrings` is enabled):
+2. **Auto-Detection:** Any string literal that matches SQL patterns (only when `detectSQLStrings` is enabled; it is off by default):
    - Starts with SQL command keyword (SELECT, INSERT, UPDATE, DELETE, etc.)
    - Contains required structural elements (e.g., SELECT with FROM, INSERT with INTO)
    - Uses `IsSQLString()` function for validation

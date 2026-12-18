@@ -64,6 +64,13 @@ history:
       `--format` rejects a number with anything after it (A18): `4abc`
       and `4.9` were read as 4. It also exits 1 when its output cannot
       be written (A19); it exited 0 with the output cut off.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      --format takes --detect-sql-strings, which turns on
+      ssl.format.sql.detectSQLStrings. The setting is off by default
+      since this release (feature.formatting A17), and a command line
+      that reads no settings file had no way to ask for it.
 issues: []
 ---
 
@@ -216,7 +223,8 @@ nothing to stdout and names each file that would change on stderr.
 `--stdin` cannot be combined with file arguments or `--write`, and
 `--write` cannot be combined with `--check`. Its flags are `--stdin`,
 `--write`/`-w`, `--check`, `--indent-style <tab|space>`,
-`--indent-size <n>`, `--max-line-length <n>`, `--no-sql`, `--ds`,
+`--indent-size <n>`, `--max-line-length <n>`, `--no-sql`,
+`--detect-sql-strings`, `--ds`,
 `--help`/`-h`, and `--`. A data source (a `.ds`/`.ds.txt` path, or any
 input under `--ds`) whose content is SQL-mode passes through unchanged;
 every other input is formatted as SSL (feature.formatting). Input that is

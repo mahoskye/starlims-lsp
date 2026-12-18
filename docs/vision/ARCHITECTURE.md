@@ -323,7 +323,7 @@ is a data source (by extension) and whether it is an endpoint script
 | Mode | Purpose |
 |------|---------|
 | `--validate <files>` / `--stdin` | Prints a JSON array of `{file, valid, diagnostics}`; exits 1 if any error. Flags: `--ds`, `--info`, `--hungarian`, `--hungarian-types`, `--strict`. |
-| `--format <files>` / `--stdin` | Prints formatted output, or rewrites with `--write`; `--check` exits 1 when a file is not formatted. Layout flags: `--indent-style`, `--indent-size`, `--max-line-length`, `--no-sql`. |
+| `--format <files>` / `--stdin` | Prints formatted output, or rewrites with `--write`; `--check` exits 1 when a file is not formatted. Layout flags: `--indent-style`, `--indent-size`, `--max-line-length`, `--no-sql`, `--detect-sql-strings`. |
 | `--export-signatures` | Prints the built-in inventory as JSON. |
 | `--version` | Prints the version and the reference-data provenance. |
 

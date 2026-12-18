@@ -32,7 +32,7 @@ func TestFormatIdempotenceCorpus(t *testing.T) {
 		t.Fatal("idempotence corpus is empty")
 	}
 
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".ssl") {
 			continue

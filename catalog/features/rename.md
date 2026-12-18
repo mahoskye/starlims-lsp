@@ -105,6 +105,12 @@ history:
     note: >-
       Works from inside a code block (A33). It was refused there, though a
       rename from outside already edited the uses in the block.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A class field is not renamed (A34). From its `:DECLARE` the rename
+      changed the declaration and left every `Me:field` use, with no
+      error: the class then declared a name nothing used.
 issues: ["#43", "#125"]
 ---
 
@@ -136,6 +142,13 @@ issues: ["#43", "#125"]
   included (D10). `Rename` itself repeats these guards — a request from a
   comment, a string, a member name, or a keyword, literal or operator
   token produces no edits even when the client skipped prepare.
+- A field of a class (a name its file declares outside every procedure)
+  MUST be rejected by prepare-rename and by rename, and rename MUST answer
+  an error that says so. Every use of a field is a member access
+  (`Me:field` in the class and the classes that inherit it, `obj:field`
+  wherever an object of the class goes), which is never renamed, so the
+  declaration alone would change. A parameter or local that has the
+  field's name is a symbol of its own and renames as any other.
 - The new name MUST be validated: a legal SSL identifier (letter or `_`
   first, then alphanumerics/`_`), not a keyword, not a built-in function
   name, not a built-in class name, not `NIL`, and not
@@ -245,6 +258,7 @@ issues: ["#43", "#125"]
 - A31: Given a procedure renamed in an open document, saved or not, when it is renamed again, then its dispatch sites in other files are still edited; given a copy of the file under a dot-directory or outside the workspace that was opened and closed, when the procedure is renamed, then its dispatch sites are still edited.
 - A32: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when a cross-file rename edits it, then the edit range counts from the first character after the mark.
 - A33: Given the cursor inside a code block, when a variable declared outside it is renamed, then its declaration and every use are edited; when a parameter of the block is renamed, then only that block's parameter list and uses are, and a name the block already uses is refused; a member, string, comment, dotted-literal letter or built-in function there is rejected by prepare-rename and rename.
+- A34: Given a class file with `:DECLARE nCount;` outside every procedure and `Me:nCount` in its methods, when prepare-rename or rename is invoked on `nCount` in the `:DECLARE`, then prepare-rename answers null and rename fails with an error that names the field, and no edits are produced; a parameter or local of the same name in a method is renamed as any other, and the `Me:nCount` beside it is left alone.
 
 ## Rationale
 

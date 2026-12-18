@@ -12,6 +12,8 @@
 .qdrant-initialized
 
 # Local development references (dev/ holds local copies of sibling repos).
-# dev/exprcoverage is a tracked developer tool, see README.
+# dev/exprcoverage and dev/breaks are tracked developer tools, see README
+# and docs/qa/README.md.
 /dev/*
 !/dev/exprcoverage/
+!/dev/breaks/

@@ -247,6 +247,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 			opts.fmt.MaxLineLength = n
 		case "--no-sql":
 			opts.fmt.SQL.Enabled = false
+		case "--detect-sql-strings":
+			opts.fmt.SQL.DetectSQLStrings = true
 		default:
 			if isFlagLike(arg) {
 				return opts, fmt.Errorf("unknown flag %q", arg)
@@ -289,6 +291,7 @@ func printFormatHelp(w io.Writer) {
 	fmt.Fprintln(w, "  --indent-size <n>      Spaces per level in space mode; tab width for line accounting (default 4)")
 	fmt.Fprintln(w, "  --max-line-length <n>  Wrap limit in columns; 0 disables (default 90)")
 	fmt.Fprintln(w, "  --no-sql               Disable embedded SQL formatting")
+	fmt.Fprintln(w, "  --detect-sql-strings   Also format SQL in a string no SQL function takes")
 	fmt.Fprintln(w, "  --ds                   Treat input as a data source (implied for .ds/.ds.txt files)")
 	fmt.Fprintln(w, "  --help                 Print this help message")
 	fmt.Fprintln(w, "  --                     End of flags: every later argument is a file path")

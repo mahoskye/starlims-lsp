@@ -11,5 +11,10 @@ and update the status column";
 
 sMsg := "Select the samples from the rack
 and update the status column";
+-- format [--detect-sql-strings] --
+:DECLARE sMsg;
+
+sMsg := "Select the samples from the rack
+and update the status column";
 -- diagnostics --
 -- diagnostics [--strict --info] --

@@ -100,6 +100,27 @@ func TestDefaultSettings(t *testing.T) {
 	}
 }
 
+// [spec feature.formatting/A17] Reading a string no SQL function takes for
+// SQL is asked for: off until a client sends the setting, and off again
+// when it sends false.
+func TestApplySettings_DetectSQLStringsIsAskedFor(t *testing.T) {
+	s := NewSSLServer()
+	if s.settings.Formatting.SQL.DetectSQLStrings {
+		t.Fatal("detectSQLStrings must be off before any settings arrive")
+	}
+	send := func(on bool) {
+		s.applySettings(map[string]interface{}{"ssl": map[string]interface{}{
+			"format": map[string]interface{}{"sql": map[string]interface{}{"detectSQLStrings": on}},
+		}})
+	}
+	if send(true); !s.settings.Formatting.SQL.DetectSQLStrings {
+		t.Error("detectSQLStrings: true was not applied")
+	}
+	if send(false); s.settings.Formatting.SQL.DetectSQLStrings {
+		t.Error("detectSQLStrings: false was not applied")
+	}
+}
+
 func TestApplySettings_FullSettings(t *testing.T) {
 	s := NewSSLServer()
 

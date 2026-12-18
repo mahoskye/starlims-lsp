@@ -75,6 +75,11 @@ func PrepareRename(text string, line, column int, uri string, procedures []parse
 		return nil
 	}
 
+	// A class field's uses are member accesses, which are never renamed.
+	if classFieldAt(tokens, text, line, column, procedures, variables) {
+		return nil
+	}
+
 	// Find the exact range of the word
 	wordRange := getWordRange(text, line, column, word)
 	if wordRange == nil {
@@ -102,7 +107,7 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	// Rename repeats PrepareRename's guards — a client may skip prepare
 	// (issue #258): no edits from inside a comment or a string, member
 	// names are never renamed, and neither are the letters of a keyword,
-	// literal or operator token (issue #378).
+	// literal or operator token (issue #378), nor a class field.
 	tokens := lexer.NewLexer(text).Tokenize()
 	if cursorInText(tokens, line, column) {
 		return nil
@@ -116,6 +121,9 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 
 	// Check if this is a renameable symbol
 	if !isRenameableSymbol(word, line, column, text, procedures, variables) {
+		return nil
+	}
+	if classFieldAt(tokens, text, line, column, procedures, variables) {
 		return nil
 	}
 
@@ -399,4 +407,44 @@ func isIdentifierRune(r rune) bool {
 // isIdentifierChar checks if a character can be part of an identifier.
 func isIdentifierChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// RenamesClassField reports whether the symbol at a 1-based line/column is
+// a field of the class the file declares. A field is never renamed: its
+// uses are member accesses (Me:field in the class and its descendants,
+// obj:field wherever an object of the class goes), which rename leaves
+// alone (A20) and cannot all find, so only the declaration would change.
+// Rename answers no edits then; the server uses this to say why.
+func RenamesClassField(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
+	tokens := lexer.NewLexer(text).Tokenize()
+	if cursorInText(tokens, line, column) || cursorOnMember(text, line, column) {
+		return false
+	}
+	return classFieldAt(tokens, text, line, column, procedures, variables)
+}
+
+// classFieldAt reports whether the name at the cursor resolves to a name
+// a class file declares outside every procedure: one of its fields. A
+// parameter or local of the same name is a symbol of its own and is not.
+func classFieldAt(tokens []lexer.Token, text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
+	if !hasClassDeclaration(tokens) {
+		return false
+	}
+	word := strings.ToLower(lexer.GetWordAtPosition(text, line, column))
+	if word == "" {
+		return false
+	}
+	decl, found := declarationPosition(tokens, text, line, column, procedures, variables)
+	if !found {
+		return false
+	}
+	for _, v := range variables {
+		if v.Scope == parser.ScopeParameter || parser.FindProcedureAtLine(procedures, v.Line) != nil {
+			continue
+		}
+		if v.Line == decl.Line+1 && strings.ToLower(v.Name) == word {
+			return true
+		}
+	}
+	return false
 }

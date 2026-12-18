@@ -1097,6 +1097,40 @@ func TestFormatDocument_DetectedSQLStringDisabled(t *testing.T) {
 	}
 }
 
+// [spec feature.formatting/A17] By default a string is SQL only where a SQL
+// function takes it. A message that starts with a SQL verb cannot be told
+// from a query by its shape ("Select date from calendar"), and one that was
+// taken for SQL came back with its words upper-cased, line breaks in it and
+// `e-mail` as `e - mail`: text the user reads, changed by a format.
+func TestFormatDocument_MessageIsNotSQLByDefault(t *testing.T) {
+	const message = `"Select Sample, Test, Result from the grid and click Export to send them to the customer by e-mail today"`
+	const twoLines = "\"Select the date from the calendar\nand press OK\""
+	const query = `"select ordno, custid, logdate, status from orders where status = ?sStatus? order by logdate desc"`
+	input := ":PROCEDURE Tell;\n\t:PARAMETERS sStatus;\n\t:DECLARE sMsg, sSQL, aRows;\n\n" +
+		"\tInfoMes(" + message + ");\n" +
+		"\tsMsg := " + twoLines + ";\n" +
+		"\tsSQL := " + query + ";\n" +
+		"\taRows := SQLExecute(" + query + ");\n\n" +
+		"\t:RETURN aRows;\n:ENDPROC;\n"
+
+	out := formatAll(input, DefaultFormattingOptions())
+	for name, text := range map[string]string{"a message passed to a function": message, "a message over two lines": twoLines, "a query held in a variable": query} {
+		if !strings.Contains(out, text) {
+			t.Errorf("%s must be left as written by default:\n%s", name, out)
+		}
+	}
+	if !strings.Contains(out, "SQLExecute(\"\n") || !strings.Contains(out, "SELECT ordno, custid, logdate, status") {
+		t.Errorf("the query a SQL function takes must still be formatted:\n%s", out)
+	}
+
+	// Asked for, detection still reads the query in the variable.
+	opts := DefaultFormattingOptions()
+	opts.SQL.DetectSQLStrings = true
+	if on := formatAll(input, opts); strings.Count(on, "SELECT ordno, custid, logdate, status") != 2 {
+		t.Errorf("with detectSQLStrings on, the query in the variable is formatted too:\n%s", on)
+	}
+}
+
 // [spec feature.formatting/A3] — non-SQL string content is preserved.
 // [spec feature.formatting/A4] — plain-English strings are not treated as SQL.
 func TestFormatDocument_NonSQLStringNotFormatted(t *testing.T) {
@@ -2225,7 +2259,7 @@ func TestFormat_IdempotentOnMalformedInput(t *testing.T) {
 		{"SQL sign after sign", "\"SELECT a FROM t WHERE b" + strings.Repeat("0", 80) + " = (-\n- 1)\""},
 		{"unterminated quote in multi-line SQL", "[SELECT\n00000!\"000000000000000]"},
 	}
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			once := formatAll(tc.input, opts)
@@ -2275,7 +2309,7 @@ func TestFormatDocument_BracketQuotedSQLStringRoundTrip(t *testing.T) {
 		"aRes := SQLExecute(sSql);\n" +
 		":RETURN aRes;\n" +
 		":ENDPROC;\n"
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 
 	once := FormatDocument(input, opts)[0].NewText
 	if !strings.Contains(once, "];") {
@@ -2304,7 +2338,7 @@ func TestFormatDocument_EnglishStringsNotRewrittenAsSQL(t *testing.T) {
 		"sMsgC := \"Delete old records from the archive folder after you have exported them to the backup share\";\n" +
 		":RETURN .T.;\n" +
 		":ENDPROC;\n"
-	out := FormatDocument(input, DefaultFormattingOptions())[0].NewText
+	out := FormatDocument(input, sqlDetecting())[0].NewText
 	for _, want := range []string{
 		`"Select the samples from the rack and update the status column before continuing with the run"`,
 		`"Update your password and set a reminder so that it does not expire while you are away on leave"`,
@@ -2496,7 +2530,7 @@ func TestWrapEngine_ConformanceGuaranteeOnCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading corpus: %v", err)
 	}
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".ssl") {
 			continue
@@ -2756,7 +2790,7 @@ func TestFormatDocument_OddQuoteSQLStringsBytePreserved(t *testing.T) {
 	}
 	for _, input := range inputs {
 		got := input
-		if edits := FormatDocument(input, DefaultFormattingOptions()); len(edits) > 0 {
+		if edits := FormatDocument(input, sqlDetecting()); len(edits) > 0 {
 			got = edits[0].NewText
 		}
 		orig := lexer.NewLexer(input).Tokenize()
@@ -2929,7 +2963,7 @@ func TestFormat_UnterminatedBlockCommentInSQLStringIsStable(t *testing.T) {
 		":RETURN sRawSql;\n" +
 		":ENDPROC;\n"
 
-	opts := DefaultFormattingOptions()
+	opts := sqlDetecting()
 	fmtOnce := func(text string) string {
 		edits := FormatDocument(text, opts)
 		if len(edits) == 0 {

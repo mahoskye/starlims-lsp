@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -158,5 +159,53 @@ func TestDocumentHighlight_PlaceholderAndCodeBlock(t *testing.T) {
 		got[1].Range.Start != (Position{1, 20}) || got[1].Kind != DocumentHighlightRead ||
 		got[2].Range.Start != (Position{2, 39}) || got[2].Kind != DocumentHighlightRead {
 		t.Errorf("unexpected highlights %+v", got)
+	}
+}
+
+// [spec feature.rename/A34] A class field is used as Me:field in its own
+// methods and in the classes that inherit it, and as obj:field wherever an
+// object of the class goes. Those are member accesses, which are never
+// renamed (A20), so renaming the field from its :DECLARE would change the
+// declaration and nothing else.
+func TestRename_ClassFieldIsRefused(t *testing.T) {
+	const class = ":CLASS Counter;\n:DECLARE nCount%s, sLabel;\n\n" +
+		":PROCEDURE Constructor;\n:PARAMETERS nCount%s;\nMe:nCount := nCount;\n:ENDPROC;\n\n" +
+		":PROCEDURE Next;\n:DECLARE nStep%s;\nnStep := 1;\nMe:nCount := Me:nCount + nStep;\n:RETURN Me:nCount;\n:ENDPROC;\n"
+	mark := func(field, parameter, local string) string { return fmt.Sprintf(class, field, parameter, local) }
+	cases := []struct {
+		name, marked string
+		field        bool
+		want         string
+	}{
+		{"the field in its :DECLARE", mark("|@", "", ""), true, ""},
+		{"the constructor's parameter of the same name", mark("", "|@", ""), false,
+			":PARAMETERS zNew;\nMe:nCount := zNew;\n"},
+		{"a local of a method", mark("", "", "|@"), false,
+			":DECLARE zNew;\nzNew := 1;\nMe:nCount := Me:nCount + zNew;\n"},
+		{"a name declared at the top of a script that is no class",
+			":DECLARE nCount|@;\nnCount := 1;\n", false, ":DECLARE zNew;\nzNew := 1;\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text, line, column := cursorText(t, tc.marked)
+			procs, vars := parsedSymbols(text)
+			if got := RenamesClassField(text, line, column, procs, vars); got != tc.field {
+				t.Errorf("RenamesClassField = %v, want %v", got, tc.field)
+			}
+			prepared := PrepareRename(text, line, column, "file:///t.ssl", procs, vars)
+			got := renamed(t, tc.marked, "zNew")
+			if tc.field {
+				if prepared != nil || got != "" {
+					t.Errorf("a field must be refused: prepare %+v, edits %q", prepared, got)
+				}
+				return
+			}
+			if prepared == nil || !strings.Contains(got, tc.want) {
+				t.Errorf("prepare %+v, renamed text:\n%s\nwant it to contain:\n%s", prepared, got, tc.want)
+			}
+			if strings.Contains(got, "Me:zNew") {
+				t.Errorf("a member access was renamed:\n%s", got)
+			}
+		})
 	}
 }

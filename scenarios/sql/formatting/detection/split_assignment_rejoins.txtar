@@ -14,6 +14,15 @@ sLong :=
 -- format --
 :DECLARE sShort, sLong;
 
+sShort :=
+	"SELECT 1 FROM dual"
+;
+sLong :=
+	"SELECT sample_id, sample_name, sample_status FROM samples WHERE sample_status = ?status? ORDER BY sample_id"
+;
+-- format [--detect-sql-strings] --
+:DECLARE sShort, sLong;
+
 sShort := "SELECT 1 FROM dual";
 sLong := "
     SELECT sample_id, sample_name, sample_status

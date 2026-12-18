@@ -127,3 +127,26 @@ func TestRename_NameInUseAnswersAnError(t *testing.T) {
 		t.Errorf("expected an error naming the conflict, got edit %+v, err %v", edit, err)
 	}
 }
+
+// [spec feature.rename/A34] A rename the server will not do says why: a
+// null answer looks to the developer like a rename that did nothing.
+func TestRename_ClassFieldAnswersAnError(t *testing.T) {
+	const uri = "file:///project/Counter.ssl"
+	const class = ":CLASS Counter;\n:DECLARE nCount;\n\n:PROCEDURE Next;\nMe:nCount := Me:nCount + 1;\n:RETURN Me:nCount;\n:ENDPROC;\n"
+	s := NewSSLServer()
+	openClientDoc(t, s, uri, class)
+
+	edit, err := s.handleRename(nopContext, renameParamsAt(uri, 1, 10, "nTotal"))
+	if edit != nil || err == nil || !strings.Contains(err.Error(), "nCount") || !strings.Contains(err.Error(), "field") {
+		t.Errorf("expected an error naming the field, got edit %+v, err %v", edit, err)
+	}
+	prepared, err := s.handlePrepareRename(nopContext, &protocol.PrepareRenameParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+			Position:     protocol.Position{Line: 1, Character: 10},
+		},
+	})
+	if prepared != nil || err != nil {
+		t.Errorf("prepare on a field must answer null, got %+v, %v", prepared, err)
+	}
+}
