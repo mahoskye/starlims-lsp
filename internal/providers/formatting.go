@@ -84,8 +84,73 @@ type TextEdit struct {
 	NewText string
 }
 
+// byteOrderMark is the UTF-8 byte-order mark a file on disk may start
+// with. Editors take it off before the server sees the text; the command
+// line reads the file as it is.
+const byteOrderMark = "\uFEFF"
+
+// lfLineEndings returns text with every CR LF written as LF, but for those
+// inside a string literal or a region body. There the line break is part
+// of a value the script works with, and the formatter never changes a
+// value (D11); in a comment and between tokens it is layout, and layout is
+// LF (feature.formatting A10).
+func lfLineEndings(text string) string {
+	if !strings.Contains(text, "\r\n") {
+		return text
+	}
+	runes := []rune(text)
+	value := make([]bool, len(runes))
+	markValueRunes(text, 0, value)
+	var b strings.Builder
+	b.Grow(len(text))
+	for i, r := range runes {
+		if r == '\r' && !value[i] && i+1 < len(runes) && runes[i+1] == '\n' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// markValueRunes marks the runes of text, which starts at rune base of the
+// document, that lie in a string literal or a region body. A code block is
+// one token to the lexer, so its inside is read again for the strings in
+// it.
+func markValueRunes(text string, base int, value []bool) {
+	for _, t := range lexer.NewLexer(text).Tokenize() {
+		switch t.Type {
+		case lexer.TokenString, lexer.TokenRegionBody:
+			for i := t.Offset; i < t.Offset+t.RuneLen() && base+i < len(value); i++ {
+				value[base+i] = true
+			}
+		case lexer.TokenCodeBlock:
+			if inner := []rune(t.Text); len(inner) > 1 {
+				markValueRunes(string(inner[1:]), base+t.Offset+1, value)
+			}
+		}
+	}
+}
+
 // FormatDocument formats an entire SSL document.
 func FormatDocument(text string, opts FormattingOptions) []TextEdit {
+	// A byte-order mark is an encoding marker, not text to lay out: the
+	// rest is formatted as if the mark were not there and the mark is
+	// written back before it. Formatted with the mark in place, the
+	// first :PROCEDURE was no longer at the top of the file and got
+	// blank lines above it.
+	if rest, marked := strings.CutPrefix(text, byteOrderMark); marked {
+		edits := FormatDocument(rest, opts)
+		for i := range edits {
+			edits[i].NewText = byteOrderMark + edits[i].NewText
+			if edits[i].Range.End.Line == 0 {
+				edits[i].Range.End.Character++ // the mark, on the line as sent
+			}
+		}
+		return edits
+	}
+	// The edit below replaces the document as it was sent: taking a CR
+	// away moves no line and shortens no last line, so the range holds.
+	text = lfLineEndings(text)
 	lex := lexer.NewLexer(text)
 	tokens := lex.Tokenize()
 
@@ -174,6 +239,10 @@ func formatToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (string, b
 // FormatDocumentRange formats a specific range of an SSL document.
 // The range is specified by start and end positions (0-based line and character).
 func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int, opts FormattingOptions) []TextEdit {
+	// The edit's end is counted on the line as the client has it, so the
+	// CR of a CR LF there is replaced with the rest of the line.
+	sentLines := strings.Split(text, "\n")
+	text = lfLineEndings(text)
 	lines := strings.Split(text, "\n")
 
 	// Validate and clamp range
@@ -202,8 +271,8 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	// Expand range to include complete lines for proper formatting
 	// This ensures we format complete statements
 	startChar = 0
-	if endLine < len(lines) {
-		endChar = utf8.RuneCountInString(lines[endLine])
+	if endLine < len(sentLines) {
+		endChar = utf8.RuneCountInString(sentLines[endLine])
 	}
 
 	// Extract the text in range

@@ -100,6 +100,27 @@ func dataSourceParameterNames(header string) []string {
 	return names
 }
 
+// DataSourceEntryParameters returns the names and the 1-based line of the
+// :PARAMETERS statement of a SQL-mode data source, and whether content is
+// one. Its header is not SSL to be read statement by statement: a SQL
+// comment above it (`/* ... */` has no `;`, so the SSL lexer runs it on
+// to the end of the :PARAMETERS line) and the builder directives before
+// it are part of the documented order, and reading them as SSL lost the
+// parameters (feature.hover A14, feature.cross_file_resolution A15). The
+// line is -1 when the data source declares none.
+func DataSourceEntryParameters(content string) (names []string, line int, sqlMode bool) {
+	header, body := SplitDataSourceHeader(content)
+	if !IsSQLModeDataSourceSplit(content, header, body) {
+		return nil, -1, false
+	}
+	for _, t := range lexer.NewLexer(header).Tokenize() {
+		if t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":PARAMETERS") {
+			return dataSourceParameterNames(header), t.Line, true
+		}
+	}
+	return nil, -1, true
+}
+
 // checkDataSourceUndeclaredPlaceholders flags @name placeholders in a
 // SQL-mode data-source body that have no matching :PARAMETERS declaration
 // (diag.datasource_undeclared_placeholder; style-guide schema

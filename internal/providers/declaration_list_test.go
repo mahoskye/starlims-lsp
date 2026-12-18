@@ -63,3 +63,39 @@ func TestUnexpectedToken_DeclarationListKeyword(t *testing.T) {
 		}
 	}
 }
+
+// [spec diag.unexpected_token] A declaration list that is missing its `;`
+// ends where the `;` was due. The statement after it is not read as more
+// of the list: no `:=` in it is an initializer and no name in it is a
+// second declaration. One finding per cause.
+func TestDeclarationListMissingSemicolon_OneFinding(t *testing.T) {
+	opts := DefaultDiagnosticOptions()
+	opts.IncludeInfoDiagnostics = true
+	for _, script := range []string{
+		":PROCEDURE P;\n:DECLARE a, b\na := 1;\nb := a;\n:RETURN b;\n:ENDPROC;\n",
+		":PROCEDURE P;\n:PARAMETERS a, b\na := 1;\n:RETURN a + b;\n:ENDPROC;\n",
+		":PROCEDURE P;\n:PARAMETERS a\n:DECLARE b, c;\nb := a;\nc := b;\n:RETURN c;\n:ENDPROC;\n",
+	} {
+		diags := GetDiagnostics(script, opts)
+		if got := diagsWithCode(diags, CodeUnexpectedToken); len(got) != 1 || got[0].Range.Start.Line != 2 {
+			t.Errorf("want one unexpected_token on line 3, got %+v in\n%s", got, script)
+		}
+		for _, code := range []string{CodeDeclareInitializer, CodeRedeclareIsNoop} {
+			if got := diagsWithCode(diags, code); len(got) != 0 {
+				t.Errorf("%s is reported for the statement after the list: %+v in\n%s", code, got, script)
+			}
+		}
+	}
+
+	// What the two rules do claim is still reported: an initializer in the
+	// list, each one of two, and a name declared twice, also after a
+	// default with a comma in its value.
+	script := ":PROCEDURE P;\n:PARAMETERS a := Max(1, 2), a;\n:DECLARE b := 1, c := {1, 2}, b;\n:RETURN a;\n:ENDPROC;\n"
+	diags := GetDiagnostics(script, opts)
+	if got := diagsWithCode(diags, CodeDeclareInitializer); len(got) != 2 {
+		t.Errorf("want two declare_initializer, got %+v", got)
+	}
+	if got := diagsWithCode(diags, CodeRedeclareIsNoop); len(got) != 2 {
+		t.Errorf("want two redeclare_is_noop (a and b), got %+v", got)
+	}
+}

@@ -71,6 +71,14 @@ history:
       ssl.format.sql.detectSQLStrings. The setting is off by default
       since this release (feature.formatting A17), and a command line
       that reads no settings file had no way to ask for it.
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A file that starts with a UTF-8 byte-order mark is checked and
+      formatted as the same file without it (A20). With the mark,
+      `--validate` called a correct SQL data source invalid, because the
+      mark hid its `:PARAMETERS` header, and `--format` put two blank lines
+      after the mark, so `--check` failed a formatted script.
 issues: []
 ---
 
@@ -336,6 +344,7 @@ baseline whenever any of the three rules changes.
 - A17: Given `--format` input that is not UTF-8 (an invalid byte sequence, or a NUL byte), from a file or stdin and in any mode, when the run completes, then that input is left untouched and nothing is written to stdout for it, an error naming it is on stderr, the other inputs are still processed, and the exit code is 1.
 - A18: Given `--indent-size` or `--max-line-length` with a value that is not entirely an integer (`4abc`, `4.9`, `90px`), when `--format` starts, then it exits 2 naming the flag.
 - A19: Given `--format` writing to stdout, from files or `--stdin`, when the output cannot be written (a full disk), then it reports the error on stderr and exits 1.
+- A20: Given a file that starts with a UTF-8 byte-order mark, when `--validate` runs on it, then the exit code and the diagnostics are those of the same file without the mark, for a script and for a data source in each documented order; when `--format` runs on it, then the output is the mark followed by the output for the file without it, and `--check` gives the same exit code for both.
 
 ## Rationale
 

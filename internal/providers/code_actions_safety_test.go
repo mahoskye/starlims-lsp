@@ -151,6 +151,52 @@ func TestCodeActions_SizeFindingSuppressedForTheFile(t *testing.T) {
 	}
 }
 
+// A comment between `/*@private;` and its `:PROCEDURE` makes the procedure
+// public. For a problem on that line the fix suppresses for the file.
+// [spec feature.code_actions/A14]
+func TestCodeActions_SuppressKeepsVisibilityAnnotationAttached(t *testing.T) {
+	for _, annotation := range []string{"/*@private;", "/*@protected;"} {
+		src := ":PROCEDURE Pub;\n:RETURN DoProc(\"Hidden\", {1});\n:ENDPROC;\n\n" +
+			annotation + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+		opts := allDiagnosticOptions()
+		_, diags := diagWithCode(t, src, opts, CodeKeywordUppercase)
+		var suppress []CodeAction
+		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
+			if strings.HasPrefix(a.Title, "Suppress '"+CodeKeywordUppercase+"'") {
+				suppress = append(suppress, a)
+			}
+		}
+		if len(suppress) != 1 || suppress[0].Title != "Suppress '"+CodeKeywordUppercase+"' in this file" {
+			t.Fatalf("%s: want one suppression, for the file, got %+v", annotation, suppress)
+		}
+		updated := applyProviderEdits(t, src, suppress[0].Edits)
+		if !strings.Contains(updated, annotation+"\n:procedure Hidden;") {
+			t.Errorf("%s: the annotation no longer stands directly before its procedure:\n%s", annotation, updated)
+		}
+		after := GetDiagnostics(updated, opts)
+		for _, code := range []string{CodeKeywordUppercase, CodeVisibilityAnnotation} {
+			if got := diagsWithCode(after, code); len(got) != 0 {
+				t.Errorf("%s: %s after the fix: %+v", annotation, code, got)
+			}
+		}
+	}
+
+	// With no annotation in force above the line, the fix is the line form:
+	// an ordinary comment, an annotation a blank line away, and an
+	// annotation in a class file, where it has no effect.
+	for _, above := range []string{"/* Returns its argument;", "/*@private;\n", ":CLASS Box;\n\n/*@private;"} {
+		src := above + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+		_, diags := diagWithCode(t, src, allDiagnosticOptions(), CodeKeywordUppercase)
+		found := false
+		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
+			found = found || a.Title == "Suppress '"+CodeKeywordUppercase+"' on this line"
+		}
+		if !found {
+			t.Errorf("above %q: want the line form of the suppression", above)
+		}
+	}
+}
+
 // [spec feature.code_actions/A8]
 func TestCodeActions_DataSourceBehindBannerAndCommentedDirective(t *testing.T) {
 	src := "/*\nOrders by status\n*/\n/*:DSN := D;\n:TABLENAME := T1;\n:PARAMETERS sStatus := NIL;\nselect t.a from t1 t where t.a = 1 and t.b = 2\n/* and t.c = 3 */\n"

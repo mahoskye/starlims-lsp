@@ -75,6 +75,59 @@ func checkUnexpectedTokens(tokens []lexer.Token, stmts []parser.StatementExprs) 
 // never judges their content.
 var declarationKeywords = map[string]bool{"DECLARE": true, "PARAMETERS": true, "PUBLIC": true}
 
+// declarationListEnd returns the index of the token that ends the name
+// list of the declaration keyword at kw: its `;`, the next keyword, the
+// end of input, or the token that stands where a `,` or `;` was expected.
+// That last one is the list missing its `;` (`:DECLARE a, b` and then
+// `a := 1;` on the next line): unexpected_token reports it, and what
+// follows is the next statement, not more of the list. A rule that read
+// on to the next `;` reported that statement as a second declaration
+// (one finding per cause, diag.unexpected_token).
+func declarationListEnd(tokens []lexer.Token, kw int) int {
+	next := func(i int) int {
+		for i++; i < len(tokens); i++ {
+			if tokens[i].Type != lexer.TokenWhitespace && tokens[i].Type != lexer.TokenComment {
+				return i
+			}
+		}
+		return len(tokens)
+	}
+	ends := func(i int) bool {
+		return i >= len(tokens) || tokens[i].Type == lexer.TokenEOF || tokens[i].Type == lexer.TokenKeyword ||
+			(tokens[i].Type == lexer.TokenPunctuation && tokens[i].Text == ";")
+	}
+	item := next(kw)
+	for {
+		if ends(item) || tokens[item].Type != lexer.TokenIdentifier {
+			return item
+		}
+		sep := next(item)
+		if !ends(sep) && tokens[sep].Type == lexer.TokenOperator && tokens[sep].Text == ":=" {
+			// A default (data source) or an initializer: its value runs
+			// to the next comma outside brackets.
+			depth := 0
+			for sep = next(sep); !ends(sep); sep = next(sep) {
+				if tokens[sep].Type != lexer.TokenPunctuation {
+					continue
+				}
+				switch tokens[sep].Text {
+				case "(", "[", "{":
+					depth++
+				case ")", "]", "}":
+					depth--
+				}
+				if tokens[sep].Text == "," && depth <= 0 {
+					break
+				}
+			}
+		}
+		if ends(sep) || tokens[sep].Text != "," {
+			return sep
+		}
+		item = next(sep)
+	}
+}
+
 // declarationListKeywords reports the first keyword inside a declaration
 // list — `:PARAMETERS sIn :DEFAULT sIn, "";` — which can only mean the
 // list is missing its `;` (issue #323). A :DEFAULT inside a :DECLARE list

@@ -702,6 +702,40 @@ func TestHandleRangeFormatting(t *testing.T) {
 	}
 }
 
+// Selecting whole lines sends a range that ends at the start of the line
+// after them. That line is not in the selection and is not formatted.
+// [spec feature.formatting/A18]
+func TestHandleRangeFormatting_WholeLinesStopBeforeTheCursorLine(t *testing.T) {
+	const text = ":PROCEDURE Test;\n:DECLARE a, b;\na:=1;\nb:=2;\n            :ENDPROC;\n"
+	s := newTestServerWithDocument(text)
+
+	format := func(end protocol.Position) []protocol.TextEdit {
+		t.Helper()
+		edits, err := s.handleRangeFormatting(nil, &protocol.DocumentRangeFormattingParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+			Range:        protocol.Range{Start: protocol.Position{Line: 2, Character: 0}, End: end},
+		})
+		if err != nil || len(edits) != 1 {
+			t.Fatalf("want one edit, got %v (%v)", edits, err)
+		}
+		return edits
+	}
+
+	edits := format(protocol.Position{Line: 4, Character: 0})
+	if got := edits[0].Range.End.Line; got != 3 {
+		t.Errorf("the edit ends on line %d, want 3: the selection ends before line 4", got)
+	}
+	if !strings.Contains(edits[0].NewText, "a := 1;") || !strings.Contains(edits[0].NewText, "b := 2;") ||
+		strings.Contains(edits[0].NewText, "ENDPROC") {
+		t.Errorf("want lines 2 and 3 formatted and no more, got %q", edits[0].NewText)
+	}
+
+	// With one character of line 4 selected, the line is in the request.
+	if edits := format(protocol.Position{Line: 4, Character: 1}); edits[0].Range.End.Line != 4 {
+		t.Errorf("a selection that reaches into line 4 should format it, edit ends on line %d", edits[0].Range.End.Line)
+	}
+}
+
 func TestHandleCompletion_ConstructorContext(t *testing.T) {
 	// Cursor is right after `Email{` on line 1; expect constructor signatures only.
 	s := newTestServerWithDocument(`oEmail := Email{`)

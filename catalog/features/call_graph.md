@@ -30,6 +30,14 @@ history:
     note: >-
       The dispatch and `RunDS` calls inside a code block are edges
       (feature.references A27).
+  - date: 2026-12-17
+    ref: "QA round before v0.36"
+    note: >-
+      A call is resolved against what the open buffers hold, as definition
+      resolves it (A21). The graph asked the index, which read the file from
+      disk: with a procedure typed over and not saved, the call to the old
+      name was still drawn resolved, to a node on a line that no longer had
+      it.
 issues: []
 ---
 
@@ -139,6 +147,7 @@ each procedure reached, and every edge between two reached nodes.
 - A18: Given an open class document whose buffer differs from the file on disk, when the graph is built, then its `:INHERIT` and its method calls come from the buffer.
 - A19: Given a class name that names two class files, when the graph is built, then a `CreateUdObject` of it has one edge per file and a method call on the object one edge per method found, each `resolved` and `ambiguous`.
 - A20: Given `oVar:Name()` where the variable is a parameter, is never assigned, is assigned anything but a whole-statement `CreateUdObject` of one class in the procedure holding the call, or is a member or an element of something else, when the graph is built, then the call gives no edge.
+- A21: Given an open document whose buffer renames a procedure the file on disk still has under its old name, when the graph is built, then a dotted call to the old name from another file has `resolved` false and points at an `unresolved` node, there is no procedure node for the old name, and a dotted call to the new name is resolved to the buffer's procedure.
 
 ## Rationale
 

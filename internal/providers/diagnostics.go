@@ -178,6 +178,12 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 		}
 	}()
 
+	// A byte-order mark is an encoding marker and takes no column: the
+	// lexer reads past it, and the data-source reading below works on
+	// lines, where a mark before `:PARAMETERS` hid the header and had the
+	// SQL under it checked as SSL (feature.diagnostics_pipeline A14).
+	text = strings.TrimPrefix(text, byteOrderMark)
+
 	// A data-source document whose content is plain SQL gets no SSL
 	// diagnostics at all — every SSL check would false-flag SQL syntax
 	// such as dot-qualified column names (feature.diagnostics_pipeline
@@ -4129,14 +4135,17 @@ func unterminatedDeclareBefore(tokens []lexer.Token, idx int) int {
 func checkDeclareInitializer(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	inDeclare := false
-	for _, token := range tokens {
+	// The list ends where declarationListEnd says: after a list that is
+	// missing its `;`, the `:=` of the next statement is no initializer.
+	listEnd := 0
+	for i, token := range tokens {
 		switch {
 		case token.Type == lexer.TokenKeyword:
-			inDeclare = strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "DECLARE")
-		case token.Type == lexer.TokenPunctuation && token.Text == ";":
-			inDeclare = false
-		case inDeclare && token.Type == lexer.TokenOperator && token.Text == ":=":
+			listEnd = 0
+			if strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "DECLARE") {
+				listEnd = declarationListEnd(tokens, i)
+			}
+		case i < listEnd && token.Type == lexer.TokenOperator && token.Text == ":=":
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
@@ -7392,12 +7401,10 @@ func checkRedeclaredVariables(tokens []lexer.Token) []Diagnostic {
 					currentScope = scopeStack[len(scopeStack)-1]
 				}
 			} else if normalized == "DECLARE" || normalized == "PARAMETERS" {
-				// Collect the identifiers on this line until semicolon
-				for j := i + 1; j < len(tokens); j++ {
+				// Collect the identifiers of this list, which ends at its
+				// semicolon or where it is missing one.
+				for j, end := i+1, declarationListEnd(tokens, i); j < end; j++ {
 					t := tokens[j]
-					if t.Type == lexer.TokenPunctuation && t.Text == ";" {
-						break
-					}
 					if t.Type == lexer.TokenIdentifier {
 						upper := strings.ToUpper(t.Text)
 						if firstDecl, exists := currentScope.declared[upper]; exists {

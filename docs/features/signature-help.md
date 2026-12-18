@@ -206,6 +206,7 @@ x := 5;|
 
 The active parameter is determined by counting commas between the opening `(` and the cursor position, accounting for:
 - Nested parentheses (commas inside inner calls don't count)
+- Subscripts (the comma in `aRows[nI, 1]` doesn't count)
 - String literals (commas inside strings don't count)
 
 ### 8.2 Function Detection

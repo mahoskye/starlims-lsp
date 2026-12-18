@@ -487,7 +487,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 	}
 
 	category, scriptName, anchored := deriveScriptIdentity(path)
-	entryParams, entryLine := p.ExtractTopLevelParameters(ast)
+	entryParams, entryLine := entryParameters(uri, content, p, ast)
 	variables := p.ExtractVariables()
 	isClass := isClassFileFromTokens(tokens)
 	var classFields []string
@@ -1144,4 +1144,17 @@ func (wi *WorkspaceIndex) FileSymbolsFor(uri string) (*FileSymbols, bool) {
 	defer wi.mu.RUnlock()
 	fs, ok := wi.files[uri]
 	return fs, ok
+}
+
+// entryParameters returns the names and the 1-based line of a file's
+// entry :PARAMETERS statement, -1 when it has none. A SQL data source is
+// read as one: its comment and directives above the statement are not SSL
+// statements (providers.DataSourceEntryParameters).
+func entryParameters(uri, content string, p *parser.Parser, ast *parser.Node) ([]string, int) {
+	if isDataSourceURI(uri) {
+		if names, line, sqlMode := providers.DataSourceEntryParameters(content); sqlMode {
+			return names, line
+		}
+	}
+	return p.ExtractTopLevelParameters(ast)
 }

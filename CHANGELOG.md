@@ -30,6 +30,20 @@ continuation lines after such a string change their indentation.
   `ssl.format.sql.detectSQLStrings: true`, or pass `--detect-sql-strings` to
   `--format`, to have such strings read for SQL as before. A client that
   sends the setting itself keeps what it sends.
+- **A comment in a file with Windows line endings gets LF like the rest**
+  ([feature.formatting](catalog/features/formatting.md), A10). Code lines
+  were written with LF and the line breaks inside a comment over several
+  lines stayed CR LF, so `--format --write` left a file with both. The
+  same holds for a `--` or `/* */` comment inside a SQL string that is laid
+  out again. The line breaks inside a string that is not laid out again
+  are part of its value and stay as written. On the
+  corpus this changes 1 file more: 15 comment lines lose the CR at their
+  end, 4 of them the blanks before it too, as in a file with LF. 8 of the
+  6,228 files have CR LF line endings.
+- **A byte-order mark is not laid out**
+  ([feature.cli_contract](catalog/features/cli_contract.md), A20). `--format`
+  put two blank lines between the mark and a `:PROCEDURE` on the first line,
+  so `--check` failed a formatted file. No corpus file starts with one.
 
 ### Added
 - **`--format --detect-sql-strings`** turns `ssl.format.sql.detectSQLStrings`
@@ -50,6 +64,50 @@ continuation lines after such a string change their indentation.
   use, without an error, so the class declared a name nothing used. Member
   names are never renamed, so the field is now refused like one; a parameter
   or local of the same name still renames.
+
+- **Completion keeps the member list while a member name is typed**
+  ([feature.completion](catalog/features/completion.md), A21). Asked for
+  after `Me:Coun`, the answer was the general list, whose `Me:CountsDay(...)`
+  item accepted there wrote `Me:Me:CountsDay(...)`, and `oMail:Su` did not
+  offer `Subject`. The list is now the one the colon gave, also with the
+  receiver a space or a line away (`oMail` and `:Su` on a continuation
+  line). After a receiver nothing is known of, a string or a constructor
+  among them, a member name being typed gets no items.
+- **The Suppress fix no longer separates `/*@private;` from its procedure**
+  ([feature.code_actions](catalog/features/code_actions.md), A14). For a
+  problem on the `:PROCEDURE` line it put its comment between the two, and
+  the procedure became public. There the fix is now `Suppress '<code>' in
+  this file`, which adds `/* @ssl-disable <code>;` at the top. A class file,
+  where the annotation has no effect, keeps the line form.
+- **Signature help does not count the comma inside a subscript**
+  ([feature.signature_help](catalog/features/signature_help.md), A12). In
+  `SubStr(aRows[nI, 1], 2, 3)` every argument after the first was shown one
+  too far.
+- **One report for a declaration list that is missing its `;`**
+  ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md)).
+  `:DECLARE a, b` followed by `a := 1;` also got `declare_initializer` and
+  `redeclare_is_noop` ("already declared", at its own line) for the
+  statement after the list. `unexpected_token` is now the only one.
+- **A SQL data source keeps its parameters below a comment or a directive**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A29). With a `/* ... */` or `--` comment, or `:NULLASBLANK := true;`, above
+  `:PARAMETERS`, hover on the `RunDS` target said "No parameters" and
+  definition landed on line 0. Hover on a `RunDS` or `ExecFunction` target
+  now also names the parameters an open file declares before it is saved;
+  it showed the saved ones.
+- **A byte-order mark no longer changes what the command line answers**
+  ([feature.cli_contract](catalog/features/cli_contract.md), A20). With one,
+  `--validate` called a correct SQL data source invalid.
+- **Format Selection on whole lines stops at the last of them**
+  ([feature.formatting](catalog/features/formatting.md), A18). A selection
+  that ends at the start of a line, as Shift+Down makes it, also formatted
+  that line.
+- **The call graph follows procedure names that are not saved yet**
+  ([feature.call_graph](catalog/features/call_graph.md), A21). With a
+  procedure typed over in an open file, a call to the old name from another
+  file was still drawn resolved, to a node on a line that no longer had it.
+  It is now unresolved, as definition answers null, and a call to the new
+  name is resolved.
 
 ## [0.35.0] - 2026-12-15
 

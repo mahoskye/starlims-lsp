@@ -133,6 +133,7 @@ says can be seen in the server's answers. The word in brackets is its name in
 6. **Mend** `P1` in the round, test first. Write the rest down.
 7. **Before a release, run the suite on Windows.** CI runs on Linux only,
    and the people who write SSL work on Windows. Test programs built with
-   `GOOS=windows go test -c` run there from each package's folder; the two
-   tests of `internal/constants` that read the build machine's path need a
-   Go toolchain on the Windows machine itself.
+   `GOOS=windows go test -c` run there from each package's folder. The two
+   tests of `internal/constants` that read the build machine's path pass
+   when the repository is unpacked on the Windows machine at the path it
+   was built at (`/tmp/x/lsp` on Linux is `C:\tmp\x\lsp` there).

@@ -815,9 +815,7 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 	if line < 0 || line >= len(lines) {
 		return CodeAction{}, false
 	}
-	// A size finding is about the whole file and is always reported on its
-	// first line, which no comment can precede: only the file form works.
-	if d.Code == CodeScriptSizeCeiling || d.Code == CodeScriptSizeReview {
+	fileForm := func() (CodeAction, bool) {
 		return CodeAction{
 			Title:       fmt.Sprintf("Suppress '%s' in this file", d.Code),
 			Kind:        CodeActionKindQuickFix,
@@ -825,6 +823,27 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 			IsPreferred: false,
 			Edits:       []TextEdit{{NewText: fmt.Sprintf("/* @ssl-disable %s;%s", d.Code, docEOL)}},
 		}, true
+	}
+	// A size finding is about the whole file and is always reported on its
+	// first line, which no comment can precede: only the file form works.
+	if d.Code == CodeScriptSizeCeiling || d.Code == CodeScriptSizeReview {
+		return fileForm()
+	}
+	// Nor can a comment precede a `:PROCEDURE` line that has its
+	// visibility annotation above it: `/*@private;` takes effect only on
+	// the line immediately before, and a comment put between the two
+	// leaves the procedure public (diag.visibility_annotation). In a class
+	// file the annotation has no effect, so there is nothing to keep.
+	for i, t := range tokens {
+		if t.Type != lexer.TokenComment || t.Line != line || hasClassDeclaration(tokens) {
+			continue
+		}
+		if _, ok := parser.ParseVisibilityAnnotation(t.Text); !ok {
+			continue
+		}
+		if attach, _ := parser.VisibilityAnnotationAttachment(tokens, i); attach == parser.AnnotationAttached {
+			return fileForm()
+		}
 	}
 
 	// Never inject `/* @ssl-disable-next-line ...;` on an interior line of a

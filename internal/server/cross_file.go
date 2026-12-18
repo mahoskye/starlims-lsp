@@ -94,7 +94,8 @@ func (r liveResolver) overlayResolutions(resolutions []IndexResolution) []IndexR
 		if _, open := openURIs[res.URI]; open {
 			cache := r.s.documents.ParseDocument(res.URI, r.s.documentVersion[res.URI])
 			if res.IsEntry {
-				_, line := parser.NewParser(cache.Tokens).ExtractTopLevelParameters(cache.AST)
+				content, _ := r.s.documents.GetDocument(res.URI)
+				_, line := entryParameters(res.URI, content, parser.NewParser(cache.Tokens), cache.AST)
 				if line > 0 {
 					res.Line = line - 1
 				} else {
@@ -294,7 +295,20 @@ func (r liveResolver) dataSourceHoverMarkdown(target string) string {
 	if !ok {
 		return ""
 	}
-	return providers.RenderDataSourceHover(scriptDisplayName(fs), fs.EntryParameters, len(resolutions)-1)
+	return providers.RenderDataSourceHover(scriptDisplayName(fs), r.liveEntryParameters(fs), len(resolutions)-1)
+}
+
+// liveEntryParameters returns the entry parameters of a file: the ones
+// its open buffer declares, as definition lands on the buffer's line, or
+// the indexed ones for a file that is not open.
+func (r liveResolver) liveEntryParameters(fs *FileSymbols) []string {
+	if _, open := r.s.documents.OpenURIs()[fs.URI]; !open {
+		return fs.EntryParameters
+	}
+	content, _ := r.s.documents.GetDocument(fs.URI)
+	cache := r.s.documents.ParseDocument(fs.URI, r.s.documentVersion[fs.URI])
+	names, _ := entryParameters(fs.URI, content, parser.NewParser(cache.Tokens), cache.AST)
+	return names
 }
 
 // includeHoverMarkdown renders hover content for an :INCLUDE target, or "".
@@ -320,7 +334,7 @@ func (r liveResolver) renderResolutionHover(resolutions []IndexResolution) strin
 	display := scriptDisplayName(fs)
 
 	if first.IsEntry {
-		return providers.RenderScriptEntryHover(display, fs.EntryParameters, fs.IsClass, len(fs.Procedures), extra)
+		return providers.RenderScriptEntryHover(display, r.liveEntryParameters(fs), fs.IsClass, len(fs.Procedures), extra)
 	}
 
 	// Prefer the live buffer's procedure data for open documents.
