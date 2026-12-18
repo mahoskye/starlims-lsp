@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -39,7 +40,7 @@ func (s *SSLServer) position(uri string, pos protocol.Position) (line, column in
 	if !ok {
 		return int(pos.Line) + 1, int(pos.Character) + 1
 	}
-	return toInternalPosition(content, pos)
+	return s.positionIn(uri, content, pos)
 }
 
 // runePosition returns pos with its Character converted from a UTF-16
@@ -63,6 +64,74 @@ func (s *SSLServer) runePosition(uri string, pos protocol.Position) protocol.Pos
 type utf16Mapper struct {
 	content    string
 	lineStarts []int // byte offset of each line start, built on first use
+	// marked is set for an open document whose client keeps a byte-order
+	// mark (DocumentManager.SetDocument). The place before the mark is no
+	// place in the code: see position.
+	marked bool
+	// lead is how many places at the start of a marked document are
+	// marks (leadingMarks): one, unless more marks follow the first.
+	lead int
+	// shifted is set for a closed file that has a byte-order mark on
+	// disk, when the client keeps marks (markOnDisk). content is the
+	// file without the mark; the client will count the mark when it
+	// opens the file, so every place on the first line is one further
+	// right for it.
+	shifted bool
+}
+
+// mapperFor returns the mapper for the document uri, whose text is
+// content: the stored text of an open document, or a closed file as read
+// from disk. A document whose client keeps a byte-order mark always has
+// one, so no position the server sends is the place before the mark.
+func (s *SSLServer) mapperFor(uri, content string) *utf16Mapper {
+	if s.documents.HasMark(uri) {
+		lead, _ := leadingMarks(content)
+		return &utf16Mapper{content: content, marked: true, lead: lead}
+	}
+	if s.markOnDisk(uri) {
+		return &utf16Mapper{content: content, shifted: true}
+	}
+	return newUTF16Mapper(content)
+}
+
+// markOnDisk reports whether uri is a closed file that starts with a
+// byte-order mark, for a client that keeps marks. Positions in a closed
+// file are counted without the mark (readSource), which is what a client
+// that takes the mark out will count when it opens the file. A client
+// known to keep it will count it. Nothing is read for any other client.
+func (s *SSLServer) markOnDisk(uri string) bool {
+	if !s.documents.ClientKeepsMarks() {
+		return false
+	}
+	if _, open := s.documents.GetDocument(uri); open {
+		return false
+	}
+	path := uriToPath(uri)
+	if path == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, len(byteOrderMark))
+	n, _ := io.ReadFull(f, head)
+	return string(head[:n]) == byteOrderMark
+}
+
+// positionIn converts an LSP position in the open document uri, whose
+// stored text is content, as toInternalPosition does. In a document whose
+// client keeps a byte-order mark, the place before the mark is where the
+// client puts the caret at the start of the file, and it looks the same
+// as the place after it: it is read as the place after it.
+func (s *SSLServer) positionIn(uri, content string, pos protocol.Position) (line, column int) {
+	if pos.Line == 0 && s.documents.HasMark(uri) {
+		if lead, _ := leadingMarks(content); int(pos.Character) < lead {
+			pos.Character = protocol.UInteger(lead)
+		}
+	}
+	return toInternalPosition(content, pos)
 }
 
 // newUTF16Mapper returns the mapper for content, or nil (the identity)
@@ -135,11 +204,21 @@ func (m *utf16Mapper) character(line, column int) int {
 	return units + column - runes
 }
 
-// position converts a provider position into a protocol position.
+// position converts a provider position into a protocol position. In a
+// document that keeps its byte-order mark, the very start of the text is
+// the place after the mark: a client sent to the place before it would
+// type in front of the mark and push it into the file.
 func (m *utf16Mapper) position(pos providers.Position) protocol.Position {
+	if m != nil && m.marked && pos.Line == 0 && pos.Character < m.lead {
+		return protocol.Position{Character: protocol.UInteger(m.lead)}
+	}
+	character := m.character(pos.Line, pos.Character)
+	if m != nil && m.shifted && pos.Line == 0 {
+		character++
+	}
 	return protocol.Position{
 		Line:      protocol.UInteger(pos.Line),
-		Character: protocol.UInteger(m.character(pos.Line, pos.Character)),
+		Character: protocol.UInteger(character),
 	}
 }
 
@@ -148,7 +227,10 @@ func (m *utf16Mapper) rng(r providers.Range) protocol.Range {
 	return protocol.Range{Start: m.position(r.Start), End: m.position(r.End)}
 }
 
-// textEdits converts provider text edits into protocol text edits.
+// textEdits converts provider text edits into protocol text edits. In a
+// document that keeps its byte-order mark no edit starts before the mark
+// or removes it (position): text put at the start of the file follows the
+// mark, and text taken from there leaves it.
 func (m *utf16Mapper) textEdits(edits []providers.TextEdit) []protocol.TextEdit {
 	out := make([]protocol.TextEdit, 0, len(edits))
 	for _, edit := range edits {
@@ -176,7 +258,7 @@ func (o *outputPositions) mapper(uri string) *utf16Mapper {
 	if m, ok := o.mappers[uri]; ok {
 		return m
 	}
-	m := newUTF16Mapper(o.s.documentText(uri))
+	m := o.s.mapperFor(uri, o.s.documentText(uri))
 	o.mappers[uri] = m
 	return m
 }
@@ -186,7 +268,7 @@ func (o *outputPositions) mapper(uri string) *utf16Mapper {
 // workspace symbol) reads the same in every encoding, so its document is
 // never loaded.
 func (o *outputPositions) rng(uri string, r providers.Range) protocol.Range {
-	if r.Start.Character == 0 && r.End.Character == 0 {
+	if r.Start.Character == 0 && r.End.Character == 0 && !(r.Start.Line == 0 && (o.s.documents.HasMark(uri) || o.s.markOnDisk(uri))) {
 		return (*utf16Mapper)(nil).rng(r)
 	}
 	return o.mapper(uri).rng(r)

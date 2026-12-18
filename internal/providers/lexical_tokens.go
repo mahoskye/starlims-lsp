@@ -58,7 +58,14 @@ func GetLexicalTokens(text string, tokens []lexer.Token, isDataSource bool) []Le
 		if kind == "" || token.Text == "" {
 			continue
 		}
-		out = append(out, LexicalToken{Kind: kind, Range: tokenToRange(token)})
+		// The token whole. One with no end carries the line breaks at the
+		// end of the text, and a :REGION body those before its closer: a
+		// caret there is still in the comment, the string or the body, and
+		// the syntax tree ends the same node there.
+		out = append(out, LexicalToken{Kind: kind, Range: Range{
+			Start: Position{Line: token.Line - 1, Character: token.Column - 1},
+			End:   tokenEnd(token),
+		}})
 	}
 	return out
 }

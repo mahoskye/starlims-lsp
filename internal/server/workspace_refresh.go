@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"starlims-lsp/internal/lexer"
+	"starlims-lsp/internal/providers"
 
 	"github.com/tliron/glsp"
 )
@@ -22,6 +23,10 @@ type workspaceInputs struct {
 	includeDeclared  []string
 	includesResolved bool
 	classTargets     []string
+	// What the document reaches and what the workspace says of its calls
+	// (diag.unknown_method, diag.unknown_procedure).
+	reached *providers.ReachedProcedures
+	calls   providers.WorkspaceCalls
 }
 
 // workspaceInputsFor resolves the document's workspace inputs now.
@@ -32,6 +37,8 @@ func (s *SSLServer) workspaceInputsFor(uri string, tokens []lexer.Token) workspa
 	if !isDataSourceURI(uri) {
 		in.classTargets = resolver.classFileDispatchTargets(tokens)
 	}
+	in.reached = s.reachedProcedures(uri, tokens)
+	in.calls = s.workspaceCalls(uri, tokens)
 	return in
 }
 

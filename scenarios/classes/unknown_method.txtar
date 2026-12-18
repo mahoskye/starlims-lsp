@@ -1,0 +1,46 @@
+A class calls a method it does not have: `Me:Tripel()` where the method is
+`Triple`. Such a class does not compile (the SSL runner built from the
+compiler's source refuses it), and `unknown_method` reports the name. A method every object has (`IsMethod`) and a field are not reported.
+The class inherits and includes nothing, so the file by itself shows it.
+-- input.ssl --
+:CLASS DueRule;
+:DECLARE nDays;
+
+:PROCEDURE Check;
+	:PARAMETERS nA;
+
+	:IF Me:IsMethod("Triple");
+		Me:nDays := Me:Tripel(nA);
+	:ENDIF;
+
+	:RETURN Me:nDays;
+:ENDPROC;
+
+:PROCEDURE Triple;
+	:PARAMETERS nA;
+
+	:RETURN nA * 3;
+:ENDPROC;
+-- format --
+:CLASS DueRule;
+:DECLARE nDays;
+
+:PROCEDURE Check;
+	:PARAMETERS nA;
+
+	:IF Me:IsMethod("Triple");
+		Me:nDays := Me:Tripel(nA);
+	:ENDIF;
+
+	:RETURN Me:nDays;
+:ENDPROC;
+
+:PROCEDURE Triple;
+	:PARAMETERS nA;
+
+	:RETURN nA * 3;
+:ENDPROC;
+-- diagnostics --
+8:18-8:24 error unknown_method: No method 'Tripel' in this class - a class that calls 'Me:Tripel()' does not compile
+-- diagnostics [--strict --info] --
+8:18-8:24 error unknown_method: No method 'Tripel' in this class - a class that calls 'Me:Tripel()' does not compile

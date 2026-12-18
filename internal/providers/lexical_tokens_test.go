@@ -132,11 +132,14 @@ func TestLexicalTokensMultiLineAndUnterminated(t *testing.T) {
 	)
 
 	// A comment or a string that never ends runs to the end of the
-	// document, without the final line break.
+	// document, its final line break included: what is typed after it is
+	// still comment or string. [spec feature.lexical_tokens/A14]
 	wantTokens(t, lexicalDesc("nA := 1;\n/* never ends\nnB := 2\n", false),
-		"comment 2:1-3:8 /* never ends⏎nB := 2")
+		"comment 2:1-4:1 /* never ends⏎nB := 2⏎")
 	wantTokens(t, lexicalDesc("sA := \"never ends\nnB := 2;\n", false),
-		"string 1:7-2:9 \"never ends⏎nB := 2;")
+		"string 1:7-3:1 \"never ends⏎nB := 2;⏎")
+	wantTokens(t, lexicalDesc("/* never ends\n\n\n", false),
+		"comment 1:1-4:1 /* never ends⏎⏎⏎")
 }
 
 func TestLexicalTokensRegionBodyAndCodeBlock(t *testing.T) {
@@ -147,7 +150,8 @@ func TestLexicalTokensRegionBodyAndCodeBlock(t *testing.T) {
 		"fnPick := {|sId| sId == \"A\"};\n"
 	wantTokens(t, lexicalDesc(src, false),
 		"keyword 1:1-1:8 :REGION",
-		"text 1:15-2:56 ⏎SELECT ID FROM SAMPLES /* not a comment; \"nor a string\"",
+		// The body runs to its :ENDREGION, the line break before it included.
+		"text 1:15-3:1 ⏎SELECT ID FROM SAMPLES /* not a comment; \"nor a string\"⏎",
 		"keyword 3:1-3:11 :ENDREGION",
 		`codeBlock 4:11-4:29 {|sId| sId == "A"}`,
 	)

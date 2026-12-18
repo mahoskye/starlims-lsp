@@ -20,9 +20,11 @@ span, and a quote inside a comment are all fine (diag.unterminated_string
 	:DECLARE sSQL, sA, sB, sC, aRows;
 
 	/* don't flag a quote in a comment;
-	sSQL := "SELECT ITEMID, DISPLAYTEXT
-		FROM ITEMS
-		WHERE DONE = '0'";
+	sSQL := "
+	    SELECT ITEMID, DISPLAYTEXT
+	    FROM ITEMS
+	    WHERE DONE = '0'
+	";
 	sA := "it's";
 	sB := 'say "hi"';
 	sC := [it's "quoted" [and nested]];

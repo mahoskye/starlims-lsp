@@ -602,7 +602,7 @@ func getDataSourceSnippets() []CompletionItem {
 :PARAMETERS ${5:sParam1} := ${6:''};
 SELECT ${7:*}
 FROM ${8:TableName}
-WHERE ${9:Column} = ?${5:sParam1}?`,
+WHERE ${9:Column} = @${5:sParam1}`,
 			InsertTextFormat: InsertTextFormatSnippet,
 		},
 		{

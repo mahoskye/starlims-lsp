@@ -256,8 +256,8 @@ func TestLiveResolver_OpenDocumentOverlay(t *testing.T) {
 	if len(res) != 1 {
 		t.Fatalf("expected 1 resolution, got %+v", res)
 	}
-	if res[0].Line != 6 {
-		t.Errorf("expected live-buffer line 6, got %d", res[0].Line)
+	if res[0].Range.Start.Line != 6 {
+		t.Errorf("expected live-buffer line 6, got %d", res[0].Range.Start.Line)
 	}
 	if res[0].Kind != providers.ResolvedProcedure {
 		t.Errorf("expected procedure kind, got %v", res[0].Kind)
@@ -929,6 +929,8 @@ func TestDataSourceParameters_BelowHeaderAndDirectives(t *testing.T) {
 		"line comment":     {"-- Samples due on a day\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
 		"directives":       {":DSN := LIMS;\n:NULLASBLANK := true;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
 		"noted directives": {":DSN := LIMS;            /* database connection;\n:NULLASBLANK := true;    /* null-to-blank conversion;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"comment between":  {":DSN := LIMS;\n/* the parameters */\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"comment after":    {":DSN := LIMS; /* database connection */\n:PARAMETERS sDay := \"\", sLab := \"A\"; /* day and lab */\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
 		"all three":        {"/* Samples due on a day */\n:NULLASBLANK := true;\n:PARAMETERS sDay := Max(1, 2), sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
 		"written in SSL":   {"/* Samples due on a day;\n:PARAMETERS sDay := \"\", sLab := \"A\";\n:RETURN SQLExecute(\"select sample_id from samples where due = ?sDay? and lab = ?sLab?\");\n", 1},
 	} {

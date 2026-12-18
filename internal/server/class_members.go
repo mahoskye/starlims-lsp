@@ -14,6 +14,8 @@ type classFileView struct {
 	isClass bool
 	members []providers.ClassMember
 	inherit string // :INHERIT target as written; "" when the file has none
+	// includes are the file's :INCLUDE targets as written.
+	includes []string
 }
 
 // classMemberSources returns, in order of precedence, the files whose
@@ -103,9 +105,10 @@ func (s *SSLServer) classFileViewOf(uri string) (classFileView, bool) {
 	if _, open := s.documents.OpenURIs()[uri]; open {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		return classFileView{
-			isClass: isClassFileFromTokens(cache.Tokens),
-			members: providers.ClassMembersFromParse(cache.Procedures, cache.Variables),
-			inherit: inheritTarget(providers.ExtractClassSites(cache.Tokens)),
+			isClass:  isClassFileFromTokens(cache.Tokens),
+			members:  providers.ClassMembersFromParse(cache.Procedures, cache.Variables),
+			inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
+			includes: providers.ExtractIncludeTargets(cache.Tokens),
 		}, true
 	}
 	fs, ok := s.workspaceIndex.FileSymbolsFor(uri)
@@ -113,16 +116,17 @@ func (s *SSLServer) classFileViewOf(uri string) (classFileView, bool) {
 		return classFileView{}, false
 	}
 	members := make([]providers.ClassMember, 0, len(fs.ClassFields)+len(fs.Procedures))
-	for _, name := range fs.ClassFields {
-		members = append(members, providers.ClassMember{Name: name})
+	for _, field := range fs.ClassFields {
+		members = append(members, providers.ClassMember{Name: field.Name})
 	}
 	for _, proc := range fs.Procedures {
 		members = append(members, indexedProcedureMember(proc))
 	}
 	return classFileView{
-		isClass: fs.IsClass,
-		members: members,
-		inherit: inheritTarget(fs.ClassSites),
+		isClass:  fs.IsClass,
+		members:  members,
+		inherit:  inheritTarget(fs.ClassSites),
+		includes: fs.IncludeTargets,
 	}, true
 }
 

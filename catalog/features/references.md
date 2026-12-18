@@ -16,6 +16,9 @@ tests:
   - internal/server/cross_file_test.go
   - internal/server/utf16_output_test.go
   - internal/server/server_state_test.go
+  - internal/server/symbol_cursor_test.go
+  - internal/providers/class_navigation_test.go
+  - internal/server/class_navigation_test.go
 history:
   - date: 2026-01-10
     ref: "f27f727 (v0.2.0)"
@@ -101,6 +104,35 @@ history:
       includeDeclaration applies to a code block's parameters (A26), and the
       calls inside a block are call sites (A27): references and rename from
       another file, the call graph and the semantic tokens missed them.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source the references of a parameter are its
+      declaration and its `@name` placeholders (A28). The file was read as
+      SSL, so a comment in the header or in the SQL hid one half, and a
+      column spelled like the parameter was listed as a use.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A request from a word in a comment or in the text of a string answers
+      nothing (A30): the word was looked up as a symbol of the file, so
+      references asked from prose that spells a procedure listed the
+      procedure's. The strings that are uses still answer, from the cursor
+      too (A31). In a SQL data source the `@` of a placeholder belongs to
+      its name (A29); every feature answered null on it.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Classes are subjects (A32-A34). From a method's header the list was
+      the header alone: no `Me:Name()`, `Base:Name()` or call on an object
+      of the class was a reference, in the class or in any other file, and
+      from such a call the list was every like-named member of the file.
+      A method now lists its header and every call that reaches it, a
+      class its `:CLASS` name with the creates and inherits that name it,
+      a field its `:DECLARE` with the member uses that reach it. The
+      "class-method channel" gap is closed for the receivers the call
+      graph settles. The workspace index keeps the field sites of each
+      file for that.
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -157,8 +189,46 @@ issues: ["#42", "#43", "#125"]
   exactly once (the same-file whole-content match cannot see them).
 - Non-procedure subjects (variables, parameters) remain single-file.
   Without a workspace index the whole feature behaves exactly as the
-  single-file contract above.
+  single-file contract above, with the `Me:` sites of a class file's own
+  members beside it ("Classes").
+- **Classes.** A method, a class and a field are subjects wherever go to
+  definition follows to them (feature.definition, "Classes": the same
+  sites, the same limits), and from their declarations:
+  - A method: asked from the name on its `:PROCEDURE` or from the method
+    name of any call that reaches it, the list is what the procedure lists
+    already (the header, the dispatch targets that resolve to it) and
+    every member site that reaches that procedure: `Me:Name(…)` and
+    `Base:Name(…)` in the class and the classes that inherit it,
+    `oVar:Name(…)` on a variable whose class is settled, in open files and
+    closed ones, at the range of the method's name. A site reaches the
+    procedure when the walk definition makes from it ends there, so a
+    like-named method of another class, a call on a receiver nothing
+    settles, and a call that an override in a nearer class catches are not
+    listed. A procedure of a script that a class includes lists the
+    `Me:Name(…)` calls that reach it the same way.
+  - A class: asked from the name on `:CLASS`, from a
+    `CreateUdObject("…")` string or from an `:INHERIT` path, the list is
+    the name on `:CLASS` and every create and inherit whose target names
+    the class, at the range of the string's content or of the path. As
+    for a dispatch target, a target that several class files answer to is
+    listed for each of them, and a request from such a target is about the
+    first.
+  - A field: asked from its name in the `:DECLARE` or from `Me:name`,
+    `Base:name` or `oVar:name` that reaches it, the list is what the
+    `:DECLARE` lists in its own file and every member site that reaches
+    the field, at the range of the member's name.
+  `includeDeclaration` is honored for each. An open file is read from its
+  buffer, any other from the index. A member site that reaches nothing
+  the workspace declares keeps the answer it had: the like-named members
+  of its file.
 - Cross-file locations are capped at 500 per request.
+- A request from the cursor follows the same reading as the matches: with
+  the cursor in a comment, in a string or in a `:REGION` body there is a
+  symbol only on a string that is a use — a 1-part dispatch target, the
+  variable of a `?name?` placeholder, or a dotted target the workspace
+  resolves. Anywhere else in such text the answer is empty, though a
+  procedure or a variable of that spelling exists. Document highlight,
+  definition, hover and rename read the cursor the same way.
 - Matches inside comments and non-dispatch strings MUST NOT be returned;
   the only legitimate string-context references are `DoProc`/`ExecFunction`
   first arguments. Each text match is classified against the lexer tokens:
@@ -192,6 +262,22 @@ issues: ["#42", "#43", "#125"]
   document's current text (the open buffer, or the file on disk for a
   closed file), so a character outside the Basic Multilingual Plane
   earlier on the line cannot shift it (issue #307).
+- In a SQL data source (`feature.diagnostics_pipeline`, the header then
+  SQL), a parameter is its declaration in `:PARAMETERS` and each `@name`
+  in the SQL. The header is read as the diagnostics read it, so a comment
+  among its statements hides nothing; of the SQL only the `@name`
+  placeholders are read, the ones `datasource_undeclared_placeholder`
+  reads: outside a string and a comment, and not `@@name`. A column or a
+  SQL word spelled like a parameter, the text of a string, a commented
+  `@name` and a `?name?` (not substituted there) are not uses. Neither is
+  the bare value of a builder directive: `:TABLENAME := nLab;` names a
+  table.
+  The `@` of such a placeholder belongs to its name: a request on the `@`
+  is answered as one on the name's first letter, by references, hover,
+  definition, document highlight, prepare-rename and rename. The ranges
+  answered are still the name alone. An `@` that starts no placeholder
+  (`@@name`, in a string or a comment, in the header, alone) has no name,
+  and in a script `@` is never part of one.
 
 ## Acceptance
 
@@ -222,6 +308,13 @@ issues: ["#42", "#43", "#125"]
 - A25: Given a closed file that starts with a UTF-8 byte-order mark and has an occurrence on its first line, when references are requested, then its range counts from the first character after the mark.
 - A26: Given `{|nV| nV * nV}`, when references to the parameter `nV` are requested with `includeDeclaration: false`, then the two uses are returned and the parameter list is not.
 - A27: Given `ExecFunction("Cat.Script.Go")` or `RunDS("Cat.Rows")` inside a code block, nested or on a later line, when call sites are collected, then each is one, at the range of the string's content; call-shaped text in a string is not.
+- A28: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `SELECT nLab FROM T /* the day */ WHERE N = '@nLab' AND L = @nLab`, with or without a `/* ... */` comment among its header statements, when references are requested on `nLab` from its declaration or from `@nLab`, then exactly the declaration and the placeholder are returned; on the column `nLab` none are.
+- A29: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `... AND L = @nLab`, with the placeholder at a line's start, in brackets, in other letter case or after `😀` on its line, with LF or CR LF line ends, when references are requested on the `@`, then they are the ones requested on the `n` after it, the name's range without the `@`; on the first `@` of `@@nLab`, on an `@` in a string, in a comment, in the header or standing alone, and on an `@` in a script, nothing is returned.
+- A30: Given a script or a class file whose procedure `Calc`, parameter `sId` and local `sName` are also spelled in a comment, in a plain string, in the SQL text beside a `?sId?` placeholder, in a `RunDS` target and its argument array, and in a dotted target that resolves nowhere, when references are requested at the start of or inside each such word, with a workspace index or without, then nothing is returned.
+- A31: Given `SQLExecute("... b = ?sId? ...")` and a `:REGION` body holding `?sId?` in a procedure with `:PARAMETERS sId;`, when references are requested on each letter of the name inside either placeholder, then they are the ones requested on a use in code: the declaration, the use and both placeholders; requested inside a bare `DoProc("Calc")` target, they are the ones the procedure's header gives.
+- A32: Given a class `Rules.DueRule` that inherits `Rules.BaseRule`, a script whose `oRule` is settled as `Rules.DueRule`, another class with methods of the same names and a script that calls those, a parameter's and a twice-created variable's, when references are requested for `Days` from the name on its `:PROCEDURE` in `Rules.BaseRule`, from `Base:Days(…)`, from `Me:Days(…)` or from `oRule:Days(…)`, with every file closed but the asking one or all open, then the same list is returned from each: the header, `Base:Days` and `Me:Days` in the child, `oRule:Days` in the script and the `ExecFunction("Rules.BaseRule.Days")` target, each member site at the range of the method's name, and none of the other class's `Days`, the parameter's or the twice-created variable's; with `includeDeclaration: false` the header is left out; a call removed from or added to an open buffer and not saved is left out or listed as the buffer has it.
+- A33: Given the same workspace, when references are requested from the name on `:CLASS DueRule;`, from inside `CreateUdObject("Rules.DueRule")` or from the path of `:INHERIT Rules.BaseRule;`, then the list is the name on the class's `:CLASS` statement and every `CreateUdObject` string and `:INHERIT` path that names that class, closed files and open ones alike; with `includeDeclaration: false` the `:CLASS` name is left out.
+- A34: Given `:DECLARE sName;` outside every procedure of `Rules.DueRule` and `:DECLARE nDays;` of its parent, when references are requested from the name in the `:DECLARE`, from `Me:sName`, from `Base:nDays` or from `oRule:sName`, then the same list is returned from each: the `:DECLARE` and every `Me:`, `Base:` and settled-variable member that reaches that field, in the class, its descendants and the scripts that hold its objects, and not the like-named field of another class or its uses; with `includeDeclaration: false` the `:DECLARE` is left out, from a use and from the `:DECLARE` alike.
 
 ## Rationale
 
@@ -248,12 +341,13 @@ positive is a click, while rename (the write side) skips them.
 
 ## Known gaps
 
-- **Class-method channel.** `obj:Method()` on a `CreateUdObject`-
-  instantiated class and `Base:Method()` after `:INHERIT` reference
-  procedures in other scripts via bare identifiers. The LSP does not model
-  this channel (definition/hover share the blind spot), so references
-  under-report for class files. The call graph draws the part it can
-  settle as `Method` edges (feature.call_graph, issue #369).
+- **Class members on a receiver nothing settles.** A method call or a
+  field use is a reference only where its receiver is `Me`, `Base` or a
+  variable whose class is settled (A32, A34). An object that arrives as a
+  parameter, is returned by a call, is kept in a member or an element, or
+  is used inside a code block is not followed, so references still
+  under-report there. So does `Me:` in a script that is only ever included
+  by a class: the script is no class file.
 - **Include-spliced 1-part calls.** `:INCLUDE` splices the included file's
   text, so a 1-part `DoProc("Foo")` in an includer of the definition file
   is a genuine runtime call — excluded by the 1-part scoping rule (A11).

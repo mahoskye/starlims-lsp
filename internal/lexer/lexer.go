@@ -70,7 +70,9 @@ type Token struct {
 	// literal ran to end of input (diag.unterminated_string). The lexer
 	// is the authority here — a bracket string's text can end in `]`
 	// without being closed (`[[a]`), so consumers must read this flag,
-	// not the token's last character.
+	// not the token's last character. It is set on a TokenCodeBlock too
+	// when its braces never balance: the block then holds the rest of
+	// the input (diag.unclosed_delimiter).
 	Unterminated bool
 }
 
@@ -122,12 +124,27 @@ func (l *Lexer) Tokenize() []Token {
 		l.pos = 1
 	}
 
+	// More marks may follow the first, and white space may stand before
+	// them (the place a server holds for the client's own mark): every
+	// mark with nothing but white space before it is an encoding marker.
+	leading := true
+
 	for l.pos < len(l.input) {
 		char := l.input[l.pos]
 
 		switch {
+		case char == '\uFEFF' && leading:
+			tokens = append(tokens, Token{Type: TokenWhitespace, Text: "\uFEFF", Line: l.line, Column: l.column, Offset: l.pos})
+			l.advance()
+			continue
+
 		case l.isWhitespace(char):
 			tokens = append(tokens, l.readWhitespace())
+			continue
+		}
+		leading = false
+
+		switch {
 
 		case char == '/' && l.peek(1) == '*':
 			tokens = append(tokens, l.readBlockComment())
@@ -613,6 +630,17 @@ func (l *Lexer) readCodeBlock() Token {
 				prevSig = '"'
 				continue
 			}
+			// A comment in the body is opaque too, from `/*` through the
+			// `;` that ends it: a brace in it is text. A `/*` with no `;`
+			// after it is not a comment, and the brace scan goes on as it
+			// would without it.
+			if end := l.codeBlockCommentEnd(); end > 0 {
+				for l.pos < end {
+					text.WriteRune(l.input[l.pos])
+					l.advance()
+				}
+				continue
+			}
 		}
 
 		char := l.input[l.pos]
@@ -632,7 +660,22 @@ func (l *Lexer) readCodeBlock() Token {
 		}
 	}
 
-	return Token{Type: TokenCodeBlock, Text: text.String(), Line: line, Column: col, Offset: start}
+	return Token{Type: TokenCodeBlock, Text: text.String(), Line: line, Column: col, Offset: start, Unterminated: depth != 0}
+}
+
+// codeBlockCommentEnd reports whether a comment starts at the current
+// position inside a code-block body and, if so, returns the input position
+// just past the `;` that ends it (0 otherwise).
+func (l *Lexer) codeBlockCommentEnd() int {
+	if l.input[l.pos] != '/' || l.pos+1 >= len(l.input) || l.input[l.pos+1] != '*' {
+		return 0
+	}
+	for i := l.pos + 2; i < len(l.input); i++ {
+		if l.input[i] == ';' {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // codeBlockStringEnd reports whether a string literal starts at the current

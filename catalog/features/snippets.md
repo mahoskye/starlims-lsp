@@ -9,6 +9,7 @@ config: []
 tests:
   - internal/providers/providers_test.go
   - internal/server/handler_test.go
+  - internal/providers/snippets_valid_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 (v0.1.0)"
@@ -20,6 +21,14 @@ history:
     note: Data-source files (.ds/.ds.txt) get their own snippet set
       (dsparams, sqlds, sslds); the standard script snippets are withheld
       there.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The `sqlds` snippet wrote its parameter as `?sParam1?`, the marker
+      of `SQLExecute`, which `datasource_sql_question_placeholder` reports
+      as an error in a SQL data source: the server's own template made a
+      file the server called invalid. It writes `@sParam1` now, and A8
+      holds every data source snippet to the rules.
 issues: []
 ---
 
@@ -65,6 +74,7 @@ through `textDocument/completion`:
 - A5: Given every snippet in both sets, when its body is inspected, then all block-opening keywords have their matching closers and every colon-keyword line ends with `;` — no snippet may expand to structurally broken SSL.
 - A6: Given the cursor inside an ordinary string literal or a comment, when completion is requested, then no snippet items are returned.
 - A7: Given a data-source file, when snippet completions are requested, then the data-source set (`dsparams`, `sqlds`, `sslds`) is offered and standard script snippets (`proc`, `if`, `while`, ...) are NOT.
+- A8: Given each snippet of the data-source set, when it is expanded with its tab stops' own texts, then the result gets no finding of error severity as a data source; the `sqlds` snippet names its parameter in the SQL as `@name`.
 
 ## Rationale
 

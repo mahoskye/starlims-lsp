@@ -1,6 +1,9 @@
 package providers
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // [spec diag.default_on_declare_line] A :DEFAULT inside an unterminated
 // :DECLARE list is flagged on the keyword, once, and unexpected_token
@@ -97,5 +100,51 @@ func TestDeclarationListMissingSemicolon_OneFinding(t *testing.T) {
 	}
 	if got := diagsWithCode(diags, CodeRedeclareIsNoop); len(got) != 2 {
 		t.Errorf("want two redeclare_is_noop (a and b), got %+v", got)
+	}
+}
+
+// [spec diag.declare_initializer] A `:=` in a :PUBLIC list is an
+// initializer too: the list takes names only, and the statement does not
+// compile. Each `:=` is reported once, on the operator, and names its
+// keyword.
+func TestDeclareInitializer_PublicList(t *testing.T) {
+	const want = "':PUBLIC' accepts only a comma-separated list of variable names - assign the value in a separate statement"
+	cases := []struct {
+		script string
+		cols   []int
+	}{
+		{":PUBLIC gCount := 1;\ngCount := 2;\n", []int{15}},
+		{":PUBLIC gA, gB := 1, gC;\n", []int{15}},
+		{":PUBLIC gA := 1, gB := {1, 2};\n", []int{11, 20}},
+	}
+	for _, c := range cases {
+		diags := GetDiagnostics(c.script, DefaultDiagnosticOptions())
+		got := diagsWithCode(diags, CodeDeclareInitializer)
+		if len(got) != len(c.cols) {
+			t.Errorf("%q: want %d declare_initializer, got %+v", c.script, len(c.cols), diags)
+			continue
+		}
+		for i, d := range got {
+			if d.Range.Start.Line != 0 || d.Range.Start.Character != c.cols[i] || d.Message != want {
+				t.Errorf("%q: got %q at %+v, want %q at column %d", c.script, d.Message, d.Range.Start, want, c.cols[i])
+			}
+		}
+		if n := len(diagsWithCode(diags, CodeUnexpectedToken)); n != 0 {
+			t.Errorf("%q: unexpected_token should leave the `:=` to this rule, got %d", c.script, n)
+		}
+	}
+
+	// A plain list, and the assignment after it, are not reported; a list
+	// with no `;` ends where it breaks.
+	for _, ok := range []string{":PUBLIC gA, gB;\ngA := 1;\n", ":PUBLIC gA\ngA := 1;\n"} {
+		if got := diagsWithCode(GetDiagnostics(ok, DefaultDiagnosticOptions()), CodeDeclareInitializer); len(got) != 0 {
+			t.Errorf("%q: want no declare_initializer, got %+v", ok, got)
+		}
+	}
+
+	// :DECLARE keeps its own keyword in the message.
+	got := diagsWithCode(GetDiagnostics(":DECLARE a := 1;\n", DefaultDiagnosticOptions()), CodeDeclareInitializer)
+	if len(got) != 1 || !strings.HasPrefix(got[0].Message, "':DECLARE' accepts only") {
+		t.Errorf(":DECLARE: got %+v", got)
 	}
 }

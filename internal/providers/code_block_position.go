@@ -26,16 +26,27 @@ type CodeBlockPosition struct {
 // CodeBlockAt returns the innermost code block that holds a 1-based line and
 // column, or nil.
 func CodeBlockAt(tokens []lexer.Token, line, column int) *CodeBlockPosition {
-	var found *CodeBlockPosition
+	blocks := codeBlocksAt(tokens, line, column)
+	if len(blocks) == 0 {
+		return nil
+	}
+	return blocks[len(blocks)-1]
+}
+
+// codeBlocksAt returns every code block that holds a 1-based line and
+// column, the outermost first. Each block's tokens hold the block inside it
+// as the one token the lexer makes of it.
+func codeBlocksAt(tokens []lexer.Token, line, column int) []*CodeBlockPosition {
+	var blocks []*CodeBlockPosition
 	for {
 		inner := codeBlockHolding(tokens, line, column)
 		if inner == nil {
-			return found
+			return blocks
 		}
-		if found != nil {
-			inner.Parameters = append(inner.Parameters, found.Parameters...)
+		if len(blocks) > 0 {
+			inner.Parameters = append(inner.Parameters, blocks[len(blocks)-1].Parameters...)
 		}
-		found, tokens = inner, inner.Tokens
+		blocks, tokens = append(blocks, inner), inner.Tokens
 	}
 }
 
@@ -130,6 +141,27 @@ func tokensAround(tokens []lexer.Token, line, column int) ([]lexer.Token, *CodeB
 func cursorInText(tokens []lexer.Token, line, column int) bool {
 	around, _ := tokensAround(tokens, line, column)
 	return lexer.IsInsideStringOrComment(around, line, column)
+}
+
+// useInText returns the use of a symbol under a cursor that stands in a
+// string, a comment or a :REGION body, at a 1-based line and column of
+// text. Most words there are prose. The ones that are uses are the
+// occurrences reference search lists: a 1-part DoProc or ExecFunction
+// target, and a variable of a `?name?` placeholder. inText is false when
+// the cursor is in code; use is nil when it is in text and on no use.
+func useInText(tokens []lexer.Token, text string, line, column int) (use *occurrence, inText bool) {
+	if !cursorInText(tokens, line, column) {
+		return nil, false
+	}
+	startCol, ok := wordStartColumn(text, line, column)
+	if !ok {
+		return nil, true
+	}
+	use = occurrenceAt(scanOccurrences(tokens), Position{Line: line - 1, Character: startCol - 1})
+	if use == nil || use.lower != strings.ToLower(lexer.GetWordAtPosition(text, line, column)) {
+		return nil, true
+	}
+	return use, true
 }
 
 // tokenIndexAtPosition returns the index of the token that covers a 1-based

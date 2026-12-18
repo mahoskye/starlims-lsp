@@ -9,6 +9,7 @@ config: []
 tests:
   - internal/providers/lexical_tokens_test.go
   - internal/server/custom_requests_test.go
+  - internal/server/lexical_tree_agree_test.go
 history:
   - date: 2026-11-25
     ref: "issue #375"
@@ -19,6 +20,16 @@ history:
       outside its comments). The issue asked for `comment`, `string` and
       `keyword` semantic tokens; those would colour over the client's
       grammar, so the lexer answers through a request of its own (D21).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A token with no end runs to the end of the text, final line breaks
+      included (A14, and A8 as it was written). The range was cut back
+      before the line breaks a token ends in, so an unended comment or
+      string stopped short of where `ssl/syntaxTree` ends the same node, and
+      a `:REGION` body stopped before the line break ahead of `:ENDREGION`.
+      What is typed at the end of the text belongs to the unended token; the
+      two requests now say so alike.
 issues: []
 ---
 
@@ -37,7 +48,12 @@ not opened has no tokens: the result is `null`. Positions are UTF-16, like
 every position this server sends.
 
 Each token has a `kind` and a `range`. The tokens lie in document order and
-do not overlap. A range may span lines: a token is reported whole.
+do not overlap. A range may span lines: a token is reported whole, the line
+breaks it ends in included. A comment, a string or a code block with no end
+therefore ends where the text ends, after its last line break, and a
+`:REGION` body ends at its `:ENDREGION`, or at the start of that line when
+only white space stands before the keyword. These are the ends
+`ssl/syntaxTree` gives the same spans (feature.syntax_tree).
 
 | Kind | What it is |
 |------|------------|
@@ -97,6 +113,7 @@ raise it: a client ignores the kinds it does not know.
 - A11: Given any SSL fixture in the repository or a fuzzed input, when tokens are built, then they lie in document order without overlap, each non-empty, inside the document and of a listed kind, and every comment and string the lexer read is reported exactly once.
 - A12: Given any SSL fixture in the repository, when lexical and semantic tokens are built for it, then no semantic token overlaps a `comment`, `keyword`, `text` or `codeBlock` token, and one that overlaps a `string` is a dispatch target lying inside it.
 - A13: Given params that are not a JSON object of this shape, when the client sends `ssl/lexicalTokens`, then the request fails with an error.
+- A14: Given a comment with no `;`, a string with no closing quote (`"`, `'` or `[`), a code block with no `}` or a `:REGION` body with no `:ENDREGION`, followed by nothing, one line break or several, LF or CR LF, when tokens are built, then the token ends at the end of the text, where the syntax tree ends the node that holds it; an ended `:REGION` body ends at `:ENDREGION`, or at the start of that line when only white space stands before the keyword; an ended comment or string ends after its `;` or its quote.
 
 ## Rationale
 

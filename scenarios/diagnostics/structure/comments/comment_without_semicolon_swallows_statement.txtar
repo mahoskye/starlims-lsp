@@ -1,0 +1,48 @@
+A comment that was given no `;`, above an assignment and above an :IF.
+Each runs on to the `;` of the statement below it, which is comment text
+then and never runs; comment_runs_into_code (warning) reports the comment's
+first line and names the statement. The swallowed :IF leaves its :ENDIF
+with nothing to close (diag.comment_runs_into_code, first two Flags
+fences).
+-- input.ssl --
+:PROCEDURE CountOpenOrders;
+	:PARAMETERS aOrders;
+	:DECLARE nOpen, i;
+
+	/* start from zero
+	nOpen := 0;
+
+	:FOR i := 1 :TO Len(aOrders);
+		/* closed orders do not count
+		:IF aOrders[i] == "OPEN";
+			nOpen := nOpen + 1;
+		:ENDIF;
+	:NEXT;
+
+	:RETURN nOpen;
+:ENDPROC;
+-- format --
+:PROCEDURE CountOpenOrders;
+	:PARAMETERS aOrders;
+	:DECLARE nOpen, i;
+
+	/* start from zero
+	nOpen := 0;
+
+	:FOR i := 1 :TO Len(aOrders);
+		/* closed orders do not count
+		:IF aOrders[i] == "OPEN";
+		nOpen := nOpen + 1;
+	:ENDIF;
+:NEXT;
+
+:RETURN nOpen;
+:ENDPROC;
+-- diagnostics --
+5:2-5:20 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of 'nOpen := 0' on line 6: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
+9:3-9:32 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of ':IF aOrders[i] == "OPEN"' on line 10: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
+12:3-12:9 error mismatched_block_end: ':ENDIF' does not match ':FOR'
+-- diagnostics [--strict --info] --
+5:2-5:20 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of 'nOpen := 0' on line 6: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
+9:3-9:32 warning comment_runs_into_code: This comment has no ';' of its own, so it runs on to the ';' of ':IF aOrders[i] == "OPEN"' on line 10: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off
+12:3-12:9 error mismatched_block_end: ':ENDIF' does not match ':FOR'

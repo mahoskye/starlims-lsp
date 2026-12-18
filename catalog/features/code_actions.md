@@ -9,6 +9,7 @@ config: []
 tests:
   - internal/providers/code_actions_safety_test.go
   - internal/providers/code_actions_test.go
+  - internal/providers/suppress_above_annotation_test.go
   - internal/server/code_actions_test.go
 history:
   - date: 2026-12-14
@@ -37,6 +38,28 @@ history:
       The suppression fix for a problem on a `:PROCEDURE` line put its
       comment between a `/*@private;` annotation and the procedure, which
       leaves the procedure public. There the fix is the file form (A14).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The rules now report inside a code block
+      (feature.diagnostics_pipeline A39). A finding on a line inside a
+      block that began on an earlier line is offered the file form of the
+      suppression (A15): a comment above that line would stand inside the
+      block. No automatic fix edits the text of a block (A8).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A problem on a `:PROCEDURE` line under `/*@private;` could be
+      suppressed for the whole file only (A14 as written the day before):
+      the line form looks at the line directly below it, where the
+      annotation has to stand. An `@ssl-disable-next-line` comment directly
+      above the annotation now covers the `:PROCEDURE` line as well (A16),
+      and the fix writes it there (A14 rewritten), in a class file too.
+      The style guide's own layout has the procedure's header comment
+      directly above the annotation (`ssl_server_script_style.md`), so a
+      comment there leaves the annotation in force. The SSL runner does
+      not model visibility annotations and could not be asked. The file
+      form stays for an annotation that shares its line with code.
 issues: []
 ---
 
@@ -75,18 +98,32 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   every coded SSL diagnostic except `internal_error` (and omitted in SQL-mode
   data-source headers, where inserted SSL comments do not round-trip through
   header splitting, as well as on interior lines of multi-line string, comment,
-  region-body, or code-block tokens where inserting a comment would corrupt the
-  literal and cannot suppress the diagnostic). Inserts
+  or region-body tokens where inserting a comment would corrupt the literal and
+  cannot suppress the diagnostic; on an interior line of a code block the
+  file form is offered, A15). Inserts
   `/* @ssl-disable-next-line <code>;` matching the target line's indentation
   (or merges `, <code>` into an existing `@ssl-disable-next-line` comment
   directly above the line without duplicating an already-listed code). Excluded
   from `source.fixAll`. `script_size_ceiling` and `script_size_review` are
   about the whole file and reported on its first line, which no line comment
   can precede: for those the fix inserts `/* @ssl-disable <code>;` at the top
-  of the file. The same holds for a `:PROCEDURE` line with its visibility
-  annotation in force on the line before: a comment between the two would
-  leave the procedure public (diag.visibility_annotation), so the fix is
-  the file form there too.
+  of the file.
+- **Suppressing a problem on an annotated `:PROCEDURE` line:** a
+  `/*@private;` or `/*@protected;` annotation works only on the line
+  directly above its `:PROCEDURE`, so a comment between the two would leave
+  the procedure public (diag.visibility_annotation). The annotation and the
+  `:PROCEDURE` line open the procedure together and count as one line: an
+  `@ssl-disable-next-line` comment directly above the annotation covers
+  both (A16), and for a problem on the `:PROCEDURE` line the fix writes its
+  comment there, at the annotation's indentation, or merges into an
+  `@ssl-disable-next-line` comment already there (A14). The rule is the
+  same in a `:CLASS` file, where the annotation has no effect. An
+  annotation that is not directly above the `:PROCEDURE` (a blank line or
+  a comment between them), or not in the exact form, is an ordinary
+  comment: the fix goes directly above the `:PROCEDURE` line and a
+  suppression comment above such a comment covers that comment's line
+  only. An annotation that shares its line with code has no line of its
+  own to write above, and the fix is the file form.
 - **`source.fixAll`:** aggregates all non-overlapping preferred safe fixes
   across the entire document into one `WorkspaceEdit` (`kind: "source.fixAll"`).
   When two safe edits overlap, the earlier edit wins and the conflicting edit is
@@ -114,11 +151,13 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A11: Given a class method that assigns a bare field name and reads it again, when the field quick fix is applied, then every bare use in that method is qualified with `Me:`; when one of the uses is a `:FOR` loop variable, inside a code block, or a `?name?` placeholder, then no field quick fix is offered.
 - A12: Given a `script_size_ceiling` or `script_size_review` diagnostic, when its suppression quick fix is applied, then `/* @ssl-disable <code>;` is inserted at the top of the file and the diagnostic is gone.
 - A13: Given sample code for every fixable diagnostic, when any single quick fix or `source.fixAll` is applied, then the result has no error-severity diagnostic the original did not have, and repeated `source.fixAll` requests reach code they offer nothing on within three passes (a fix nested inside another waits for the next pass).
-- A14: Given a diagnostic on a `:PROCEDURE` line in a script that has a `/*@private;` or `/*@protected;` annotation in force on the line before it, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' in this file` and inserts `/* @ssl-disable <code>;` at the top of the file; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone and `visibility_annotation` reports nothing. With an ordinary comment above the line, an annotation a blank line away, or an annotation in a `:CLASS` file, where it has no effect, the fix is the line form.
+- A14: Given a diagnostic on a `:PROCEDURE` line that has a `/*@private;` or `/*@protected;` annotation alone on the line directly above it, in a script or a `:CLASS` file, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' on this line` and inserts `/* @ssl-disable-next-line <code>;` on a line of its own directly above the annotation, at the annotation's indentation and with the document's line ending, or merges the code into an `@ssl-disable-next-line` comment already there; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone, the same code on another line is still reported and `visibility_annotation` reports nothing it did not report before. With an ordinary comment, a near miss of the annotation, or an annotation a blank line away above the line, the comment is inserted directly above the `:PROCEDURE` line; with an annotation that shares its line with code, the fix is `Suppress '<code>' in this file`.
+- A15: Given a diagnostic on a line inside a code block that began on an earlier line, when its suppression fix is requested, then the one offered is `Suppress '<code>' in this file`, which inserts `/* @ssl-disable <code>;` at the top of the file; for a diagnostic in a block on the line the block begins on, the fix is the line form above that line. No other fix, preferred or not, and no `source.fixAll` edit is offered for a diagnostic inside a block — also for a rule that has a fix in a statement (`Empty(q,,)`), and where that fix would take a comment with it.
+- A16: Given `/* @ssl-disable-next-line <slug>;` whose next line holds a `/*@private;` or `/*@protected;` annotation that stands directly above a `:PROCEDURE`, when diagnostics are collected, then a matching diagnostic on the annotation line and on that `:PROCEDURE` line is dropped (also for a slug list, a reason, the wildcard `*`, a comment over several lines, CR LF line endings and a `:CLASS` file), while the same code on any later line still flags; and when the line below the comment holds an ordinary comment, a near miss of the annotation, an annotation with a blank line or a comment between it and the `:PROCEDURE`, or an annotation with no `:PROCEDURE` below, or when a blank line separates the comment from the annotation, then only the line directly below the comment is covered and the `:PROCEDURE` line still flags.
 
 ## Rationale
 
-`starlims-lsp` already locates 154 SSL diagnostics with exact lexer and parser
+`starlims-lsp` already locates 155 SSL diagnostics with exact lexer and parser
 precision. Exposing deterministic fixes through standard LSP
 `textDocument/codeAction` gives every editor client (`Ctrl+.` lightbulb) and
 agent workflow instant, zero-token mechanical repairs without duplicating any

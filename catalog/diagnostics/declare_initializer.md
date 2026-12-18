@@ -1,6 +1,6 @@
 ---
 id: diag.declare_initializer
-title: ":DECLARE with inline initializer"
+title: ":DECLARE or :PUBLIC with inline initializer"
 kind: diagnostic
 status: active
 authority: authoritative
@@ -30,13 +30,23 @@ history:
       A list that is missing its `;` ends where unexpected_token reports it
       broken. The rule read on to the next `;` and reported the `:=` of the
       next statement as an initializer.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A `:=` in a `:PUBLIC` list is reported too. `:PUBLIC gCount := 1;`
+      got no diagnostic: unexpected_token leaves a `:=` in a declaration
+      list to this rule, and this rule read `:DECLARE` only. The statement
+      does not compile, as `:DECLARE gCount := 1;` does not.
 issues: []
 ---
 
 ## Behavior
 
-Flags each `:=` operator appearing inside a `:DECLARE` statement (from the
-`:DECLARE` keyword through its terminating `;`). Authoritative SSL accepts
+Flags each `:=` operator appearing inside a `:DECLARE` or a `:PUBLIC`
+statement (from the keyword through its terminating `;`). The message
+names the keyword. `:PUBLIC` takes a list of names as `:DECLARE` does
+(grammar: `PublicStatement ::= ":" "PUBLIC" IdentifierList`), and a `:=`
+in it fails to compile in the same way. Authoritative SSL accepts
 only `:DECLARE ident(, ident)*;` — in every context: procedure locals,
 script level, class fields, and data-source files alike. Initialization must
 be a separate assignment statement (for class fields, in the Constructor).
@@ -60,6 +70,12 @@ It must NOT flag:
 - `:=` in comments or string literals.
 
 ## Examples
+
+### Flags
+
+```ssl
+:PUBLIC gCount := 1;
+```
 
 ### Flags
 

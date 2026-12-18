@@ -48,6 +48,12 @@ type FormattingOptions struct {
 	// start is the block structure the text is already inside of; range
 	// formatting sets it from the code above the range.
 	start blockDepth
+	// inRange says the text is a range of a document, which cannot show
+	// what a variable is used for. queries then holds the places of the
+	// strings the whole document shows to be queries (sqlStringsByUse),
+	// lines counted from the range's first.
+	inRange bool
+	queries map[stringPlace]bool
 }
 
 // blockDepth is where a statement sits in the block structure, as the token
@@ -151,8 +157,7 @@ func FormatDocument(text string, opts FormattingOptions) []TextEdit {
 	// The edit below replaces the document as it was sent: taking a CR
 	// away moves no line and shortens no last line, so the range holds.
 	text = lfLineEndings(text)
-	lex := lexer.NewLexer(text)
-	tokens := lex.Tokenize()
+	tokens := formatLex(text)
 
 	// A document ending in an unterminated string cannot be formatted
 	// safely: the string has swallowed the rest of the file and each pass
@@ -206,8 +211,12 @@ const maxFormatPasses = 5
 // (feature.formatting).
 func formatTokensToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (string, bool) {
 	formatted := formatTokens(tokens, opts)
+	// The places of the document's queries are those of the text as it
+	// was sent. The first pass has laid them out; in its output they are
+	// strings like any other and stay as they are.
+	opts.queries = nil
 	for pass := 1; pass < maxFormatPasses; pass++ {
-		again := lexer.NewLexer(formatted).Tokenize()
+		again := formatLex(formatted)
 		if hasUnterminatedString(again) {
 			return "", false
 		}
@@ -223,7 +232,7 @@ func formatTokensToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (str
 func formatToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (string, bool) {
 	formatted := applyPostFormatPasses(formatTokens(tokens, opts), opts)
 	for pass := 1; pass < maxFormatPasses; pass++ {
-		again := lexer.NewLexer(formatted).Tokenize()
+		again := formatLex(formatted)
 		if hasUnterminatedString(again) {
 			return "", false
 		}
@@ -262,7 +271,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	// even ends the comment early and turns the rest of it into code (issue
 	// #258). Lex the whole document and widen the range to cover every
 	// token that crosses either boundary.
-	docTokens := lexer.NewLexer(text).Tokenize()
+	docTokens := formatLex(text)
 	if hasUnterminatedString(docTokens) {
 		return nil // issue #87 — see FormatDocument
 	}
@@ -304,10 +313,41 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	var start blockDepth
 	var levels int
 	if firstCodeLine >= 0 {
-		at, depth := depthAtLines(docTokens, startLine+1, firstCodeLine+1)
-		baseIndent, depthIndent, levels = splitIndent(leadingIndentString(lines[firstCodeLine]), depth, opts)
-		// A first line indented less than its depth keeps its place, and
-		// the lines after it are laid out from there.
+		at, depth, place := depthAtLines(docTokens, startLine+1, firstCodeLine+1, endLine+1)
+		indent := leadingIndentString(lines[firstCodeLine])
+		// Code pasted into a block arrives flush left, or short of the
+		// block's body. A first line indented less than its block's body
+		// is laid out as that body: one level in from the line that opens
+		// the block. A first line indented as much, or more, keeps its
+		// place (A16).
+		//
+		// A file written flush left stays flush left: a range must not
+		// leave one line indented among lines that are not. So where the
+		// block's nearest other statement is itself indented less than the
+		// body, the line goes level with that statement; and where the
+		// block has no other statement and its opening line is not
+		// indented in from the block around it, the line keeps its place.
+		if place.opener > 0 {
+			width := func(line int) int { return visualWidth(leadingIndentString(lines[line-1]), opts) }
+			body := leadingIndentString(lines[place.opener-1]) + strings.Repeat(oneIndentLevel(opts), place.levels)
+			switch {
+			case place.levels == 0:
+				// A closing line goes level with the line it pairs with.
+			case place.sibling > 0:
+				if width(place.sibling) < visualWidth(body, opts) {
+					body = leadingIndentString(lines[place.sibling-1])
+				}
+			case place.outer > 0 && width(place.opener) <= width(place.outer):
+				body = ""
+			}
+			if visualWidth(indent, opts) < visualWidth(body, opts) {
+				indent = body
+			}
+		}
+		baseIndent, depthIndent, levels = splitIndent(indent, depth, opts)
+		// A first line that is still indented less than its depth (the
+		// block above it is too) keeps its place, and the lines after it
+		// are laid out from there.
 		start = at
 		start.indent -= depth - levels
 		start.errorBodyIndent -= depth - levels
@@ -340,8 +380,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	if !strings.HasSuffix(toLex, "\n") {
 		toLex += "\n"
 	}
-	lex := lexer.NewLexer(toLex)
-	tokens := lex.Tokenize()
+	tokens := formatLex(toLex)
 	if hasUnterminatedString(tokens) {
 		return nil // issue #87 — see FormatDocument
 	}
@@ -355,6 +394,17 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	// engine count indentation in (issues #325, #327).
 	rangeOpts := opts
 	rangeOpts.start = start
+	// What a variable is used for is read from the whole document.
+	rangeOpts.inRange = true
+	if byUse := sqlStringsByUse(docTokens); len(byUse) > 0 {
+		rangeOpts.queries = map[stringPlace]bool{}
+		places := stringPlaces(docTokens)
+		for i := range byUse {
+			if place := places[i]; place.line >= startLine && place.line <= endLine {
+				rangeOpts.queries[stringPlace{place.line - startLine, place.nth}] = true
+			}
+		}
+	}
 	// The alignment cap follows the configured limit, not the narrowed
 	// one, so a range aligns exactly where a full format does.
 	rangeOpts.alignCap = alignCap(opts)
@@ -373,7 +423,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	// Re-apply the base indentation to each line
 	formattedLines := strings.Split(formatted, "\n")
 	outMask := verbatimInteriorMask(toLex, formatted)
-	outTokens := lexer.NewLexer(formatted).Tokenize()
+	outTokens := formatLex(formatted)
 	for l, v := range planUnparsed(outTokens).verbatimLines(outTokens, len(formattedLines)) {
 		outMask[l] = outMask[l] || v
 	}
@@ -447,12 +497,12 @@ func firstSignificant(tokens []lexer.Token) *lexer.Token {
 // local depth — still does.
 func verbatimInteriorMask(input, output string) []bool {
 	kept := map[string]bool{}
-	for _, t := range lexer.NewLexer(input).Tokenize() {
+	for _, t := range formatLex(input) {
 		if isLiteralToken(t) {
 			kept[t.Text] = true
 		}
 	}
-	return literalInteriorMask(lexer.NewLexer(output).Tokenize(), strings.Count(output, "\n")+1, kept)
+	return literalInteriorMask(formatLex(output), strings.Count(output, "\n")+1, kept)
 }
 
 // literalInteriorMask marks the 0-based lines that begin inside a
@@ -761,6 +811,11 @@ type formatState struct {
 	// linePrefix is the indentation written at the start of the current
 	// output line (tabs and spaces).
 	linePrefix string
+	// lineIndent is the indentation the output line being written starts
+	// with: linePrefix, or after a token that spans lines and is written
+	// as it stands, the white space its last line starts with. Columns on
+	// the line are counted from it.
+	lineIndent string
 	// delims holds a frame per open ( { [ for bracket alignment: a
 	// continuation line inside a bracket whose first item shares the
 	// bracket's line aligns with that item.
@@ -768,13 +823,20 @@ type formatState struct {
 	// upperNextIdent: the next identifier is a :FOR keyword read off a
 	// glued member-access colon (forHeaderGluedKeyword).
 	upperNextIdent bool
+	// sqlByUse holds the indices of the strings that are queries by what
+	// the code does with them (sqlStringsByUse).
+	sqlByUse map[int]bool
 }
 
 // delimFrame is one open delimiter in the formatter's output.
 type delimFrame struct {
-	prefix  string // indentation of the line the delimiter opened on
-	align   int    // columns past prefix where its first item sits; -1 when none
-	pending bool   // the first item has not been written yet
+	prefix string // indentation of the line the delimiter's statement or bracket line starts with
+	// alignFrom is the indentation of the output line the delimiter stands
+	// on. It is prefix but after a string that spans lines, whose last
+	// line starts where the string's text puts it.
+	alignFrom string
+	align     int  // columns past alignFrom where its first item sits; -1 when none
+	pending   bool // the first item has not been written yet
 }
 
 func newFormatState(opts FormattingOptions) *formatState {
@@ -1106,7 +1168,7 @@ func (s *formatState) writeIndentIfNeeded(token lexer.Token) {
 			case isCloseParen(token):
 				s.writeLinePrefix(top.prefix)
 			case top.align >= 0:
-				s.writeLinePrefix(top.prefix + strings.Repeat(" ", top.align))
+				s.writeLinePrefix(top.alignFrom + strings.Repeat(" ", top.align))
 			default:
 				s.writeLinePrefix(hangFrom(top.prefix, s.opts))
 			}
@@ -1134,6 +1196,7 @@ func (s *formatState) writeIndentIfNeeded(token lexer.Token) {
 		}
 		s.currentLineLen = writeIndentLen(s.builder, totalIndent, s.opts)
 		s.linePrefix = indentString(totalIndent, s.opts)
+		s.lineIndent = s.linePrefix
 		if !isContinuation {
 			s.stmtIndentWidth = s.currentLineLen
 		}
@@ -1147,7 +1210,26 @@ func (s *formatState) writeLinePrefix(prefix string) {
 	s.builder.WriteString(prefix)
 	s.currentLineLen = visualWidth(prefix, s.opts)
 	s.linePrefix = prefix
+	s.lineIndent = prefix
 	s.lineStart = false
+}
+
+// writeAsWritten writes a token's text unchanged and counts the columns it
+// takes. After text that spans lines the output stands on the text's last
+// line, so the column is that line's width and its indentation the white
+// space it starts with: a bracket opened further along that line aligns
+// its items with the first one there (fmt.indent_style). Counting the
+// whole token as one line put the column past the alignment cap, or the
+// items to the right of the one they belong under.
+func (s *formatState) writeAsWritten(text string) {
+	s.builder.WriteString(text)
+	idx := strings.LastIndex(text, "\n")
+	if idx < 0 {
+		s.currentLineLen += len(text)
+		return
+	}
+	s.currentLineLen = visualWidth(text[idx+1:], s.opts)
+	s.lineIndent = leadingIndentString(text[idx+1:])
 }
 
 // noteDelimStart records where an open delimiter's first item sits, called
@@ -1158,7 +1240,7 @@ func (s *formatState) noteDelimStart(token lexer.Token) {
 		return
 	}
 	s.delims[n-1].pending = false
-	if off := s.currentLineLen - visualWidth(s.delims[n-1].prefix, s.opts); !isCloseParen(token) && off <= alignCap(s.opts) {
+	if off := s.currentLineLen - visualWidth(s.delims[n-1].alignFrom, s.opts); !isCloseParen(token) && off >= 0 && off <= alignCap(s.opts) {
 		s.delims[n-1].align = off
 	}
 }
@@ -1441,40 +1523,26 @@ func (s *formatState) attachesUnary(next lexer.Token) bool {
 
 // shouldJoinSQLStringBreak reports whether a newline whitespace token sits at
 // one of the two seams of a split SQL-string assignment (issue #140):
-// directly after ':=' with a detected SQL string next, or directly after the
-// SQL string with its ';' next. Detection mirrors writeTokenWithSQLFormatting:
-// outside SQL function calls it requires DetectSQLStrings, and only argument
-// 0 of a SQL function call is ever a SQL candidate.
+// directly after ':=' with a string read as SQL next, or directly after
+// that string with its ';' next. What is read as SQL is what
+// writeTokenWithSQLFormatting reads as SQL (readsAsSQL).
 func (s *formatState) shouldJoinSQLStringBreak(tokens []lexer.Token, index int) bool {
-	next := findNextNonWS(tokens, index)
-	if next == nil {
+	next := index + 1
+	for next < len(tokens) && tokens[next].Type == lexer.TokenWhitespace {
+		next++
+	}
+	if next >= len(tokens) {
 		return false
 	}
 	if s.lastNonWSToken.Type == lexer.TokenOperator && s.lastNonWSToken.Text == ":=" &&
-		next.Type == lexer.TokenString {
-		return s.isDetectedSQLString(*next)
+		tokens[next].Type == lexer.TokenString {
+		return s.readsAsSQL(next)
 	}
 	if s.lastNonWSToken.Type == lexer.TokenString &&
-		next.Type == lexer.TokenPunctuation && next.Text == ";" {
-		return s.isDetectedSQLString(s.lastNonWSToken)
+		tokens[next].Type == lexer.TokenPunctuation && tokens[next].Text == ";" {
+		return s.readsAsSQL(s.lastNonWSIndex)
 	}
 	return false
-}
-
-// isDetectedSQLString applies the fmt.sql_in_strings candidacy gates to a
-// string token: quote-delimited, allowed by DetectSQLStrings / SQL-function
-// argument position, and structurally SQL (IsSQLString).
-func (s *formatState) isDetectedSQLString(tok lexer.Token) bool {
-	if len(tok.Text) < 2 {
-		return false
-	}
-	if !s.opts.SQL.DetectSQLStrings && !s.inSQLFunction {
-		return false
-	}
-	if s.inSQLFunction && s.sqlArgCount > 0 {
-		return false
-	}
-	return IsReformattableSQLString(tok.Text[1 : len(tok.Text)-1])
 }
 
 // colonHasReceiver reports whether a `:` punctuation token written next
@@ -1628,15 +1696,53 @@ func (s *formatState) updateSQLFunctionState(token lexer.Token) {
 // With `+` a string that already ends in whitespace separates the two; `-`
 // trims trailing spaces first, so there the end is always open.
 func (s *formatState) joinsTextTo(content string) bool {
-	next := nextSignificantTokenIndex(s.tokens, s.tokenIndex+1)
-	if next < 0 || s.tokens[next].Type != lexer.TokenOperator {
-		return false
-	}
-	switch s.tokens[next].Text {
+	switch s.joinedWith(s.tokenIndex) {
 	case "+":
 		return content == strings.TrimRightFunc(content, unicode.IsSpace)
 	case "-":
 		return true
+	}
+	return false
+}
+
+// joinedWith returns the operator that joins more text onto the string at
+// tokens[i], `+` or `-`, or "".
+func (s *formatState) joinedWith(i int) string {
+	next := nextSignificantTokenIndex(s.tokens, i+1)
+	if next < 0 || s.tokens[next].Type != lexer.TokenOperator {
+		return ""
+	}
+	if op := s.tokens[next].Text; op == "+" || op == "-" {
+		return op
+	}
+	return ""
+}
+
+// readsAsSQL reports whether the string at tokens[i] is laid out as SQL
+// (fmt.sql_in_strings): it is the SQL argument of a SQL function, where the
+// code says what it is, or detection is on and it has the shape of a
+// statement. Either way it must be SQL that is safe to lay out again.
+func (s *formatState) readsAsSQL(i int) bool {
+	text := s.tokens[i].Text
+	if len(text) < 2 {
+		return false
+	}
+	content := text[1 : len(text)-1]
+	switch {
+	case s.inSQLFunction:
+		// Only argument 0 of a SQL function is the SQL string; later
+		// arguments (friendly names, LSearch default values) must never
+		// be reformatted even when they look like SQL (issue #82).
+		return s.sqlArgCount == 0 && IsReformattableSQLString(content)
+	case s.sqlByUse[i]:
+		// The value of a variable that is only ever a SQL function's SQL
+		// argument: the code says what it is here too (A21).
+		return IsReformattableSQLString(content)
+	case s.opts.SQL.DetectSQLStrings:
+		// Outside a SQL function the shape of the text is all there is to
+		// go on, and a message can start with a SQL verb: the whole
+		// statement has to read as one (feature.formatting A20).
+		return IsReformattableSQLString(content) && HasSQLStatementShape(content, s.joinedWith(i) != "")
 	}
 	return false
 }
@@ -1656,25 +1762,11 @@ func (s *formatState) writeTokenWithSQLFormatting(token lexer.Token) bool {
 	quoteChar := content[0]
 	innerContent := content[1 : len(content)-1]
 
-	// When DetectSQLStrings is disabled, only format strings inside SQL
-	// function calls (e.g. SQLExecute). Skip regular string literals.
-	if !s.opts.SQL.DetectSQLStrings && !s.inSQLFunction {
-		return false
-	}
-
-	// Only argument 0 of a SQL function is the SQL string; later arguments
-	// (friendly names, LSearch default values) must never be reformatted
-	// even when they look like SQL (issue #82).
-	if s.inSQLFunction && s.sqlArgCount > 0 {
-		return false
-	}
-
-	// Only format as SQL if the string actually looks like a SQL statement.
-	// Being inside a SQL function call (first argument) is not sufficient —
-	// the argument could be an error message or other non-SQL string.
-	shouldFormat := IsReformattableSQLString(innerContent)
-
-	if !shouldFormat {
+	// A string is SQL where a SQL function takes it, or where detection
+	// is asked for and the text has the shape of a statement. Being the
+	// first argument of a SQL function is not enough on its own: the
+	// argument could be an error message.
+	if !s.readsAsSQL(s.tokenIndex) {
 		return false
 	}
 
@@ -1715,6 +1807,7 @@ func (s *formatState) writeTokenWithSQLFormatting(token lexer.Token) bool {
 	if idx := strings.LastIndex(formattedSQL, "\n"); idx >= 0 {
 		s.currentLineLen = visualWidth(formattedSQL[idx+1:], s.opts)
 		s.linePrefix = leadingIndentString(formattedSQL[idx+1:])
+		s.lineIndent = s.linePrefix
 	} else {
 		s.currentLineLen += len(formattedSQL)
 	}
@@ -1737,24 +1830,79 @@ func (s *formatState) indentAfterKeyword(token lexer.Token) {
 	}
 }
 
+// rangePlace is what a document shows about where the first statement of
+// a range belongs. Lines are 1-based, 0 when there is none.
+type rangePlace struct {
+	// opener is the line above the range that opens the block the
+	// statement stands in (`:IF`, `:ELSE`, `:PROCEDURE`), and levels how
+	// many levels in from it the statement is written. For a statement
+	// that closes or divides a block (`:ENDIF`, `:ELSE`) it is the line of
+	// that block it pairs with, and levels is 0.
+	opener, levels int
+	// sibling is the nearest other statement of the same block outside the
+	// range: the one above it, or else the one below.
+	sibling int
+	// outer is the line that opens the block the opener stands in.
+	outer int
+}
+
 // depthAtLines replays the block structure of a document's tokens and
-// returns where the code stands before the 1-based line start, and the depth
-// the first statement on line first or later is written at.
-func depthAtLines(tokens []lexer.Token, start, first int) (at blockDepth, firstIndent int) {
+// returns where the code stands before the 1-based line start, the depth
+// the first statement on line first or later is written at, and where the
+// lines outside start..end show that statement to belong.
+func depthAtLines(tokens []lexer.Token, start, first, end int) (at blockDepth, firstIndent int, place rangePlace) {
+	type head struct{ line, depth int }
 	s := newFormatState(FormattingOptions{})
 	s.tokens = tokens
-	started := false
+	started, found := false, false
+	var heads []head
 	for i, token := range tokens {
-		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment && token.Line < first {
+		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment && (found || token.Line < first) {
 			continue
 		}
 		if !started && token.Line >= start {
 			at, started = s.blockDepth, true
 		}
+		before := s.indent
 		s.tokenIndex = i
 		s.updateForKeyword(token)
-		if token.Line >= first {
-			return at, s.indent
+		if !found && token.Line >= first {
+			found, firstIndent = true, s.indent
+			steppedOut := s.indent < before
+			for k := len(heads) - 1; k >= 0; k-- {
+				if heads[k].depth < firstIndent || steppedOut && heads[k].depth == firstIndent {
+					place.opener, place.levels = heads[k].line, firstIndent-heads[k].depth
+					for o := k - 1; o >= 0; o-- {
+						if heads[o].depth < heads[k].depth {
+							place.outer = heads[o].line
+							break
+						}
+					}
+					break
+				}
+				if heads[k].depth == firstIndent && place.sibling == 0 {
+					place.sibling = heads[k].line
+				}
+			}
+			if place.opener == 0 || steppedOut {
+				place.sibling = 0
+			}
+			if place.opener == 0 || steppedOut || place.sibling > 0 {
+				return at, firstIndent, place
+			}
+		}
+		// The first token of a line, after a `;` or at the top, starts a
+		// statement there.
+		if last := s.lastNonWSToken; token.Line > last.Line && (last.Text == ";" || last.Text == "") {
+			switch {
+			case token.Line < start:
+				heads = append(heads, head{token.Line, s.indent})
+			case found && token.Line > end && s.indent < firstIndent:
+				return at, firstIndent, place // the block ends with no other statement
+			case found && token.Line > end && s.indent == firstIndent:
+				place.sibling = token.Line
+				return at, firstIndent, place
+			}
 		}
 		s.indentAfterKeyword(token)
 		s.lastNonWSToken = token
@@ -1762,7 +1910,10 @@ func depthAtLines(tokens []lexer.Token, start, first int) (at blockDepth, firstI
 	if !started {
 		at = s.blockDepth
 	}
-	return at, s.indent
+	if !found {
+		firstIndent = s.indent
+	}
+	return at, firstIndent, place
 }
 
 func (s *formatState) finalizeToken(token lexer.Token) {
@@ -1777,7 +1928,7 @@ func (s *formatState) finalizeToken(token lexer.Token) {
 
 	switch {
 	case isOpenParen(token):
-		s.delims = append(s.delims, delimFrame{prefix: s.linePrefix, align: -1, pending: true})
+		s.delims = append(s.delims, delimFrame{prefix: s.linePrefix, alignFrom: s.lineIndent, align: -1, pending: true})
 	case isCloseParen(token) && len(s.delims) > 0:
 		s.delims = s.delims[:len(s.delims)-1]
 	}
@@ -1822,6 +1973,14 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 
 	state.tokens = tokens
 	state.unparsed = planUnparsed(tokens)
+	if !opts.inRange {
+		state.sqlByUse = sqlStringsByUse(tokens)
+	} else if len(opts.queries) > 0 {
+		state.sqlByUse = map[int]bool{}
+		for i, place := range stringPlaces(tokens) {
+			state.sqlByUse[i] = opts.queries[place]
+		}
+	}
 	skipThrough := -1
 	for i, token := range tokens {
 		if i <= skipThrough {
@@ -1981,16 +2140,13 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 			} else if token.Type == lexer.TokenCodeBlock {
 				// Code-block literals canonicalize to `{|params| expr}`
 				// (schema R42, issue #91).
-				normalized := normalizeCodeBlockLiteral(token.Text, opts)
-				state.builder.WriteString(normalized)
-				state.currentLineLen += len(normalized)
+				state.writeAsWritten(normalizeCodeBlockLiteral(token.Text, opts))
 			} else if state.upperNextIdent && token.Type == lexer.TokenIdentifier {
 				state.builder.WriteString(strings.ToUpper(token.Text))
 				state.currentLineLen += len(token.Text)
 				state.upperNextIdent = false
 			} else {
-				state.builder.WriteString(token.Text)
-				state.currentLineLen += len(token.Text)
+				state.writeAsWritten(token.Text)
 			}
 		}
 
@@ -2406,7 +2562,7 @@ var (
 func blankLinesBetweenSections(text string) string {
 	lines := strings.Split(text, "\n")
 	mask := literalLineMask(text, literalTokenTypes...)
-	tokens := lexer.NewLexer(text).Tokenize()
+	tokens := formatLex(text)
 	cont, _ := statementContinuations(tokens)
 
 	type item struct {
@@ -2608,7 +2764,7 @@ func literalLineMask(text string, types ...lexer.TokenType) []bool {
 	// The lexer counts offsets in runes; record which rune offsets of
 	// newlines fall inside a wanted token.
 	inside := make(map[int]bool)
-	for _, tok := range lexer.NewLexer(text).Tokenize() {
+	for _, tok := range formatLex(text) {
 		if !want[tok.Type] {
 			continue
 		}
@@ -2699,7 +2855,7 @@ func canonicalizeBuiltinCasing(text string) string {
 	if len(canonical) == 0 {
 		return text
 	}
-	tokens := lexer.NewLexer(text).Tokenize()
+	tokens := formatLex(text)
 	// Code the parser cannot accept keeps its casing (issue #351).
 	verbatimEnd := -1
 	verbatim := planUnparsed(tokens).verbatim

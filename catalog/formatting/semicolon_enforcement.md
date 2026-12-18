@@ -9,6 +9,7 @@ config:
   - ssl.format.semicolonEnforcement
 tests:
   - internal/providers/formatting_test.go
+  - internal/providers/formatting_qa036_test.go
 history:
   - date: 2025-11-19
     ref: "vs-code-ssl-formatter v1.1.0, issues #3/#26"
@@ -87,6 +88,16 @@ history:
       keyword line after unparsed code is now decided by its own code
       when nothing after it fails to parse, so range formatting it alone
       agrees with a full format.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A call chain is no longer cut in two where the member on the
+      continued line is named like a keyword. `nPick := oRandom` /
+      `:Next(10);` came back as `nPick := oRandom;` and `:NEXT (10);`: two
+      statements, the second one no statement at all, and every line
+      after it one level out. The formatter now reads such a member as
+      the member it is when the code after it shows it (feature.formatting
+      A19).
 issues: ["#38", "#89", "#326", "#351", "#355"]
 ---
 
@@ -124,7 +135,20 @@ No semicolon is added when the expression continues past the line break:
 - the next line starts with a member-access `:` continuing a call chain
   (`txt:ToString()` then `:Replace(...)`). The lexer reads that colon as
   member access, not a keyword, so the chain is one statement and its
-  member names are never recased (issue #240 follow-up).
+  member names are never recased (issue #240 follow-up);
+- the next line starts with a member that is named like a keyword
+  (`oRandom` then `:Next(10)`, `oErr` then `:Error:Message`). The lexer
+  reads `:Next` there as the keyword, and a `;` before it would make two
+  statements of one. The formatter reads the word as a member, and leaves
+  its casing alone, when the code after it on the line is what follows a
+  member and never what follows that keyword: a `(` after a keyword that
+  takes no operand (`:Next(10)`, `:Default(1)`), a `:=`, a `,`, a closing
+  delimiter, a further `:Member`, or an operator that cannot start an
+  operand. What it cannot tell apart stays the keyword, so the repair of
+  a lost `;` stands: a keyword-named word followed by `;` or the end of
+  the line (`:NEXT;`, `:ENDIF;`), a keyword that takes an operand
+  followed by one (`:RETURN (5);`, `:IF (bA);`), and a `:REGION` or
+  `:LABEL` line (feature.formatting A19).
 
 An empty statement — a stray `;` directly after a `;` — stays on its
 statement's line (`:IF bReady;;` keeps both); the formatter neither
@@ -363,6 +387,34 @@ A stray closing delimiter gets no `;` either (issue #355):
 ```ssl
 }
 if (bReady) sText = Build(sText);
+```
+
+A member named like a keyword continues its call chain:
+
+### Before
+
+```ssl
+:PROCEDURE Pick;
+:PARAMETERS oRandom;
+:DECLARE nPick;
+nPick := oRandom
+:Next(10);
+:RETURN nPick;
+:ENDPROC;
+```
+
+### After
+
+```ssl
+:PROCEDURE Pick;
+	:PARAMETERS oRandom;
+	:DECLARE nPick;
+
+	nPick := oRandom
+		:Next(10);
+
+	:RETURN nPick;
+:ENDPROC;
 ```
 
 Stray semicolons stay where they are (issue #326):

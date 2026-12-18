@@ -62,6 +62,7 @@ const (
 	CodeInlineDefaultOutsideDatasource  = "inline_default_outside_datasource"
 	CodeDatasourceSQLSemicolon          = "datasource_sql_semicolon"
 	CodeDatasourceUndeclaredPlaceholder = "datasource_undeclared_placeholder"
+	CodeDatasourceRepeatedParameters    = "datasource_repeated_parameters"
 
 	// Schema lints — deprecated.
 	CodeDeprecatedKeyword = "deprecated_keyword"
@@ -77,9 +78,11 @@ const (
 	CodeUnknownToken                = "unknown_token"
 	CodeUnexpectedToken             = "unexpected_token"
 	CodeUnterminatedString          = "unterminated_string"
+	CodeMissingSemicolon            = "missing_semicolon"
 	CodeCommentTermination          = "comment_termination"
 	CodeCommentTextAfterTerminator  = "comment_text_after_terminator"
 	CodeCommentSwallowsCode         = "comment_swallows_code"
+	CodeCommentRunsIntoCode         = "comment_runs_into_code"
 	CodeAssignmentInCondition       = "assignment_in_condition"
 	CodeDotPropertyAccess           = "dot_property_access"
 	CodeClassInstantiationCurly     = "class_instantiation_curly"
@@ -92,6 +95,8 @@ const (
 	CodeProcedureDeclarationSyntax  = "procedure_declaration_syntax"
 	CodeExecFunctionMissingQuotes   = "execfunction_missing_quotes"
 	CodeExecFunctionClassTarget     = "execfunction_class_target"
+	CodeUnknownProcedure            = "unknown_procedure"
+	CodeUnknownMethod               = "unknown_method"
 	CodeMeOutsideClass              = "me_outside_class"
 	CodeBaseStandalone              = "base_standalone"
 	CodeBaseOutsideClass            = "base_outside_class"

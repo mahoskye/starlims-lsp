@@ -52,7 +52,7 @@ func GetDocumentHighlights(
 	// before resolving references so comments, non-dispatch strings, dotted
 	// cross-file dispatch targets, keywords, operators, numbers, and member
 	// names after ':' stay silent (feature.document_highlight A5).
-	wordStart, wordLen, ok := wordSpanAtPosition(lines[line-1], column)
+	wordStart, _, ok := wordSpanAtPosition(lines[line-1], column)
 	if !ok {
 		return nil
 	}
@@ -72,8 +72,6 @@ func GetDocumentHighlights(
 		if tokIdx = tokenIndexAtPosition(around, line, wordStart+1); tokIdx < 0 {
 			return nil
 		}
-		// Offsets in a block count from the piece its tokens were read from.
-		wordOffset = around[tokIdx].Offset + wordStart + 1 - around[tokIdx].Column
 	}
 	switch cursorTok := around[tokIdx]; cursorTok.Type {
 	case lexer.TokenIdentifier:
@@ -81,9 +79,11 @@ func GetDocumentHighlights(
 		if cursorOnMember(text, line, column) {
 			return nil
 		}
-	case lexer.TokenString:
-		// Only single-part DoProc/ExecFunction dispatch targets highlight.
-		if !isDispatchTargetMatch(around, tokIdx, wordOffset, wordLen) {
+	case lexer.TokenString, lexer.TokenRegionBody:
+		// The uses a string holds highlight, as references list them: a
+		// 1-part DoProc/ExecFunction target and the variable of a
+		// `?name?` placeholder. Any other word there is prose.
+		if use, _ := useInText(tokens, text, line, column); use == nil {
 			return nil
 		}
 	default:
@@ -205,7 +205,7 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 	if stmtStart >= 0 {
 		kw := strings.ToUpper(tokens[stmtStart].Text)
 		switch kw {
-		case ":PROCEDURE":
+		case ":PROCEDURE", ":CLASS":
 			if nextSignificantToken(tokens, stmtStart+1) == tokIdx {
 				return DocumentHighlightWrite
 			}

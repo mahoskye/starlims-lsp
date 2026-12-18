@@ -122,6 +122,8 @@ func TestByteOrderMarkChangesNoAnswer(t *testing.T) {
 		"plain.ds":      "SELECT sample_id\nFROM samples\n",
 		"script.ssl":    ":PROCEDURE Demo;\n\t:RETURN 1;\n:ENDPROC;\n",
 		"wrong.ssl":     ":PROCEDURE Demo;\n\t:RETURN 1 and 2;\n:ENDPROC;\n",
+		// Findings on the line the mark is on keep their columns.
+		"wrong.ds": ":PARAMETERS nLab := 1, sDay;\nSELECT a FROM t WHERE l = @nLab AND d = @sDay AND x = @nOther\n",
 	} {
 		plain := runValidateCLI(t, "", writeFile(t, dir, "plain/"+name, text))
 		marked := runValidateCLI(t, "", writeFile(t, dir, "marked/"+name, mark+text))

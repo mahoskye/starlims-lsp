@@ -32,6 +32,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `class_or_script` | :CLASS must be the file's first significant statement | error | authoritative | active | [diag.class_or_script](../../catalog/diagnostics/class_or_script.md) |
 | `code_block_comparison` | Code blocks compared with = or == | warning | authoritative | active | [diag.code_block_comparison](../../catalog/diagnostics/code_block_comparison.md) |
 | `code_block_structure` | Code block literal without a bound variable | error | authoritative | active | [diag.code_block_structure](../../catalog/diagnostics/code_block_structure.md) |
+| `comment_runs_into_code` | Comment with no ';' of its own runs into the statement below it | warning | tool | active | [diag.comment_runs_into_code](../../catalog/diagnostics/comment_runs_into_code.md) |
 | `comment_swallows_code` | Comment runs past its '*/' and swallows the next statement | warning | authoritative | active | [diag.comment_swallows_code](../../catalog/diagnostics/comment_swallows_code.md) |
 | `comment_termination` | Comment missing its semicolon terminator | error | authoritative | active | [diag.comment_termination](../../catalog/diagnostics/comment_termination.md) |
 | `comment_text_after_terminator` | Comment terminated earlier than its layout suggests | error | authoritative | active | [diag.comment_text_after_terminator](../../catalog/diagnostics/comment_text_after_terminator.md) |
@@ -40,10 +41,11 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `constructor_return_value` | :RETURN with a value inside a Constructor | error | authoritative | active | [diag.constructor_return_value](../../catalog/diagnostics/constructor_return_value.md) |
 | `createudobject_builtin_misuse` | CreateUdObject used to construct a built-in SSL class | error | authoritative | active | [diag.createudobject_builtin_misuse](../../catalog/diagnostics/createudobject_builtin_misuse.md) |
 | `datasource_default_required` | Data source parameter missing its inline default | error | authoritative | active | [diag.datasource_default_required](../../catalog/diagnostics/datasource_default_required.md) |
+| `datasource_repeated_parameters` | Second :PARAMETERS statement in a SQL data source | error | tool | active | [diag.datasource_repeated_parameters](../../catalog/diagnostics/datasource_repeated_parameters.md) |
 | `datasource_sql_question_placeholder` | ?name? marker in a SQL data source | error | authoritative | active | [diag.datasource_sql_question_placeholder](../../catalog/diagnostics/datasource_sql_question_placeholder.md) |
 | `datasource_sql_semicolon` | Bare statement separator in a SQL data-source body | error | authoritative | active | [diag.datasource_sql_semicolon](../../catalog/diagnostics/datasource_sql_semicolon.md) |
 | `datasource_undeclared_placeholder` | Undeclared @name placeholder in a SQL data-source body | warning | authoritative | active | [diag.datasource_undeclared_placeholder](../../catalog/diagnostics/datasource_undeclared_placeholder.md) |
-| `declare_initializer` | :DECLARE with inline initializer | error | authoritative | active | [diag.declare_initializer](../../catalog/diagnostics/declare_initializer.md) |
+| `declare_initializer` | :DECLARE or :PUBLIC with inline initializer | error | authoritative | active | [diag.declare_initializer](../../catalog/diagnostics/declare_initializer.md) |
 | `default_after_parameters` | :DEFAULT must immediately follow :PARAMETERS | error | authoritative | active | [diag.default_after_parameters](../../catalog/diagnostics/default_after_parameters.md) |
 | `default_on_declare_line` | :DEFAULT on a name that is not a parameter | error | authoritative | active | [diag.default_on_declare_line](../../catalog/diagnostics/default_on_declare_line.md) |
 | `deprecated_keyword` | Legacy keyword discouraged in new code | warning | advisory | active | [diag.deprecated_keyword](../../catalog/diagnostics/deprecated_keyword.md) |
@@ -101,6 +103,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `mismatched_block_end` | Block end keyword does not match the open block | error | tool | active | [diag.mismatched_block_end](../../catalog/diagnostics/mismatched_block_end.md) |
 | `mismatched_delimiter` | Closing delimiter does not match the open one | error | tool | active | [diag.mismatched_delimiter](../../catalog/diagnostics/mismatched_delimiter.md) |
 | `missing_otherwise` | BEGINCASE without an OTHERWISE clause | hint | advisory | active | [diag.missing_otherwise](../../catalog/diagnostics/missing_otherwise.md) |
+| `missing_semicolon` | Last statement of the file has no semicolon | error | tool | active | [diag.missing_semicolon](../../catalog/diagnostics/missing_semicolon.md) |
 | `mixed_error_handling_families` | Legacy :ERROR/:RESUME mixed with :TRY/:CATCH in one procedure | warning | style_only | active | [diag.mixed_error_handling_families](../../catalog/diagnostics/mixed_error_handling_families.md) |
 | `mixed_type_operator` | Mixed operand types in a '+' operation | warning | authoritative | active | [diag.mixed_type_operator](../../catalog/diagnostics/mixed_type_operator.md) |
 | `named_sql_param_unsupported` | Named SQL parameter used with a positional-only function | error | tool | active | [diag.named_sql_param_unsupported](../../catalog/diagnostics/named_sql_param_unsupported.md) |
@@ -157,6 +160,8 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `unicode_literal_prefix` | N'...' Unicode literal prefix in embedded SQL | info | style_only | active | [diag.unicode_literal_prefix](../../catalog/diagnostics/unicode_literal_prefix.md) |
 | `unjustified_collate` | COLLATE in embedded SQL without a justification comment | info | style_only | active | [diag.unjustified_collate](../../catalog/diagnostics/unjustified_collate.md) |
 | `unknown_keyword` | Unknown colon-prefixed keyword | warning | tool | active | [diag.unknown_keyword](../../catalog/diagnostics/unknown_keyword.md) |
+| `unknown_method` | Me or Base calls a method that is not there | error | tool | active | [diag.unknown_method](../../catalog/diagnostics/unknown_method.md) |
+| `unknown_procedure` | Call to a procedure the workspace does not have | warning | tool | active | [diag.unknown_procedure](../../catalog/diagnostics/unknown_procedure.md) |
 | `unknown_token` | Unknown token | error | tool | active | [diag.unknown_token](../../catalog/diagnostics/unknown_token.md) |
 | `unmatched_block_end` | Block-end keyword with no open block | error | tool | active | [diag.unmatched_block_end](../../catalog/diagnostics/unmatched_block_end.md) |
 | `unmatched_delimiter` | Closing delimiter with nothing open | error | tool | active | [diag.unmatched_delimiter](../../catalog/diagnostics/unmatched_delimiter.md) |

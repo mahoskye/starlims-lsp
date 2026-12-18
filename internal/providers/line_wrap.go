@@ -36,7 +36,7 @@ func wrapLongLines(text string, opts FormattingOptions) string {
 		return text
 	}
 
-	tokens := lexer.NewLexer(text).Tokenize()
+	tokens := formatLex(text)
 	lines := strings.Split(text, "\n")
 
 	// Lines the parser cannot accept stay as written (issue #351).

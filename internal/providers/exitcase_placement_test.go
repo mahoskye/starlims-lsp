@@ -114,3 +114,30 @@ func TestExitCaseValidForms(t *testing.T) {
 		}
 	}
 }
+
+// [spec diag.exitcase_last_in_branch] While a :BEGINCASE is being typed the
+// file ends directly after `:EXITCASE;`. The end of the text is not a
+// statement, so nothing stands after the :EXITCASE (QA round before v0.36).
+func TestExitCaseLastInBranch_EndOfFileIsNotAStatement(t *testing.T) {
+	head := ":PROCEDURE Demo;\n:PARAMETERS nX;\n:BEGINCASE;\n:CASE nX == 1;\n"
+	for _, tail := range []string{
+		":EXITCASE;",
+		":EXITCASE;\n",
+		":EXITCASE;\r\n",
+		"\t:EXITCASE;\n\t",
+		":EXITCASE;\n/* then the next branch;\n",
+		":EXITCASE;\n:OTHERWISE;\n:EXITCASE;",
+		":EXITCASE",
+	} {
+		if got := exitCasePlacementLines(t, head+tail); len(got) != 0 {
+			t.Errorf("%q: got lines %v, want none", tail, got)
+		}
+	}
+	// A statement after it is still reported when the file ends there.
+	if got := exitCasePlacementLines(t, head+":EXITCASE;\nnX := 2;"); len(got) != 1 || got[0] != 6 {
+		t.Errorf("statement at the end of the file: got lines %v, want [6]", got)
+	}
+	if got := exitCasePlacementLines(t, head+":EXITCASE;\nnX"); len(got) != 1 || got[0] != 6 {
+		t.Errorf("half-typed statement at the end of the file: got lines %v, want [6]", got)
+	}
+}

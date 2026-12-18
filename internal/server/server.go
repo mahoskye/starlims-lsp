@@ -148,8 +148,12 @@ type SSLServer struct {
 	handler         protocol.Handler
 	settings        Settings
 	documentVersion map[string]int
-	workspaceIndex  *WorkspaceIndex
-	rootURIs        []string
+	// clientURIs holds, for each open document the client opened under
+	// another spelling of its address than the canonical one, that
+	// spelling (client_spelling.go).
+	clientURIs     map[string]string
+	workspaceIndex *WorkspaceIndex
+	rootURIs       []string
 
 	// mu serializes message handling (WrapperHandler.Handle) with the one
 	// background task that reads the same state, scheduleRefresh.
@@ -164,7 +168,10 @@ type SSLServer struct {
 	// watchFiles records that the client accepts a file watcher
 	// registered after startup.
 	watchFiles bool
-	shutdown   bool
+	// inlayHintRefresh records that the client takes
+	// workspace/inlayHint/refresh.
+	inlayHintRefresh bool
+	shutdown         bool
 	// exitedEarly records an `exit` with no `shutdown` before it.
 	exitedEarly bool
 }
@@ -417,6 +424,7 @@ func (s *SSLServer) handleDidOpen(context *glsp.Context, params *protocol.DidOpe
 
 	s.documents.SetDocument(uri, content, version)
 	s.documentVersion[uri] = version
+	s.rememberSpelling(uri, params.TextDocument.URI)
 
 	// Validate
 	s.validateDocument(context, uri)
@@ -429,8 +437,9 @@ func (s *SSLServer) handleDidChange(context *glsp.Context, params *protocol.DidC
 	uri := canonicalURI(params.TextDocument.URI)
 	version := int(params.TextDocument.Version)
 
-	// Get current content
-	content, ok := s.documents.GetDocument(uri)
+	// Get current content, as the client holds it: its ranges count a
+	// byte-order mark it kept.
+	content, ok := s.documents.ClientText(uri)
 	if !ok {
 		return nil
 	}
@@ -450,6 +459,14 @@ func (s *SSLServer) handleDidChange(context *glsp.Context, params *protocol.DidC
 	// Validate
 	s.validateDocument(context, uri)
 
+	// What other open documents take from this one is read from its
+	// buffer, as definition reads it: their problems follow the edit, not
+	// the next save (feature.diagnostics_pipeline A49). A document whose
+	// inputs did not change is not published again.
+	if s.workspaceIndex != nil {
+		s.scheduleRefresh()
+	}
+
 	return nil
 }
 
@@ -466,6 +483,9 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 		URI:         uri,
 		Diagnostics: []protocol.Diagnostic{},
 	})
+	// That went out under the client's spelling. From here on the file is
+	// one the client does not hold, and is named as the server names it.
+	delete(s.clientURIs, uri)
 
 	// Re-index from disk so the workspace index has the latest saved content
 	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
@@ -502,6 +522,11 @@ func (s *SSLServer) handleDidChangeWatchedFiles(context *glsp.Context, params *p
 			// Copies under dot-directories or outside the workspace are
 			// never indexed (issue #255).
 			if !s.workspaceIndex.Indexable(uri) {
+				// A folder, when the client reports a new one as one
+				// event: its files are the ones created.
+				if event.Type == protocol.FileChangeTypeCreated {
+					s.workspaceIndex.IndexFolderAsync(uri, s.documents.OpenURIs())
+				}
 				continue
 			}
 			// Skip if file is currently open (open document is more
@@ -521,9 +546,20 @@ func (s *SSLServer) handleDidChangeWatchedFiles(context *glsp.Context, params *p
 
 // handleDidChangeConfiguration handles configuration changes.
 func (s *SSLServer) handleDidChangeConfiguration(context *glsp.Context, params *protocol.DidChangeConfigurationParams) error {
+	hintsBefore := s.settings.InlayHints
+
 	// Parse settings from client
 	if params.Settings != nil {
 		s.applySettings(params.Settings)
+	}
+
+	// The hints an editor shows were computed under the old settings, and
+	// nothing in the document changed to make it ask again: ask it to. The
+	// request waits for the client's answer, which only the goroutine that
+	// called this handler can read, so it leaves on its own (as the watcher
+	// registration does in handleInitialized).
+	if s.inlayHintRefresh && s.settings.InlayHints != hintsBefore {
+		go context.Call(MethodWorkspaceInlayHintRefresh, nil, nil)
 	}
 
 	// Re-validate all documents
@@ -608,7 +644,9 @@ func (s *SSLServer) applySettings(settings interface{}) {
 		applyOptional(&s.settings.Diagnostics.MaxScriptCodeLines, diagnostics.MaxScriptCodeLines)
 		applyOptional(&s.settings.Diagnostics.MaxScriptProcedures, diagnostics.MaxScriptProcedures)
 		applyOptional(&s.settings.Diagnostics.MaxScriptBytes, diagnostics.MaxScriptBytes)
-		applyOptional(&s.settings.Diagnostics.RuleOverrides, diagnostics.Rules)
+		if diagnostics.Rules != nil {
+			s.settings.Diagnostics.RuleOverrides = keptSeverities(s.settings.Diagnostics.RuleOverrides, *diagnostics.Rules)
+		}
 		applyOptional(&s.settings.EndpointPatterns, diagnostics.EndpointPatterns)
 	}
 
@@ -720,6 +758,7 @@ func (s *SSLServer) diagnosticsWith(uri, content string, cache *DocumentCache, i
 	opts.IsEndpointFile = isEndpointFile(uri, content, s.settings.EndpointPatterns)
 	opts.IncludeDeclaredVariables, opts.IncludesResolved = inputs.includeDeclared, inputs.includesResolved
 	opts.ClassFileDispatchTargets = inputs.classTargets
+	opts.ReachedProcedures, opts.WorkspaceCalls = inputs.reached, inputs.calls
 
 	// Data-source documents route through the text path, which owns the
 	// SQL-mode handling: plain SQL gets no SSL diagnostics at all
@@ -762,7 +801,7 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	diagnostics = capDiagnostics(diagnostics, s.settings.MaxNumberOfProblems)
 
 	// Convert to protocol diagnostics, ranges in UTF-16 units (issue #307).
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	protocolDiags := make([]protocol.Diagnostic, 0, len(diagnostics))
 	for _, d := range diagnostics {
 		protocolDiags = append(protocolDiags, toProtocolDiagnostic(m, d))
@@ -828,19 +867,23 @@ func applyChange(content string, change protocol.TextDocumentContentChangeEvent)
 // positionOffset converts an LSP position (0-based line, UTF-16 column) to
 // a byte offset into content. A line past the end clamps to the end of
 // content; a column past the end of its line clamps to the line end (before
-// the newline, LF or CRLF), as the LSP specification directs.
+// the newline), as the LSP specification directs. A line ends with LF,
+// with CR LF, or with CR alone.
 func positionOffset(content string, line, character int) int {
 	offset := 0
 	for i := 0; i < line; i++ {
-		nl := strings.IndexByte(content[offset:], '\n')
+		nl := strings.IndexAny(content[offset:], "\r\n")
 		if nl < 0 {
 			return len(content)
 		}
 		offset += nl + 1
+		if content[offset-1] == '\r' && offset < len(content) && content[offset] == '\n' {
+			offset++
+		}
 	}
 	units := 0
 	for i, r := range content[offset:] {
-		if r == '\n' || units >= character || strings.HasPrefix(content[offset+i:], "\r\n") {
+		if r == '\n' || r == '\r' || units >= character {
 			return offset + i
 		}
 		if r >= 0x10000 {

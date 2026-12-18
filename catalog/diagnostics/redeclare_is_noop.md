@@ -32,6 +32,14 @@ history:
       A list that is missing its `;` ends where unexpected_token reports it
       broken. The rule read on to the next `;` and reported the first name
       of the next statement as declared twice, on its own line.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A name in a default is a use. `:PARAMETERS nLab := 1, nNext := nLab
+      + 1;` in a data source reported `nLab` as declared twice; the SSL
+      runner's data source builder, built from the compiler's source,
+      reads the default as the expression it is.
+      Found by an independent checker; the same in v0.35.0.
 issues: []
 ---
 
@@ -54,6 +62,9 @@ It must NOT flag:
   level (procedure scopes start empty);
 - assignments to an already-declared variable — only identifiers inside
   `:DECLARE`/`:PARAMETERS` statements are examined;
+- a name in a default or an initializer (`:PARAMETERS nLab := 1, nNext
+  := nLab + 1;` in a data source): from a `:=` to the next comma outside
+  brackets the names are uses;
 - the statement after a list that is missing its `;` (`:DECLARE nCount,
   nTotal` and then `nCount := 1;`). The list ends where a `,` or `;` was
   due, or at the next keyword; `unexpected_token` reports the missing

@@ -327,6 +327,10 @@ func formatContent(content string, opts providers.FormattingOptions, dataSource 
 		return content
 	}
 
+	// A line that ends with CR alone is a line, and the output has LF
+	// there. Inside a string or a :REGION body the CR is part of a value
+	// and stays (feature.formatting A10).
+	content = providers.KeepValueLineEnds(content)
 	edits := providers.FormatDocument(content, opts)
 	if len(edits) > 0 {
 		return edits[0].NewText

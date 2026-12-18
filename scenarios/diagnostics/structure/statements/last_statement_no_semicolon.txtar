@@ -1,0 +1,19 @@
+The last statement of the file has no `;`. The compiler refuses the file,
+and `missing_semicolon` reports it on the statement's last token, after
+which the `;` belongs. Formatting ends the statement, as it does every
+other (formatting semicolon_enforcement).
+-- input.ssl --
+:PROCEDURE Total;
+	:PARAMETERS nA, nB;
+	:RETURN nA + nB;
+:ENDPROC
+-- format --
+:PROCEDURE Total;
+	:PARAMETERS nA, nB;
+
+	:RETURN nA + nB;
+:ENDPROC;
+-- diagnostics --
+4:1-4:9 error missing_semicolon: Missing ';' - the last statement of the file is not ended
+-- diagnostics [--strict --info] --
+4:1-4:9 error missing_semicolon: Missing ';' - the last statement of the file is not ended

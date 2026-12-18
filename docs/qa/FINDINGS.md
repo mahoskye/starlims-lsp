@@ -18,8 +18,8 @@ before it was written down. Two `P1` were mended in the round: a class field
 renamed from its `:DECLARE` changed the declaration only (rename A34), and
 formatting rewrote an English message that starts with a SQL verb as SQL
 (formatting A17: a string is read for SQL only where a SQL function takes
-it, unless `ssl.format.sql.detectSQLStrings` is turned on). One is open,
-because the maintainer has to choose first.
+it, unless `ssl.format.sql.detectSQLStrings` is turned on). A third was mended
+after the round, below.
 
 The nine `P2` of the round were mended after it, each with a test and a
 break: mixed line endings after formatting (formatting A10), Format
@@ -45,147 +45,277 @@ or `ExecFunction` target named the saved file's parameters while
 definition followed the open buffer (cross-file A29). What it found that
 was there before the mends is below, marked *checker 4*.
 
+The `P1` and the two `P2` that were open after that are mended too, each
+with a test and a break. What the language does with each shape was asked
+of the SSL runner built from the compiler's source, with SSL written for
+the question; the earlier Designer runs hold nothing on any of the three.
+
+- **The rules look inside a code block** (diagnostics pipeline A39, code
+  actions A15). The finding named three rules; 35 of 37 mistakes tried
+  were reported in a statement and not in a block. The runner refuses
+  `and`, `.Name` and a direct call in a block as it does in a statement.
+  The rules that can judge an expression by itself now judge a block's
+  body, and a body that is not one expression is an `unexpected_token`.
+  Chosen with it: no fix edits the text of a block, and a finding on an
+  inner line of a block over several lines is offered the whole-file
+  Suppress.
+- **`:PUBLIC a := 1;` is a `declare_initializer`.** The runner refuses it
+  with the error it gives `:DECLARE a := 1;`.
+- **A `/* ... */` comment among a SQL data source's header statements is
+  transparent** (diagnostics pipeline A38, cross-file A29). The runner's
+  data source builder takes comments out before it reads the directives,
+  and gives the same parameters and SQL with the comment as without.
+
+A fifth checker, not told what the mends were for, tried the three. What
+it found was mended with them: the fix for `trailing_skip_commas` edited
+the text of a block and took a comment with it; after a comment holding a
+character longer than one byte, every position on a data source's header
+line was late, and the keyword fix wrote over the wrong text (there before
+the mend for a comment at the top of the file); a comment before
+`:PARAMETERS` on its line, two comments on a line, a comment in the list
+of a second statement on a line and a `--` comment in the list still hid
+the parameters; the rules for SQL strings, literal types, `Me` and `Base`,
+delimiters and unreadable tokens were not among those run on a block; and
+every block cost a pass over the whole file. Its pairs led to one more: a
+code block that never closes read the rest of the file as its body and
+got no problem at all, the known gap of `unclosed_delimiter`, now
+reported on the block's `{`. What is still open from it is below, marked
+*checker 5*.
+
+A sixth checker then tried the reworked header reading and the block
+rules. Mended with them: a comment over lines that opens after another on
+its line still hid `:PARAMETERS`; a never-closed block came with the
+`:PROCEDURE` and the `(` around it reported as unclosed too, and with
+`code_block_structure` while `{|` was being typed; and a brace in a
+comment inside a block counted for the block's end, where the runner
+evaluates `{|q| /* a } brace; q + 1}` and `{|q| /* a { brace; q + 1}`
+alike. It also found one that was there before the round: in a SQL data
+source with a `/* ... */` comment in its header, rename changed a
+parameter's `@name` in the SQL and left its declaration, or the other way
+round. Rename, references, hover and definition read the file as SSL,
+where a comment runs to the next `;`. Reading the cause showed two more of
+its kind: a comment in the SQL hid the placeholders after it, and a column
+spelled like the parameter was renamed with it. The four now read the
+header as the diagnostics do and, of the SQL, the `@name` placeholders
+alone (rename A35, references A28).
+
+A seventh checker tried that reading on 77 data source shapes at every
+position. Mended with it: the bare value of a builder directive spelled
+like a parameter (`:TABLENAME := nLab;`) was renamed with the parameter; a
+new name that was already an `@name` of the SQL was taken from the
+declaration and refused from the placeholder (rename A36); and document
+highlight marked less than references listed (document highlight A9). The
+runner settled two of its questions: of two `:PARAMETERS` statements it
+reads the first and sends the second to the database as SQL, and a default
+may name an earlier parameter (`nNext := nLab + 1` becomes
+`:DEFAULT nNext, nLab + 1;`). What is open from it is below, marked
+*checker 7*.
+
+It also found one that was there before the round, for every kind of
+file: a byte-order mark kept in an open document. A client that sends
+U+FEFF as the first character of the text counts it, and the server gave
+it no place, so every answer on the first line was one place to the left
+and rename wrote over the character before the name
+(`:PARAMETERS sDay,zNewb;`). The server now holds white space where the
+client holds the mark, so every feature names the client's positions, and
+no edit starts before the mark (pipeline A40, rename A37). Checked over a
+real connection: 7,191 requests on eight documents, each asked with and
+without the mark, at every position.
+
+A fourth independent check (*checker 8*), of marked documents alone and
+not told what was changed, found no P1: about 4,400 positions on 85
+files against the same text without the mark, 1,327 random ranges, and
+480 change steps in which the server's text never left the client's. It
+found one P2, mended: the outline, a jump to a script, the call graph and
+a problem that covers the file still named the place before the mark,
+where typing pushes the mark into the file, and with the caret there
+nothing answered. The server now names the place after the mark and
+answers at the place before it as at the place after. A range of lines
+from the first also lost that line's indentation with the mark in front;
+mended with it. What is open from it is below.
+
+Everything that was open after that, one `P2`, 31 `P3` and 16 requests,
+was then gone through in one pass. Each mend has a test that failed
+before it, a criterion or a rule entry in the catalog, a break in
+`dev/breaks/breaks.go` and a line in the changelog, and was done again
+against the built server. What the language does with a shape was asked
+of the SSL runner, with SSL written for the question.
+
+- **Mended:** the `P2` (the rules that read the file around a code block
+  now report inside it, pipeline A41), 30 of the `P3` and 14 of the
+  requests. The changelog lists them one by one.
+- **New rules, from the requests.** `missing_semicolon` and
+  `datasource_repeated_parameters` (errors), `comment_runs_into_code`
+  (warning), `unknown_method` (error) and `unknown_procedure` (warning).
+  The last two answer "no rule reports a call to something that is not
+  there". The runner refuses a class that calls `Me:Nope()`, and a script
+  with `DoProc("Nope")` and no such procedure; a missing procedure of
+  another script and a missing method of another object fail when the
+  line runs. Only a class that inherits and includes nothing gets the
+  error: with the production corpus as the workspace, three classes with
+  a parent call a method no file declares, and whether those compile in
+  STARLIMS is not known. Everything read from other files is a warning.
+- **Classes in navigation** (definition A27-A31, hover A33-A35,
+  references A32-A34, highlight A12, completion A28). Definition, hover
+  and references follow `Me:Name()`, `Base:Name()`, a method called on an
+  object whose class the code settles, a class name after `:INHERIT` and
+  in `CreateUdObject`, and a field to its `:DECLARE`; completion after
+  such an object offers the class's members. A step is taken only to
+  exactly one class file. Rename is as it was: asked at every position of
+  a four-file class workspace before and after, the answers are the same.
+- **Checked again by two independent checkers,** who were not told what
+  had changed: one on problems, fixes, formatting, data sources and the
+  command line, one on navigation, completion, rename, files that change
+  and classes. What they found in this pass's own work is mended, each
+  with a test that fails without the mend:
+  - a member call with white space or a line break at its colon
+    (`Me: Nope()`, `oRule` then `:Chek()` on the next line) was no call to
+    the rules for missing methods, navigation, the call graph or
+    completion (call graph A24, completion A21); the runner runs it as
+    the call written together;
+  - a variable that another procedure assigns without declaring it, or a
+    `:PUBLIC` one, was taken to hold the class its own procedure made,
+    and `unknown_procedure` reported a method that the runner finds
+    (call graph A20);
+  - the problems of an open file did not follow an unsaved edit of
+    another (pipeline A49);
+  - `--validate` put a finding on the first line of a data source with a
+    byte-order mark one column too far (CLI A20);
+  - a rule given a misspelled severity went back to its default
+    (pipeline A36);
+  - `missing_semicolon` passed over an `:INCLUDE` or `:INHERIT` path at
+    the end of the file, and a data source header statement with no `;`
+    above another header statement (pipeline A43).
+- **Not reproduced:** the whole-file Suppress fix writing before a
+  byte-order mark. The mark's mend (pipeline A40) took it away.
+- **Left as it is, with the reason:**
+  - A file that came with CR LF keeps it inside a string over several
+    lines. The break is part of the string's value (formatting A10).
+  - Renaming a data source's parameter does not edit its callers. There
+    is nothing to edit: the runner binds the values of `RunDS` by
+    position, and a `{"name", value}` pair is one array value (rename
+    A41).
+  - A field that is not there, and a class or a script that is not in the
+    workspace, get no report. A property can be added while the code runs,
+    by an assignment or `AddProperty`, and a project often holds one part
+    of a system.
+
 ### P1
 
-- **The always-on rules do not look inside a code block.**
-  `fnA := {|n| n > 1 and n < 5};`, `{|o| o.Name}` and `{|n| Helper(n, 1)}`
-  get no problem; the same `and`, `.Name` and `Helper(1, 1)` in a statement
-  are errors (`bare_logical_operator`, `dot_property_access`,
-  `direct_procedure_call`). *Should:* the three rules name no exemption for
-  code blocks, as `nested_iif` and others do. *Seen by:* server. *Not seen:*
-  STARLIMS refusing them in a block. *Where:* the rules read lexer tokens and
-  a block is one token. *To choose:* whether a block's text is in the rules'
-  reach, and whether a fix may then edit it (Fix All is tested never to).
+None open.
 
 ### P2
 
-- **`:PUBLIC a := 1;` gets no problem.** Nor does `:PUBLIC a, b := 1, c;`.
-  `:DECLARE a := 1;` gets `declare_initializer`, and `:PUBLIC a = 1;` and
-  `:PUBLIC a b;` get `unexpected_token`. *Should:* unexpected_token leaves
-  a `:=` in a list "to the rule that names them" (`declare_initializer`,
-  `inline_default_outside_datasource`), and neither names `:PUBLIC`.
-  *Seen by:* `--validate` (checker 4). *Not seen:* what STARLIMS does with
-  it.
-- **In a SQL data source, a `/* ... */` comment between or after the
-  directives hides `:PARAMETERS`.** `:DSN := LIMS;` / `/* note */` /
-  `:PARAMETERS sDay := "";` gives "No parameters" on hover, definition on
-  line 0, and `--validate` reports `datasource_sql_semicolon` at the `;`
-  of `:PARAMETERS` and each `@name` as undeclared. So does the comment
-  after `:DSN := LIMS;` on its line. The same with `/* note;` or `--`, and
-  the comment at the top of the file, are read rightly (cross-file A29
-  names that order). *Seen by:* server (checker 4). *Not seen:* a data
-  source written so, or STARLIMS taking one.
+- **A data source in SSL with two `:PARAMETERS` statements that both give
+  defaults gets no problem;** the runner refuses it through `RunDS`
+  ("Expected ;, found :="). One rank lower for input nobody writes by
+  accident. As in the last release. *Seen by:* `--validate`, runner
+  (checker).
 
 ### P3
 
-- **Signature help inside a code block answers for the call around the
-  block.** In `AEval(aRows, {|x| SubStr(x[1, 2], 3)})` the cursor in
-  `SubStr` gets `AEval`, parameter 1; in `fn := {|x| SubStr(x, 1)};` it
-  gets nothing. *Should:* signature help, "the innermost enclosing call's
-  signature MUST be shown". A block is one token, as in the `P1` above.
-  *Seen by:* server (checker 4).
-- **A file whose line ends are CR alone is not read as lines.**
-  `--format` leaves the CR inside a comment and joins the comment to the
-  statement before it; over LSP lines are counted by LF only, so a client
-  that takes CR as a line end gets ranges one line short. *Should:*
-  formatting, "Output uses LF line endings". *Seen by:* `--format`
-  (checker 4). *Not seen:* an editor that sends such text.
-- **In a document that starts with a byte-order mark, the whole-file
-  Suppress fix writes its comment before the mark,** which then stands in
-  the text as an `unknown_token`. Over LSP only; an editor takes the mark
-  off before it sends the text. *Seen by:* report (checker 4, once).
-- **A rename asked from a comment or a string that spells a procedure
-  renames the procedure,** when the client skips prepare-rename (which
-  answers null there). *Should:* rename A23. *Seen by:* server.
-- **`exitcase_last_in_branch` at the end of a file with nothing after the
-  `:EXITCASE;`,** while a `:BEGINCASE` is being typed. *Seen by:* server.
-- **A missing `;` after an `:IF` or `:WHILE` condition adds a false
-  `assignment_in_condition`** on the next statement. *Seen by:* server.
-- **The outline range of a procedure stops at column 0 of its `:ENDPROC`
-  line.** *Should:* document symbols, "`:PROCEDURE` through `:ENDPROC`".
-  *Seen by:* server.
-- **`ssl/lexicalTokens`: a comment or string with no end stops before the
-  final newline;** `ssl/syntaxTree` runs the same node to the end.
-- **Signature help in a member call answers with the built-in function of
-  the same name** (`sName:Replace("a", `). The catalog is silent.
-- **`oRow:` typed above `sText := "a";` offers `sText` as a property** of
-  the object, until the line is finished. *Should:* completion A3, A6.
-- **A target built by concatenation is drawn as a call to a missing
-  target** (`ExecFunction("Orders.Helpers." + sName)`). *Should:* call
-  graph, "only targets written as a string literal are calls".
-- **A setting value that is misspelled is taken without a word.**
-  `indentStyle: "spaces"` gives tabs; `builtinFunctionCase: "pascalCase"`
-  switches the casing off. A wrong type is reported; the command line
-  refuses the same value.
-- **After an inlay hint setting changes, the server does not ask the editor
-  to fetch hints again.** A new request answers rightly.
-- **Answers use the server's spelling of a file address.** A client that
-  writes `(` or lower-case escapes gets `%28` and upper case back, in edits
-  and in the address problems are published under. *Says otherwise:*
-  cross-file A21, "the URIs in responses are the client's own spelling".
-  VS Code and SSL Studio spell as the server does.
-- **A folder renamed outside the editor and reported as two folders is
-  lost:** the old files go, nothing under the new folder is read. Reported
-  file by file, as SSL Studio does, it follows. *Not seen:* what VS Code
-  sends.
-- **After a string that spans lines, the arguments of a call continued on
-  later lines are indented one tab,** where after a one-line string they
-  are aligned under the call's parenthesis: `sSQL := "select ...` over
-  several lines, then `" + IIf(bAll,` and the two arguments on their own
-  lines. The catalog is silent. *Seen by:* `--format`. Two corpus files
-  have the shape.
-- **`docs/ssl-reference/gotchas.md` calls `:REGION "ReportTemplate";`
-  correct and `--validate` reports it.** One of the two is wrong.
+Found while the others were mended, and not mended.
+
+- **Completion inside a code block answers nothing** (`x := {|y| };` with
+  the caret in the body). The lexer's test for "inside a string" counts a
+  block. *Seen by:* report (the mender of the completion entries).
+- **In a SQL data source whose header follows a `/* ... */` comment,
+  completion offers nothing on the first header line.** Without the
+  comment it offers the header's keywords. *Seen by:* report.
+- **A SQL data source with a banner closed the SSL way and a `/* */`
+  comment in its SQL is reported for the wrong cause:** `/* Orders;` then
+  `:DSN := LIMS;`, `:PARAMETERS nLab := 1;` and
+  `SELECT A /* all */ FROM T` gets `comment_termination` on the comment in
+  the SQL. The file is broken, and in another way: the runner's data
+  source builder takes everything from the banner's `/*` to the first `*/`
+  for one comment, so the header and the `SELECT` are gone and the SQL
+  sent is `FROM T`. Without the comment in the SQL the file is valid and
+  built whole. The `sqlds` snippet writes such a banner. *Should:* one
+  report on the banner that says so. *Seen by:* `--validate`, runner.
+- **Completion with the caret before a kept byte-order mark answers with
+  an edit range that does not hold the caret** (0:1 to 0:1 for a caret at
+  0:0), which the protocol asks for. What an editor does with it was not
+  seen. *Seen by:* report.
+- **Hover answers on the `?` marks of `?sId?`,** where references,
+  definition and highlight answer on the letters of the name only. *Seen
+  by:* report.
+- **`ssl/syntaxTree` gives an `error` node for the SQL of a data source,**
+  where `ssl/lexicalTokens` gives none. *Seen by:* report.
+- **`Me:` completion, and so completion after an object of a class, does
+  not offer the procedures of a script an ancestor includes, of an include
+  of an include, or a private included one,** which definition follows.
+  *Seen by:* report (the mender of class navigation).
+- **A member call inside a code block is not followed** (`{|x|
+  Me:Check(x)}`), and neither is `Me:` in a script that only a class
+  includes. *Seen by:* report.
+- **A bare use of a field's name inside a method is listed with the
+  field's `:DECLARE`** by references and highlight, as before. The runner
+  says a bare name there is not the field ("Variable is undefined"), and
+  `unqualified_field_read` reports it. *Seen by:* report.
+- **The words of an `:INCLUDE` or `:INHERIT` path are read as a
+  variable, field or procedure of the same spelling** by definition,
+  hover, references and highlight (`:INHERIT Gone.Parent;` beside
+  `:DECLARE Parent;`); the references entry says such words never are
+  (its behaviour text). Rename
+  refuses there, so no edit results. As in the last release. *Seen by:*
+  editor (checker).
+- **Prepare rename accepts a script segment of a target
+  (`ExecFunction("Orders.Other")`) and a method of a class named in a
+  dotted target, and rename then answers nothing,** with no reason given
+  (rename A12, A15). As in the last release. *Seen by:* editor (checker).
+- **A `CreateUdObject` inside a code block is not followed** by
+  navigation or the call graph, as the member calls there are not.
+  *Seen by:* editor (checker).
+- **Highlight lists less than references** on a method called on an
+  object, when the same file names the method in a dotted target string.
+  *Seen by:* editor (checker).
+- **Format Selection in a CR LF document returns an edit whose end counts
+  the CR of the last line, and LF line ends in its text.** VS Code
+  normalises line ends and would not show it; reasoned, not seen in an
+  editor. As in the last release. *Seen by:* editor (checker).
+- **A reflow of SQL breaks the line at the `FROM` inside
+  `EXTRACT(YEAR FROM d)`,** and a one-line `exec dbo.Proc ...` is not laid
+  out. Both as in v0.35.0. *Seen by:* report.
 
 ### Requests
 
-The catalog describes each of these, so none is a defect. The first two do
-the harm of a `P1`.
+The catalog describes each of these, so none is a defect.
 
-- **A rename skips a caller it cannot tell apart, without a word.** With
-  `Helpers.ssl` in two folders, renaming `Total` in one leaves
-  `ExecFunction("Orders.Helpers.Total")` as it was, and that call then goes
-  to the other script (rename A11, "skipped silently").
-- **Formatting cuts a call chain in two when the continued member is named
-  like a keyword:** `nPick := oRandom` / `:Next(10);` becomes two
-  statements. The lines carry errors before formatting too
-  (`diag.unknown_keyword` names the shape it cannot tell apart).
-- **With `ssl.format.sql.detectSQLStrings` turned on, a message that
-  starts with a SQL verb can still be rewritten as SQL.** Of 34 long
-  everyday messages, 2 on one line and 5 over two lines; of 38 short ones
-  over two lines, 20. The setting is off by default for this reason, and
-  the catalog says so (fmt.sql_in_strings).
-- **A query held in a variable is not formatted by default,** also when
-  its line runs past the limit: `sSQL := "select ...";` then
-  `SQLExecute(sSQL)`. The server could follow a variable whose only use is
-  the first argument of a SQL function.
-- **A file that came with CR LF keeps it inside a string over several
-  lines,** after formatting too, so such a file still has both kinds. The
-  line break is part of the string's value (formatting A10).
-- **Ctrl+Space directly after the colon of a receiver nothing is known of
-  answers the full set,** with `Me:Method()` items in a class method
-  (completion: "the full set on explicit invocation"). One letter later
-  the answer is no items (completion A21).
-- **A problem on a `:PROCEDURE` line under `/*@private;` can be
-  suppressed for the whole file only** (code actions A14): the line form
-  looks at the line directly below it, where the annotation has to stand.
-- **A bracket string is not a call target.** `DoProc([AddUp])` is not
-  followed, listed or renamed. The code says it is not legal dispatch
-  syntax; no source for that was found.
-- **Going to a procedure in another file lands at column 0,** where
-  references, highlight and rename answer nothing (definition A8 asks for
-  the line only). In the same file the landing is on the name.
-- **Classes are known to the call graph and not to navigation.** Definition,
-  hover and references do not follow `Me:Method()`, `Base:Method()`,
-  `obj:Method()`, `:INHERIT` or a class name, and nothing is offered after
-  an object that came from a class.
-- **With `identifierCase: preserve`, a reflow still upper-cases column
-  names that are SQL words** (`Count`, `Year`, `Level`).
-- **Format Selection does not indent a body pasted flush left** (formatting
-  A16: the first line keeps its place).
-- **No rule reports a call to a procedure, method, field or class that is
-  not there,** nor a comment with no `;` that takes the next statement with
-  it.
+- **A call chain continued on the next line with a member named like a
+  keyword is reported as three errors:** `nPick := oCount` then
+  `:Next(10);`. The runner runs it. Formatting no longer cuts the chain in
+  two (formatting A19), and the lexer still takes the keyword, so that a
+  statement which lost its `;` before a keyword is reported
+  (`diag.unknown_keyword` names the shape as the one it cannot tell
+  apart). No corpus file has it. Giving the lexer the formatter's reading
+  would mend it for every feature. *Seen by:* `--validate`, runner.
+- **`keyword_uppercase` is an error, and the runner accepts `:if`,
+  `:EndIf` and `:Return`.** The rule stands on earlier Designer runs, and
+  the runner disagrees with them; which of the two is right about
+  lower-case keywords is open. *Seen by:* report.
+- **A comment with no `;` that takes a call with it is not reported**
+  (`/* send the feed` then `DoProc("Send");`): `comment_runs_into_code`
+  reports a swallowed keyword or assignment only, since comments that end
+  by naming a call are common. On the corpus the rule as it stands gives 8
+  findings in 8 files.
+- **Rename cannot start from a `?name?` placeholder** (a known gap in
+  `feature.rename`).
+- **An alias without `AS` after a bare column is not taken for SQL** by
+  `detectSQLStrings` (`select o.amount total from orders o`).
+- **`unknown_method` leaves `Me:ToString()` and `Me:clone()` alone,**
+  which the runner refuses in a class: the type reference lists both as
+  members of every object.
+- **In a data source written in SSL, `unexpected_token` is off,** so a
+  header statement that lost its `;` before the next statement passes;
+  the catalog's reason ("their bodies are SQL") holds for SQL data
+  sources only.
+- **`missing_semicolon` offers no fix that writes the `;`,** only
+  Suppress.
+- **A misspelled rule name in `ssl.diagnostics.rules` is ignored without
+  a word on stderr,** where a misspelled value is named.
+- **Explicit completion while a keyword is typed** (`:DECL`) gives items
+  with `insertText ":DECLARE"` and no range; whether an editor then writes
+  `::DECLARE` depends on its word rule. Not seen in an editor.
 
 ### The tests
 
@@ -198,26 +328,40 @@ three-part call in another letter case (the old test passed through the
 unique-procedure fallback;
 `TestResolveDispatch_CaseInsensitive_PathNotOnlyProcedure`).
 
+One weakness of the test client is known and not mended: `testClient.send`
+in `internal/server/server_state_test.go` reads every notification as a
+`publishDiagnostics`, and would fail on a `window/showMessage`.
+
 ### Not checked
 
-- STARLIMS itself: whether code a rule lets through runs there.
 - A real editor. Every answer was read off the wire; what VS Code does with
   it was reasoned, not seen.
 - Hostile input: huge files beyond 7,000 lines, broken bytes, the fuzzers.
 - More than one workspace folder, and `--export-signatures`.
 - The tasks on Windows. The suite ran there from programs built on Linux
-  and passed, all eight packages, with the nine `P2` mended; of the tasks
-  only `--validate` and `--format` were done, on a path with a space and
-  an accent, and on a file with CR LF and one with a byte-order mark.
+  and passed, all eight packages, with everything above mended (one test
+  of the pass built a folder name Windows refuses, and was mended); of the
+  tasks only `--validate` and `--format` were done, on a path with a space
+  and an accent, and on files with CR LF, CR alone, one and two byte-order
+  marks, a class that calls a method it does not have, and a last
+  statement with no `;`.
 - The mends with format settings other than the defaults, and whether a
   client that does not allow for it writes `::RETURN` when the `:RETURN`
   item is accepted after `:RETU` (the item has no text edit).
 - `golangci-lint`, whose installed build is older than the Go this
   repository needs.
-- The production corpus, but for two counts: how many files format
-  differently under the new `detectSQLStrings` default, and under the
-  line-ending and byte-order-mark mends
-  (`docs/reviews/corpus-baseline.md`). No task was done on it.
+- The production corpus, but for counts
+  (`docs/reviews/corpus-baseline.md`): which files format differently and
+  whether formatting moves any between valid and invalid, which get a
+  different list of problems from `--validate`, and what the two rules
+  for missing calls report with the corpus as the server's workspace. No
+  task was done on it.
+- Time and memory on a large workspace, beyond this: the server answered
+  the opening of each of the 6,228 corpus files, with the corpus as its
+  workspace, in 27 seconds together. The index now also keeps what class
+  navigation needs; its size was not measured.
+- The new rules and class navigation in SSL Studio or any other editor.
+  A consumer that lists the diagnostic codes gains five.
 - SSL Studio sends `detectSQLStrings: true` itself (its copy of the
   server's defaults), so the new default does not reach it until that copy
   is changed.
@@ -229,7 +373,9 @@ They are here so that a round does not report them again.
 
 - **A rename does not reach every call.** Calls that come in with
   `:INCLUDE` and methods called through `Me` or on a variable keep the old
-  name ([feature.rename](../../catalog/features/rename.md)).
+  name ([feature.rename](../../catalog/features/rename.md)). References
+  lists the method calls since the round of 2026-12-17; rename does not
+  act on that list yet.
 - **A one-part `DoProc` does not look in included scripts.**
   `DoProc("MaxWalkDays")` in a script that has `:INCLUDE
   DueDates.DueDateConstants` resolves in the same file only, so definition

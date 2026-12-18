@@ -100,6 +100,71 @@ func dataSourceParameterNames(header string) []string {
 	return names
 }
 
+// repeatedParameters returns, for each `:PARAMETERS` statement of a SQL
+// data source's header after the first, the indices of its keyword and of
+// its last token (its `;`, or where the header ends without one).
+func repeatedParameters(tokens []lexer.Token) [][2]int {
+	var out [][2]int
+	seen := false
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i].Type != lexer.TokenKeyword || !strings.EqualFold(tokens[i].Text, ":PARAMETERS") {
+			continue
+		}
+		if !seen {
+			seen = true
+			continue
+		}
+		end := i
+		for j := i + 1; j < len(tokens) && tokens[j].Type != lexer.TokenEOF; j++ {
+			end = j
+			if tokens[j].Type == lexer.TokenPunctuation && tokens[j].Text == ";" {
+				break
+			}
+		}
+		out = append(out, [2]int{i, end})
+		i = end
+	}
+	return out
+}
+
+// checkDataSourceRepeatedParameters reports every `:PARAMETERS` statement
+// of a SQL data source after the first
+// (diag.datasource_repeated_parameters). The data source is built from
+// the first; a later one declares nothing and stays in the text that is
+// sent to the database.
+func checkDataSourceRepeatedParameters(header string) []Diagnostic {
+	tokens := lexer.NewLexer(header).Tokenize()
+	var diagnostics []Diagnostic
+	for _, span := range repeatedParameters(tokens) {
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range:    tokenToRange(tokens[span[0]]),
+			Message:  "A second ':PARAMETERS' statement in a SQL data source. Only the first is read; this one declares nothing and is sent to the database as SQL. Put every parameter in the first statement.",
+			Source:   "ssl-lsp",
+			Code:     CodeDatasourceRepeatedParameters,
+		})
+	}
+	return diagnostics
+}
+
+// blankRepeatedParameters blanks every `:PARAMETERS` statement of header
+// after the first, so that what follows a symbol finds no declaration in
+// it. Every character keeps its place.
+func blankRepeatedParameters(header string) string {
+	tokens := lexer.NewLexer(header).Tokenize()
+	spans := repeatedParameters(tokens)
+	if len(spans) == 0 {
+		return header
+	}
+	out := []byte(header)
+	for _, span := range spans {
+		from, last := tokens[span[0]], tokens[span[1]]
+		to := last.Offset + len(last.Text)
+		copy(out[from.Offset:to], blankText(header[from.Offset:to]))
+	}
+	return string(out)
+}
+
 // DataSourceEntryParameters returns the names and the 1-based line of the
 // :PARAMETERS statement of a SQL-mode data source, and whether content is
 // one. Its header is not SSL to be read statement by statement: a SQL
@@ -141,40 +206,14 @@ func DataSourceEntryParameters(content string) (names []string, line int, sqlMod
 // header); lineOffset shifts positions as in
 // checkDataSourceSQLSemicolons.
 func checkDataSourceUndeclaredPlaceholders(body string, declared []string, lineOffset int) []Diagnostic {
-	var tokens []SQLToken
-	for _, t := range NewSQLLexer(body).Tokenize() {
-		if t.Type == SQLTokenWhitespace {
-			continue
-		}
-		if t.Type == SQLTokenIdentifier && strings.EqualFold(t.Text, "DECLARE") {
-			return nil
-		}
-		tokens = append(tokens, t)
-	}
-
-	adjacent := func(a, b SQLToken) bool {
-		return a.Line == b.Line && a.Column+utf8.RuneCountInString(a.Text) == b.Column
-	}
-	isAt := func(t SQLToken) bool {
-		return t.Type == SQLTokenUnknown && t.Text == "@"
+	placeholders, localVariables := dataSourcePlaceholders(body)
+	if localVariables {
+		return nil
 	}
 
 	var diagnostics []Diagnostic
-	for i, t := range tokens {
-		if !isAt(t) || i+1 >= len(tokens) {
-			continue
-		}
-		name := tokens[i+1]
-		if name.Type != SQLTokenIdentifier && name.Type != SQLTokenFunction && name.Type != SQLTokenKeyword {
-			continue
-		}
-		if !adjacent(t, name) {
-			continue
-		}
-		// @@name is a system function, not a placeholder.
-		if i > 0 && isAt(tokens[i-1]) && adjacent(tokens[i-1], t) {
-			continue
-		}
+	for _, ph := range placeholders {
+		t, name := ph.at, ph.name
 		known := false
 		for _, d := range declared {
 			if strings.EqualFold(d, name.Text) {
@@ -197,6 +236,305 @@ func checkDataSourceUndeclaredPlaceholders(body string, declared []string, lineO
 		})
 	}
 	return diagnostics
+}
+
+// dataSourcePlaceholder is one `@name` in the SQL of a data source.
+type dataSourcePlaceholder struct {
+	at, name SQLToken
+}
+
+// dataSourcePlaceholders lists the `@name` placeholders in the body of a
+// SQL-mode data source, in source order: an `@` with a name right after
+// it, outside a string and a comment. `@@name` is a system function, not a
+// placeholder. localVariables reports a DECLARE in the body: its `@name`s
+// may be the SQL's own variables.
+func dataSourcePlaceholders(body string) (placeholders []dataSourcePlaceholder, localVariables bool) {
+	var tokens []SQLToken
+	for _, t := range NewSQLLexer(body).Tokenize() {
+		if t.Type == SQLTokenWhitespace {
+			continue
+		}
+		if t.Type == SQLTokenIdentifier && strings.EqualFold(t.Text, "DECLARE") {
+			localVariables = true
+		}
+		tokens = append(tokens, t)
+	}
+
+	adjacent := func(a, b SQLToken) bool {
+		return a.Line == b.Line && a.Column+utf8.RuneCountInString(a.Text) == b.Column
+	}
+	isAt := func(t SQLToken) bool {
+		return t.Type == SQLTokenUnknown && t.Text == "@"
+	}
+
+	for i, t := range tokens {
+		if !isAt(t) || i+1 >= len(tokens) {
+			continue
+		}
+		name := tokens[i+1]
+		if name.Type != SQLTokenIdentifier && name.Type != SQLTokenFunction && name.Type != SQLTokenKeyword {
+			continue
+		}
+		if !adjacent(t, name) {
+			continue
+		}
+		// @@name is a system function, not a placeholder.
+		if i > 0 && isAt(tokens[i-1]) && adjacent(tokens[i-1], t) {
+			continue
+		}
+		placeholders = append(placeholders, dataSourcePlaceholder{at: t, name: name})
+	}
+	return placeholders, localVariables
+}
+
+// DataSourceSQLCompletion answers completion at a 1-based line and rune
+// column of a data source. inSQL is false when the place is not in the SQL
+// of a SQL-mode data source, and completion there is SSL's.
+//
+// In the SQL nothing of SSL is offered: a keyword, a function or a snippet
+// of SSL is not SQL, and the server holds no SQL words, tables or columns
+// to offer in their place. The one thing of the file that stands in the
+// SQL is a parameter, as `@name`: directly after such an `@`, and anywhere
+// in the name that follows it, items are the parameters the header
+// declares, and replace is the name written there so far (empty after a
+// bare `@`). An `@` in a string or a comment is text, and `@@name` is a
+// system function (dataSourcePlaceholders).
+//
+// The SQL starts on the first line below the header that holds anything
+// but a line starting with `:`. Such a line is a header statement, or one
+// being typed, wherever it stands: no SQL starts with a colon, and the
+// keyword after it completes as it does in the header.
+func DataSourceSQLCompletion(content string, line, column int) (items []CompletionItem, replace Range, inSQL bool) {
+	header, body := SplitDataSourceHeader(content)
+	if !IsSQLModeDataSourceSplit(content, header, body) {
+		return nil, Range{}, false
+	}
+	// The header is whole lines, so the body starts at a line start.
+	bodyLine := line - strings.Count(header, "\n")
+	lines := strings.Split(body, "\n")
+	if bodyLine < 1 || bodyLine > len(lines) {
+		return nil, Range{}, false
+	}
+	startsStatement := func(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), ":") }
+	first := 0
+	for first < len(lines) && (strings.TrimSpace(lines[first]) == "" || startsStatement(lines[first])) {
+		first++
+	}
+	if bodyLine <= first || startsStatement(lines[bodyLine-1]) {
+		return nil, Range{}, false
+	}
+
+	var tokens []SQLToken
+	for _, t := range NewSQLLexer(body).Tokenize() {
+		if t.Type != SQLTokenWhitespace {
+			tokens = append(tokens, t)
+		}
+	}
+	isAt := func(t SQLToken) bool { return t.Type == SQLTokenUnknown && t.Text == "@" }
+	follows := func(a, b SQLToken) bool {
+		return a.Line == b.Line && a.Column+utf8.RuneCountInString(a.Text) == b.Column
+	}
+	for i, t := range tokens {
+		if !isAt(t) || t.Line != bodyLine {
+			continue
+		}
+		// `@@name` is a system function: neither `@` starts a placeholder.
+		if i > 0 && isAt(tokens[i-1]) && follows(tokens[i-1], t) {
+			continue
+		}
+		start, end := t.Column+1, t.Column+1
+		if i+1 < len(tokens) && follows(t, tokens[i+1]) {
+			switch next := tokens[i+1]; {
+			case isAt(next):
+				continue
+			case next.Type == SQLTokenIdentifier || next.Type == SQLTokenFunction || next.Type == SQLTokenKeyword:
+				end += utf8.RuneCountInString(next.Text)
+			}
+		}
+		if column < start || column > end {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, name := range dataSourceParameterNames(header) {
+			if key := strings.ToLower(name); !seen[key] {
+				seen[key] = true
+				items = append(items, CompletionItem{
+					Label:            name,
+					Kind:             CompletionKindVariable,
+					Detail:           "Data source parameter",
+					Documentation:    "Declared by `:PARAMETERS` in this data source.",
+					InsertText:       name,
+					InsertTextFormat: InsertTextFormatPlainText,
+				})
+			}
+		}
+		return items, Range{
+			Start: Position{Line: line - 1, Character: start - 1},
+			End:   Position{Line: line - 1, Character: end - 1},
+		}, true
+	}
+	return nil, Range{}, true
+}
+
+// DataSourceSymbolText returns the text of a SQL-mode data source as the
+// features that follow a symbol read it: hover, definition, references and
+// rename. The header keeps its statements, with its comments as
+// SplitDataSourceHeader leaves them; of the SQL only the names of the
+// `@name` placeholders stay, and everything else is blank. Read as SSL,
+// that is the :PARAMETERS declarations and their uses and nothing more: a
+// comment hides none of them, and a column or a SQL word spelled like a
+// parameter is not one. Neither is the bare value of a builder directive
+// (`:TABLENAME := nLab;` names a table), which is blank too. Every line keeps its length in characters, so a
+// position in the result is the same position in content. ok is false,
+// and the text is content, when content is not a SQL-mode data source.
+// Callers must already know the document is a data-source file.
+func DataSourceSymbolText(content string) (text string, ok bool) {
+	header, body := SplitDataSourceHeader(content)
+	if !IsSQLModeDataSourceSplit(content, header, body) {
+		return content, false
+	}
+	lines := strings.SplitAfter(body, "\n")
+	blank := make([][]rune, len(lines))
+	for i, line := range lines {
+		runes := []rune(line)
+		for j, r := range runes {
+			if r != '\n' && r != '\r' {
+				runes[j] = ' '
+			}
+		}
+		blank[i] = runes
+	}
+	placeholders, _ := dataSourcePlaceholders(body)
+	for _, ph := range placeholders {
+		line, from := ph.name.Line-1, ph.name.Column-1
+		if line < 0 || line >= len(blank) {
+			continue
+		}
+		for j, r := range []rune(ph.name.Text) {
+			if from+j >= 0 && from+j < len(blank[line]) {
+				blank[line][from+j] = r
+			}
+		}
+	}
+	// The body's first line starts with the place of the header's last
+	// one, when the header ends in the middle of a line.
+	if shared := headerTailWidth(header); shared <= len(blank[0]) {
+		blank[0] = blank[0][shared:]
+	}
+	var out strings.Builder
+	out.WriteString(blankDirectiveValues(blankRepeatedParameters(header)))
+	for _, runes := range blank {
+		out.WriteString(string(runes))
+	}
+	return out.String(), true
+}
+
+// DataSourcePlaceholderColumn returns the column the features that follow a
+// symbol read a cursor from, given at a 1-based line and column of a
+// SQL-mode data source: content is its text and view the text
+// DataSourceSymbolText made of it. On the `@` of a placeholder that is the
+// first letter of its name, since the `@` is part of the placeholder and
+// the view keeps the name alone; anywhere else it is column itself. An `@`
+// that starts no placeholder (`@@ROWCOUNT`, one in a string or a comment)
+// has no name after it in the view.
+func DataSourcePlaceholderColumn(content, view string, line, column int) int {
+	stored, kept := lineRunes(content, line), lineRunes(view, line)
+	i := column - 1
+	if i < 0 || i+1 >= len(stored) || i+1 >= len(kept) {
+		return column
+	}
+	if stored[i] == '@' && kept[i] == ' ' && isIdentifierRune(kept[i+1]) {
+		return column + 1
+	}
+	return column
+}
+
+// lineRunes returns the characters of the 1-based line of text, without
+// its line break.
+func lineRunes(text string, line int) []rune {
+	for ; line > 1; line-- {
+		next := strings.IndexByte(text, '\n')
+		if next < 0 {
+			return nil
+		}
+		text = text[next+1:]
+	}
+	if end := strings.IndexByte(text, '\n'); end >= 0 {
+		text = text[:end]
+	}
+	return []rune(text)
+}
+
+// blankDirectiveValues blanks the bare words in the value of each builder
+// directive of a data source header (`:DSN := LIMS;`,
+// `:INVARIANTDATECOLUMNS := LOGDATE, DUEDATE;`). Every line keeps its
+// length in characters.
+func blankDirectiveValues(header string) string {
+	lines := strings.SplitAfter(header, "\n")
+	var runes [][]rune
+	tokens := lexer.NewLexer(header).Tokenize()
+	for i := 0; i+1 < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.Type != lexer.TokenKeyword {
+			continue
+		}
+		name := strings.ToUpper(strings.TrimPrefix(tok.Text, ":"))
+		if !dataSourceHeaderKeywords[name] || name == "PARAMETERS" {
+			continue
+		}
+		for i++; i < len(tokens); i++ {
+			value := tokens[i]
+			if value.Type == lexer.TokenPunctuation && value.Text == ";" || value.Type == lexer.TokenKeyword {
+				break
+			}
+			if value.Type != lexer.TokenIdentifier || value.Line < 1 || value.Line > len(lines) {
+				continue
+			}
+			if runes == nil {
+				runes = make([][]rune, len(lines))
+				for k, line := range lines {
+					runes[k] = []rune(line)
+				}
+			}
+			line := runes[value.Line-1]
+			for j := value.Column - 1; j < value.Column-1+utf8.RuneCountInString(value.Text) && j < len(line); j++ {
+				if j >= 0 {
+					line[j] = ' '
+				}
+			}
+		}
+		if i < len(tokens) && tokens[i].Type == lexer.TokenKeyword {
+			i-- // a directive with no `;`: the next statement is read in turn
+		}
+	}
+	if runes == nil {
+		return header
+	}
+	var out strings.Builder
+	for _, line := range runes {
+		out.WriteString(string(line))
+	}
+	return out.String()
+}
+
+// DataSourceNameTaken reports whether name is already a name of a
+// SQL-mode data source: one of its :PARAMETERS, or an `@name` in its SQL,
+// declared or not. A parameter renamed to it would become one with it.
+// SSL identifiers and SQL variable names ignore case.
+func DataSourceNameTaken(content, name string) bool {
+	header, body := SplitDataSourceHeader(content)
+	for _, declared := range dataSourceParameterNames(header) {
+		if strings.EqualFold(declared, name) {
+			return true
+		}
+	}
+	placeholders, _ := dataSourcePlaceholders(body)
+	for _, ph := range placeholders {
+		if strings.EqualFold(ph.name.Text, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkDataSourceQuestionPlaceholders reports a `?name?` marker in the

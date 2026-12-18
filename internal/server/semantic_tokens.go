@@ -56,7 +56,7 @@ func (s *SSLServer) semanticTokens(uri string, within *protocol.Range) *protocol
 	opts.IncludeDeclaredVariables, opts.IncludesResolved = (liveResolver{s}).includeClosure(cache.Tokens, uri)
 
 	tokens := providers.GetSemanticTokens(content, cache.Tokens, cache.AST, opts)
-	return &protocol.SemanticTokens{Data: encodeSemanticTokens(tokens, newUTF16Mapper(content), within)}
+	return &protocol.SemanticTokens{Data: encodeSemanticTokens(tokens, s.mapperFor(uri, content), within)}
 }
 
 // encodeSemanticTokens packs tokens into the protocol's five integers per

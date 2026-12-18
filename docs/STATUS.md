@@ -57,5 +57,5 @@ dropped (entry retains the history).
 
 ## Diagnostics
 
-157 rules cataloged: 154 active, 0 draft, 0 planned, 3 removed.
+162 rules cataloged: 159 active, 0 draft, 0 planned, 3 removed.
 Full table: [docs/reference/DIAGNOSTICS.md](reference/DIAGNOSTICS.md).

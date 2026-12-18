@@ -62,7 +62,7 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	if hover := getProcedureHover(word, procedures); hover != nil {
 		return hover
 	}
-	if hover := getVariableHover(word, VisibleVariables(procedures, variables, line)); hover != nil {
+	if hover := getVariableHover(text, word, VisibleVariables(procedures, variables, line)); hover != nil {
 		return hover
 	}
 
@@ -728,26 +728,43 @@ func lookupParamDoc(docs map[string]string, name string) string {
 	return ""
 }
 
-// getVariableHover returns hover information for a variable defined in the document.
-func getVariableHover(word string, variables []parser.VariableInfo) *Hover {
+// getVariableHover returns hover information for a variable defined in the
+// document whose text is text.
+func getVariableHover(text, word string, variables []parser.VariableInfo) *Hover {
 	wordLower := strings.ToLower(word)
 
 	for _, v := range variables {
 		if strings.ToLower(v.Name) == wordLower {
+			kind := fmt.Sprintf("%s variable", v.Scope)
 			if v.Scope == scopeCodeBlock {
-				return &Hover{
-					Contents: fmt.Sprintf("**%s**\n\n*code block parameter*\n\n**Declared at:** Line %d, Column %d",
-						v.Name, v.Line, v.Column),
-				}
+				kind = "code block parameter"
 			}
 			return &Hover{
-				Contents: fmt.Sprintf("**%s**\n\n*%s variable*\n\n**Declared at:** Line %d, Column %d",
-					v.Name, v.Scope, v.Line, v.Column),
+				Contents: fmt.Sprintf("**%s**\n\n*%s*\n\n**Declared at:** Line %d, Column %d",
+					v.Name, kind, v.Line, editorColumn(text, v.Line, v.Column)),
 			}
 		}
 	}
 
 	return nil
+}
+
+// editorColumn returns the column an editor shows for the 1-based line and
+// 1-based character column of text: 1-based, counted in UTF-16 code units,
+// as the positions the server sends are. A character outside the Basic
+// Multilingual Plane earlier on the line takes two columns there, so the
+// column a developer reads is the one go to definition lands on.
+func editorColumn(text string, line, column int) int {
+	wide := 0
+	for i, r := range lineRunes(text, line) {
+		if i >= column-1 {
+			break
+		}
+		if r >= 0x10000 {
+			wide++
+		}
+	}
+	return column + wide
 }
 
 // SQLPlaceholder represents a SQL parameter placeholder.

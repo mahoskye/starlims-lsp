@@ -16,6 +16,11 @@ type fakeResolver struct {
 	dataSource map[string][]ResolvedTarget
 }
 
+// startOfLine is the start of the 0-based line, where a script's entry is.
+func startOfLine(line int) Range {
+	return Range{Start: Position{Line: line}, End: Position{Line: line}}
+}
+
 func (f fakeResolver) ResolveDispatch(target string) []ResolvedTarget {
 	return f.dispatch[strings.ToLower(target)]
 }
@@ -81,7 +86,7 @@ func TestFindDefinitionCrossFile_ThreePartDispatch(t *testing.T) {
 	text := `result := ExecFunction("Cat.Script.Proc", {});`
 	tokens := lexer.NewLexer(text).Tokenize()
 	resolver := fakeResolver{dispatch: map[string][]ResolvedTarget{
-		"cat.script.proc": {{URI: "file:///other.ssl", Line: 7, Kind: ResolvedProcedure}},
+		"cat.script.proc": {{URI: "file:///other.ssl", Range: startOfLine(7), Kind: ResolvedProcedure}},
 	}}
 
 	locs := FindDefinitionCrossFile(text, tokens, 1, 26, "file:///self.ssl", nil, nil, resolver)
@@ -95,7 +100,7 @@ func TestFindDefinitionCrossFile_TwoPartEntryPoint(t *testing.T) {
 	text := `result := ExecFunction("Cat.Script", {});`
 	tokens := lexer.NewLexer(text).Tokenize()
 	resolver := fakeResolver{dispatch: map[string][]ResolvedTarget{
-		"cat.script": {{URI: "file:///other.ssl", Line: 1, Kind: ResolvedScriptEntry}},
+		"cat.script": {{URI: "file:///other.ssl", Range: startOfLine(1), Kind: ResolvedScriptEntry}},
 	}}
 
 	locs := FindDefinitionCrossFile(text, tokens, 1, 26, "file:///self.ssl", nil, nil, resolver)
@@ -107,8 +112,8 @@ func TestFindDefinitionCrossFile_TwoPartEntryPoint(t *testing.T) {
 // [spec feature.definition/A10]
 func TestFindDefinitionCrossFile_IncludeTargets(t *testing.T) {
 	resolver := fakeResolver{include: map[string][]ResolvedTarget{
-		"sharedlib":     {{URI: "file:///lib.ssl", Line: 0, Kind: ResolvedScriptEntry}},
-		"cat.sharedlib": {{URI: "file:///lib.ssl", Line: 0, Kind: ResolvedScriptEntry}},
+		"sharedlib":     {{URI: "file:///lib.ssl", Range: startOfLine(0), Kind: ResolvedScriptEntry}},
+		"cat.sharedlib": {{URI: "file:///lib.ssl", Range: startOfLine(0), Kind: ResolvedScriptEntry}},
 	}}
 
 	for _, text := range []string{
@@ -130,8 +135,8 @@ func TestFindDefinitionCrossFile_AmbiguousMultipleLocations(t *testing.T) {
 	tokens := lexer.NewLexer(text).Tokenize()
 	resolver := fakeResolver{dispatch: map[string][]ResolvedTarget{
 		"helpers.calculatetotal": {
-			{URI: "file:///anchored.srvscr", Line: 4, Kind: ResolvedProcedure},
-			{URI: "file:///flat.ssl", Line: 4, Kind: ResolvedProcedure},
+			{URI: "file:///anchored.srvscr", Range: startOfLine(4), Kind: ResolvedProcedure},
+			{URI: "file:///flat.ssl", Range: startOfLine(4), Kind: ResolvedProcedure},
 		},
 	}}
 
@@ -151,7 +156,7 @@ func TestFindDefinitionCrossFile_CaseInsensitiveTarget(t *testing.T) {
 	// The fake resolver keys lowercase, mirroring the real index's
 	// case-insensitive lookups.
 	resolver := fakeResolver{dispatch: map[string][]ResolvedTarget{
-		"cat.script.proc": {{URI: "file:///other.ssl", Line: 7, Kind: ResolvedProcedure}},
+		"cat.script.proc": {{URI: "file:///other.ssl", Range: startOfLine(7), Kind: ResolvedProcedure}},
 	}}
 
 	locs := FindDefinitionCrossFile(text, tokens, 1, 26, "file:///self.ssl", nil, nil, resolver)
@@ -165,7 +170,7 @@ func TestFindDefinitionCrossFile_CaseInsensitiveTarget(t *testing.T) {
 func TestFindDefinitionCrossFile_TruthfulNull(t *testing.T) {
 	resolver := fakeResolver{dispatch: map[string][]ResolvedTarget{
 		// Deliberately non-empty for a 1-part name: must NOT be consulted.
-		"someproc": {{URI: "file:///other.ssl", Line: 1, Kind: ResolvedProcedure}},
+		"someproc": {{URI: "file:///other.ssl", Range: startOfLine(1), Kind: ResolvedProcedure}},
 	}}
 
 	text := `result := DoProc("SomeProc", {});`
@@ -209,8 +214,8 @@ func TestDataSourceTargetAt(t *testing.T) {
 // [spec feature.definition/A13]
 func TestFindDefinitionCrossFile_RunDSTarget(t *testing.T) {
 	resolver := fakeResolver{dataSource: map[string][]ResolvedTarget{
-		"queries.orders": {{URI: "file:///Orders.ds", Line: 1, Kind: ResolvedScriptEntry}},
-		"inventory":      {{URI: "file:///Inventory.ds", Line: 0, Kind: ResolvedScriptEntry}},
+		"queries.orders": {{URI: "file:///Orders.ds", Range: startOfLine(1), Kind: ResolvedScriptEntry}},
+		"inventory":      {{URI: "file:///Inventory.ds", Range: startOfLine(0), Kind: ResolvedScriptEntry}},
 	}}
 
 	text := `aRows := RunDS("QUERIES.ORDERS", {});`
@@ -446,21 +451,77 @@ sName := "Cat.Script.Proc";
 	}
 }
 
-// Concatenated targets are not extracted as full targets — the walk stops at
-// the first string token, whose partial content never resolves (F8 pin).
+// A first argument built by concatenation is no call the server can
+// follow: the leading literal is a piece of the name, and a piece can be the
+// whole name of another procedure (`"Add" + sSuffix` beside a procedure Add).
+// [spec feature.cross_file_resolution/A30]
 func TestExtractCallSites_ConcatenatedTarget(t *testing.T) {
-	src := `:RETURN DoProc("CAT." + sName);`
-	sites := extractSites(t, src)
-	if len(sites) != 1 || sites[0].Raw != "CAT." {
-		t.Fatalf("expected the leading partial only, got %+v", sites)
+	for _, src := range []string{
+		`:RETURN DoProc("CAT." + sName);`,
+		`:RETURN DoProc("Add" + sSuffix, {1});`,
+		`:RETURN ExecFunction("Cat.Script" + ".Proc", {1});`,
+		`:RETURN ExecFunction([Cat.Script.] + sName);`,
+		`:RETURN RunDS("Cat." + sName);`,
+		`:RETURN DoProc("Add" /* then;+ sSuffix);`,
+		`:RETURN DoProc("Add":Trim());`,
+		`aRows := AEval(aIn, {|x| DoProc("Add" + x)});`,
+	} {
+		if sites := extractSites(t, src); len(sites) != 0 {
+			t.Errorf("%s: got %+v, want no site", src, sites)
+		}
+	}
+	// The literal alone is the target, whatever follows the argument.
+	for _, src := range []string{
+		`:RETURN DoProc("Add");`,
+		`:RETURN DoProc("Add" , {1});`,
+		`:RETURN DoProc("Add" /* one;, {1 + 2});`,
+		"x := DoProc(\"Add\"\n\t, {sA + sB});",
+	} {
+		if sites := extractSites(t, src); len(sites) != 1 || sites[0].Raw != "Add" {
+			t.Errorf("%s: got %+v, want the one site Add", src, sites)
+		}
 	}
 }
 
-func TestExtractCallSites_BracketAndEmptyStringsSkipped(t *testing.T) {
-	src := `:RETURN DoProc([Bracket.Not.Legal]);
-x := ExecFunction("");`
-	if sites := extractSites(t, src); len(sites) != 0 {
-		t.Fatalf("expected no sites for bracket/empty strings, got %+v", sites)
+// A bracket string is a string like the quoted ones, and the runner calls
+// what it names. [spec feature.cross_file_resolution/A30]
+func TestExtractCallSites_BracketStringIsATarget(t *testing.T) {
+	src := `x := DoProc([AddUp], {1});
+y := ExecFunction( [Cat.Script.Proc] );
+z := RunDS([Cat.Été], {9});`
+	sites := extractSites(t, src)
+	if len(sites) != 3 {
+		t.Fatalf("want 3 sites, got %+v", sites)
+	}
+	want := []CallSite{
+		{Kind: CallDispatch, Raw: "AddUp", IsDoProc: true, Range: Range{Start: Position{Line: 0, Character: 13}, End: Position{Line: 0, Character: 18}}},
+		{Kind: CallDispatch, Raw: "Cat.Script.Proc", Range: Range{Start: Position{Line: 1, Character: 20}, End: Position{Line: 1, Character: 35}}},
+		{Kind: CallDataSource, Raw: "Cat.Été", Range: Range{Start: Position{Line: 2, Character: 12}, End: Position{Line: 2, Character: 19}}},
+	}
+	for i := range want {
+		if sites[i] != want[i] {
+			t.Errorf("site %d = %+v, want %+v", i, sites[i], want[i])
+		}
+	}
+	if dt := DispatchTargetAt(lexer.NewLexer(src).Tokenize(), 1, 15); dt == nil || dt.Raw != "AddUp" {
+		t.Errorf("cursor inside [AddUp]: %+v", dt)
+	}
+}
+
+// A string with no content, one that is never closed and one that runs over
+// a line name nothing. [spec feature.cross_file_resolution/A30]
+func TestExtractCallSites_EmptyAndOpenStringsSkipped(t *testing.T) {
+	for _, src := range []string{
+		`x := ExecFunction("");`,
+		`x := DoProc([]);`,
+		`x := DoProc([AddUp`,
+		`x := DoProc([[AddUp]`,
+		`x := DoProc("AddUp`,
+		"x := DoProc([Add\nUp]);",
+	} {
+		if sites := extractSites(t, src); len(sites) != 0 {
+			t.Errorf("%q: got %+v, want no site", src, sites)
+		}
 	}
 }
 

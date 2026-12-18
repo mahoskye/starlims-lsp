@@ -1,0 +1,15 @@
+The SQL starts on the line the header ends on, after a comment. The data
+source is built from the parameters whatever line its SQL starts on, so
+this is a SQL data source (feature.diagnostics_pipeline A42): the header
+keeps its checks, the rest of the line is SQL, and the placeholder that
+no parameter declares is reported at its own columns.
+-- input.ds --
+:PARAMETERS sDay := ""; /* open orders */ SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- format --
+:PARAMETERS sDay := ""; /* open orders */ SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- diagnostics --
+2:38-2:43 warning datasource_undeclared_placeholder: SQL data-source placeholder '@nLab' has no matching :PARAMETERS declaration — it is not substituted and fails when the query executes.
+-- diagnostics [--strict --info] --
+2:38-2:43 warning datasource_undeclared_placeholder: SQL data-source placeholder '@nLab' has no matching :PARAMETERS declaration — it is not substituted and fails when the query executes.

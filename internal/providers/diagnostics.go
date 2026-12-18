@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -123,6 +124,19 @@ type DiagnosticOptions struct {
 	// workspace-less consumers like --validate — disables the check.
 	ClassFileDispatchTargets []string
 
+	// ReachedProcedures is what this document reaches through its
+	// `:INCLUDE` and `:INHERIT` statements, read from the workspace
+	// (diag.unknown_method, diag.unknown_procedure). nil, as in
+	// workspace-less consumers like --validate, leaves unknown_method to
+	// the classes that have neither.
+	ReachedProcedures *ReachedProcedures
+
+	// WorkspaceCalls is what the workspace says of this document's calls
+	// (diag.unknown_procedure). Left empty, as by --validate, the rule
+	// is silent: one file by itself does not show whether a call it
+	// makes can be answered.
+	WorkspaceCalls WorkspaceCalls
+
 	// RuleOverrides maps a diagnostic Code (rule slug) to a severity override.
 	// Recognized values: "off" (drop the diagnostic), "hint", "info",
 	// "warn", "warning", "error". Keys and values are matched
@@ -181,7 +195,11 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 	// A byte-order mark is an encoding marker and takes no column: the
 	// lexer reads past it, and the data-source reading below works on
 	// lines, where a mark before `:PARAMETERS` hid the header and had the
-	// SQL under it checked as SSL (feature.diagnostics_pipeline A14).
+	// SQL under it checked as SSL (feature.diagnostics_pipeline A14). The
+	// first is taken off, so a finding on its line keeps the column it has
+	// in the file without it (feature.cli_contract A20); one that follows
+	// it is blanked (blankLeadingMarks, A46). The server holds a no-break
+	// space where its client keeps a mark, and never sends one here.
 	text = strings.TrimPrefix(text, byteOrderMark)
 
 	// A data-source document whose content is plain SQL gets no SSL
@@ -233,10 +251,12 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 					checkDataSourceBodySQLContent(body, offset),
 					checkDataSourceUndeclaredPlaceholders(body, dataSourceParameterNames(header), offset),
 					checkDataSourceQuestionPlaceholders(body, offset),
+					checkDataSourceRepeatedParameters(header),
 					// The header region, unmasked. The split blanks its
 					// comments and swallows a banner's trailing `;`, so
 					// the SSL pipeline below never sees either.
 					checkDataSourceHeaderSemicolons(text[:len(header)]),
+					checkDataSourceHeaderStatementEnds(header),
 				), opts.RuleOverrides), opts)
 				// The size ceiling measures the whole file, not the header.
 				opts.documentBytes = len(text)
@@ -313,6 +333,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	commentDiags, stranded := checkCommentTermination(tokens, stmtExprs)
 	diagnostics = append(diagnostics, commentDiags...)
 	diagnostics = append(diagnostics, checkCStyleCommentClosers(tokens)...)
+	diagnostics = append(diagnostics, checkCommentRunsIntoCode(tokens)...)
 	diagnostics = append(diagnostics, checkUnterminatedStrings(tokens)...)
 
 	// Check for unmatched parentheses/brackets
@@ -388,6 +409,8 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkMixedErrorHandlingFamilies(tokens)...)
 	diagnostics = append(diagnostics, checkExitCaseAfterReturn(tokens)...)
 	diagnostics = append(diagnostics, checkExecFunctionClassTargets(tokens, opts.ClassFileDispatchTargets)...)
+	diagnostics = append(diagnostics, checkUnknownMethods(tokens)...)
+	diagnostics = append(diagnostics, checkUnknownProcedures(tokens, opts.ReachedProcedures, opts.WorkspaceCalls)...)
 	diagnostics = append(diagnostics, checkForNumericValues(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkLoopAndFinallyControl(tokens)...)
 	diagnostics = append(diagnostics, checkDeprecatedKeywords(tokens)...)
@@ -439,7 +462,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	}
 
 	// SSL gotcha detection (always enabled)
-	diagnostics = append(diagnostics, checkAssignmentInCondition(tokens)...)
+	diagnostics = append(diagnostics, checkAssignmentInCondition(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkDotPropertyAccess(tokens)...)
 	diagnostics = append(diagnostics, checkClassInstantiationSyntax(tokens)...)
 	diagnostics = append(diagnostics, checkCreateUdObjectBuiltinClassMisuse(tokens)...)
@@ -452,7 +475,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(tokens)...)
 	diagnostics = append(diagnostics, checkCollateJustification(tokens)...)
 	diagnostics = append(diagnostics, checkProcedureDeclarationSyntax(tokens)...)
-	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, ast, p)...)
+	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, procedures)...)
 	diagnostics = append(diagnostics, checkMissingQuotesInExecFunction(tokens)...)
 	diagnostics = append(diagnostics, checkBranchTargetLabels(tokens)...)
 	diagnostics = append(diagnostics, checkBranchLiteralTarget(tokens, calls)...)
@@ -472,7 +495,18 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkInvalidLimsTypeExComparison(tokens)...)
 	diagnostics = append(diagnostics, checkRegionEndMismatch(tokens)...)
 	diagnostics = append(diagnostics, checkCodeBlockStructure(tokens)...)
+	inBlocks := checkCodeBlockBodies(tokens, procedures, typeInfo, opts)
+	diagnostics = append(diagnostics, inBlocks...)
+	// A finding both readings of a body make is made once.
+	for _, d := range checkCodeBlockBodiesInContext(tokens, opts) {
+		if !slices.ContainsFunc(inBlocks, func(o Diagnostic) bool { return o.Code == d.Code && o.Range == d.Range }) {
+			diagnostics = append(diagnostics, d)
+		}
+	}
+	diagnostics = append(diagnostics, checkUnclosedCodeBlocks(tokens)...)
 	diagnostics = append(diagnostics, checkSQLConcatenationInjection(tokens, calls)...)
+
+	diagnostics = append(diagnostics, checkMissingSemicolon(tokens, diagnostics)...)
 
 	diagnostics = dropStrandedTextFindings(tokens, stranded, unparsedLineSpans(tokens, stmtExprs), diagnostics)
 
@@ -660,7 +694,9 @@ func applyRuleOverrides(diagnostics []Diagnostic, overrides map[string]string) [
 //	    File-scope suppression. Any diagnostic with a matching Code is dropped.
 //	/* @ssl-disable-next-line <rule_slug>[, <rule_slug>...] [-- reason];
 //	    Line-scope: applies to diagnostics on the line immediately following
-//	    the comment.
+//	    the comment. When that line is a visibility annotation directly
+//	    above a `:PROCEDURE`, the two lines open the procedure together
+//	    and the comment covers both (annotatedProcedureLine).
 //
 // The comment ends at its `;` like any SSL comment. An optional reason
 // follows the rule list after `--`, `—` or `:` (issue: suppressions should
@@ -680,7 +716,7 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 		lineScope[line][slug] = true
 	}
 
-	for _, t := range tokens {
+	for i, t := range tokens {
 		if t.Type != lexer.TokenComment {
 			continue
 		}
@@ -694,8 +730,12 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 			// adding (start_line + extra_lines_in_text) yields the right
 			// 0-based key for the line below the comment's last line.
 			extraLines := strings.Count(body, "\n")
+			procedureLine := annotatedProcedureLine(tokens, i, t.Line+extraLines)
 			for _, s := range parseRuleList(tail) {
 				addLineRule(t.Line+extraLines, s)
+				if procedureLine >= 0 {
+					addLineRule(procedureLine, s)
+				}
 			}
 			continue
 		}
@@ -728,6 +768,37 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 		out = append(out, d)
 	}
 	return out
+}
+
+// annotatedProcedureLine answers for the comment at tokens[idx], whose next
+// line is the 0-based line below: when that line holds a visibility
+// annotation (`/*@private;`, `/*@protected;`) that stands directly above a
+// `:PROCEDURE`, the 0-based line of that `:PROCEDURE`; otherwise -1.
+//
+// The annotation takes effect only on the line immediately before its
+// procedure, so a suppression comment for a problem on the `:PROCEDURE`
+// line cannot stand between the two: it would make the procedure public
+// (diag.visibility_annotation). It stands above the annotation, and the
+// annotation and the procedure line count as the one line below it.
+func annotatedProcedureLine(tokens []lexer.Token, idx, below int) int {
+	for j := idx + 1; j < len(tokens); j++ {
+		t := tokens[j]
+		if t.Type == lexer.TokenWhitespace {
+			continue
+		}
+		if t.Type != lexer.TokenComment || t.Line-1 != below {
+			return -1
+		}
+		if _, ok := parser.ParseVisibilityAnnotation(t.Text); !ok {
+			return -1
+		}
+		attach, proc := parser.VisibilityAnnotationAttachment(tokens, j)
+		if attach != parser.AnnotationAttached {
+			return -1
+		}
+		return tokens[proc].Line - 1
+	}
+	return -1
 }
 
 // parseRuleList extracts comma-separated rule slugs from text following an
@@ -881,7 +952,7 @@ func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
-				Message:  fmt.Sprintf("Unknown token: '%s'", token.Text),
+				Message:  "Unknown token: " + unknownTokenName(token.Text),
 				Source:   "ssl-lsp",
 				Code:     CodeUnknownToken,
 			})
@@ -1116,8 +1187,22 @@ func commentChainBreaksBeforeNext(tokens []lexer.Token, commentIdx, nextIdx int)
 // checkAssignmentInCondition detects := assignment operator used in IF/WHILE/CASE conditions.
 // This is usually a mistake - the developer likely meant = or == for comparison.
 // Gotcha #9 in gotchas.md.
-func checkAssignmentInCondition(tokens []lexer.Token) []Diagnostic {
+func checkAssignmentInCondition(tokens []lexer.Token, stmts []parser.StatementExprs) []Diagnostic {
 	var diagnostics []Diagnostic
+
+	// The condition ends at its `;`, or at the first token the statement
+	// grammar cannot accept. That token is where a condition missing its
+	// `;` runs into the next statement (`:IF nX > 1` and then `nY := 2;`):
+	// unexpected_token reports it, and the `:=` that follows belongs to
+	// that statement, not to the condition. A token another rule owns (a
+	// bare `AND`, a `.` for `:`) is a mistake inside the condition and
+	// does not end it: `:IF bA AND nB := 1;` still has its `:=` reported.
+	notAccepted := map[int]bool{}
+	for i := range stmts {
+		if idx := stmts[i].Unexpected; idx >= 0 && idx < len(tokens) && !deferredToOtherRule(tokens, &stmts[i], idx) {
+			notAccepted[idx] = true
+		}
+	}
 
 	// Track when we're inside a condition (between IF/WHILE/CASE and semicolon)
 	inCondition := false
@@ -1135,6 +1220,11 @@ func checkAssignmentInCondition(tokens []lexer.Token) []Diagnostic {
 		// Skip whitespace and comments
 		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
 			continue
+		}
+
+		if inCondition && notAccepted[i] {
+			inCondition = false
+			conditionKeyword = nil
 		}
 
 		// Detect condition-starting keywords
@@ -1925,11 +2015,10 @@ func checkProcedureDeclarationSyntax(tokens []lexer.Token) []Diagnostic {
 // distinguished from a vendor built-in missing from the published inventory
 // (SetLocationSQLServer, LimsCleanUp, SetAMPM in SYSTEMINIT-era stock
 // scripts), so it warns instead.
-func checkDirectProcedureCalls(tokens []lexer.Token, ast *parser.Node, p *parser.Parser) []Diagnostic {
+func checkDirectProcedureCalls(tokens []lexer.Token, procs []parser.ProcedureInfo) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	inFileProcs := make(map[string]bool)
-	procs := p.ExtractProcedures(ast)
 	for _, proc := range procs {
 		inFileProcs[strings.ToUpper(proc.Name)] = true
 	}
@@ -2646,12 +2735,17 @@ func isProcedureLibraryFile(tokens []lexer.Token) bool {
 	return sawProcedure
 }
 
-// checkClassReferenceForms validates source-of-truth rules for Me and Base.
-func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
-	var diagnostics []Diagnostic
+// classReferenceContext is what the file says about where Me and Base
+// may stand: its :CLASS, whether that class inherits, and whether a file
+// with no class may be an include library.
+type classReferenceContext struct {
+	classToken         *lexer.Token
+	hasInherit         bool
+	isProcedureLibrary bool
+}
 
-	var classToken *lexer.Token
-	hasInherit := false
+func classReferenceContextOf(tokens []lexer.Token) classReferenceContext {
+	var ctx classReferenceContext
 	for i := range tokens {
 		token := &tokens[i]
 		if token.Type != lexer.TokenKeyword {
@@ -2660,17 +2754,31 @@ func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
 
 		switch strings.ToUpper(strings.TrimPrefix(token.Text, ":")) {
 		case "CLASS":
-			if classToken == nil {
-				classToken = token
+			if ctx.classToken == nil {
+				ctx.classToken = token
 			}
 		case "INHERIT":
-			if classToken != nil {
-				hasInherit = true
+			if ctx.classToken != nil {
+				ctx.hasInherit = true
 			}
 		}
 	}
+	ctx.isProcedureLibrary = ctx.classToken == nil && isProcedureLibraryFile(tokens)
+	return ctx
+}
 
-	isProcedureLibrary := classToken == nil && isProcedureLibraryFile(tokens)
+// checkClassReferenceForms validates source-of-truth rules for Me and Base.
+func checkClassReferenceForms(tokens []lexer.Token) []Diagnostic {
+	return checkClassReferenceFormsIn(tokens, classReferenceContextOf(tokens))
+}
+
+// checkClassReferenceFormsIn judges the Me and Base written in tokens by
+// what the file says of its class. tokens may be the body of a code block
+// (feature.diagnostics_pipeline A39).
+func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext) []Diagnostic {
+	var diagnostics []Diagnostic
+	classToken, hasInherit, isProcedureLibrary := ctx.classToken, ctx.hasInherit, ctx.isProcedureLibrary
+
 	// Declared names anywhere in a :DECLARE / :PARAMETERS / :PUBLIC list,
 	// not only the first one after the keyword (issue #255).
 	roles := parser.IdentifierRoles(tokens)
@@ -2996,6 +3104,13 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 		stack = stack[:len(stack)-1]
 	}
 
+	// A code block that never closes holds the rest of the file, and with
+	// it the closers of everything open before it. Those openers are
+	// symptoms; the block's `{` is the finding (checkUnclosedCodeBlocks).
+	if endsInOpenCodeBlock(tokens) {
+		return diagnostics
+	}
+
 	// Report unclosed delimiters
 	for _, item := range stack {
 		diagnostics = append(diagnostics, Diagnostic{
@@ -3166,6 +3281,12 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 				}
 			}
 		}
+	}
+
+	// A code block that never closes holds the rest of the file, the
+	// closing keywords too: one finding, on its `{` (checkUnclosedCodeBlocks).
+	if endsInOpenCodeBlock(tokens) {
+		return diagnostics
 	}
 
 	// Report any remaining unclosed blocks
@@ -3589,6 +3710,10 @@ func checkExitCaseLastInBranch(tokens []lexer.Token) []Diagnostic {
 		token := tokens[i]
 		switch token.Type {
 		case lexer.TokenWhitespace, lexer.TokenComment:
+			continue
+		case lexer.TokenEOF:
+			// The end of the text is not a statement: while the block is
+			// being typed the file ends directly after `:EXITCASE;`.
 			continue
 		}
 		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
@@ -4125,31 +4250,34 @@ func unterminatedDeclareBefore(tokens []lexer.Token, idx int) int {
 	return -1
 }
 
-// checkDeclareInitializer flags inline initializers in :DECLARE statements
-// (diag.declare_initializer, issue #138). Authoritative SSL accepts only
-// :DECLARE ident(, ident)*; in every context — procedure locals, script
-// level, class fields, and data-source files alike — so each := between the
-// :DECLARE keyword and its terminating ; is a syntax error. Initialization
-// belongs in a separate assignment statement (for class fields, in the
-// Constructor).
+// checkDeclareInitializer flags inline initializers in :DECLARE and
+// :PUBLIC statements (diag.declare_initializer, issue #138). Authoritative
+// SSL accepts only :DECLARE ident(, ident)*; in every context — procedure
+// locals, script level, class fields, and data-source files alike — and
+// :PUBLIC takes the same list, so each := between the keyword and its
+// terminating ; is a syntax error. Initialization belongs in a separate
+// assignment statement (for class fields, in the Constructor).
 func checkDeclareInitializer(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	// The list ends where declarationListEnd says: after a list that is
 	// missing its `;`, the `:=` of the next statement is no initializer.
-	listEnd := 0
+	listEnd, keyword := 0, ""
 	for i, token := range tokens {
 		switch {
 		case token.Type == lexer.TokenKeyword:
 			listEnd = 0
-			if strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "DECLARE") {
-				listEnd = declarationListEnd(tokens, i)
+			// :PUBLIC takes names only, as :DECLARE does. :PARAMETERS is
+			// not here: its `:=` is a default, which a data source needs
+			// (inline_default_outside_datasource judges it elsewhere).
+			if kw := strings.ToUpper(strings.TrimPrefix(token.Text, ":")); kw == "DECLARE" || kw == "PUBLIC" {
+				listEnd, keyword = declarationListEnd(tokens, i), kw
 			}
 		case i < listEnd && token.Type == lexer.TokenOperator && token.Text == ":=":
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
-				Message:  "':DECLARE' accepts only a comma-separated list of variable names - assign the value in a separate statement",
+				Message:  "':" + keyword + "' accepts only a comma-separated list of variable names - assign the value in a separate statement",
 				Source:   "ssl-lsp",
 				Code:     CodeDeclareInitializer,
 			})
@@ -7373,6 +7501,22 @@ func extractBaseVarName(name string) string {
 	return name
 }
 
+// unknownTokenName names an unknown token in its problem: the text between
+// quotes, or, for a character that does not show (a byte-order mark away
+// from the start of the file, a zero-width space, a control character),
+// its code point. Quoted, such a character reads as two quotes with
+// nothing between them.
+func unknownTokenName(text string) string {
+	runes := []rune(text)
+	if len(runes) != 1 || unicode.IsPrint(runes[0]) {
+		return "'" + text + "'"
+	}
+	if runes[0] == '\uFEFF' {
+		return "U+FEFF, a byte-order mark that is not at the start of the file"
+	}
+	return fmt.Sprintf("U+%04X, a character that does not show", runes[0])
+}
+
 // checkRedeclaredVariables warns when the same variable is declared more than once
 // in the same scope. Per the schema, re-declaring is silently ignored by the runtime
 // but is almost always a mistake.
@@ -7403,9 +7547,22 @@ func checkRedeclaredVariables(tokens []lexer.Token) []Diagnostic {
 			} else if normalized == "DECLARE" || normalized == "PARAMETERS" {
 				// Collect the identifiers of this list, which ends at its
 				// semicolon or where it is missing one.
+				// A name in a default (`nNext := nLab + 1`, data source)
+				// is a use, not a declaration.
+				inDefault, depth := false, 0
 				for j, end := i+1, declarationListEnd(tokens, i); j < end; j++ {
 					t := tokens[j]
-					if t.Type == lexer.TokenIdentifier {
+					switch {
+					case t.Type == lexer.TokenOperator && t.Text == ":=":
+						inDefault = true
+					case t.Type == lexer.TokenPunctuation && (t.Text == "(" || t.Text == "[" || t.Text == "{"):
+						depth++
+					case t.Type == lexer.TokenPunctuation && (t.Text == ")" || t.Text == "]" || t.Text == "}"):
+						depth--
+					case t.Type == lexer.TokenPunctuation && t.Text == "," && depth <= 0:
+						inDefault = false
+					}
+					if t.Type == lexer.TokenIdentifier && !inDefault {
 						upper := strings.ToUpper(t.Text)
 						if firstDecl, exists := currentScope.declared[upper]; exists {
 							diagnostics = append(diagnostics, Diagnostic{
@@ -7630,6 +7787,11 @@ func checkCodeBlockStructure(tokens []lexer.Token) []Diagnostic {
 
 	for _, token := range tokens {
 		if token.Type != lexer.TokenCodeBlock {
+			continue
+		}
+		// A block that never closes is unclosed_delimiter's alone: while
+		// `{|` is being typed there is no parameter list to judge yet.
+		if token.Unterminated {
 			continue
 		}
 		text := token.Text

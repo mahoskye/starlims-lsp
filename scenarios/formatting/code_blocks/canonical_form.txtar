@@ -29,6 +29,8 @@ aSorted := DoProc("SortRows", {{3, 1, 2},,{|a,b|a<b}});
 	:RETURN Eval(fnAdd, 1, 2);
 :ENDPROC;
 -- diagnostics --
+6:15-6:16 error unexpected_token: Unexpected '}' - expected an expression
 7:13-7:22 error code_block_structure: Code blocks require at least one bound variable between the pipes: {|x| expr} - '{|| ...}' does not compile
 -- diagnostics [--strict --info] --
+6:15-6:16 error unexpected_token: Unexpected '}' - expected an expression
 7:13-7:22 error code_block_structure: Code blocks require at least one bound variable between the pipes: {|x| expr} - '{|| ...}' does not compile

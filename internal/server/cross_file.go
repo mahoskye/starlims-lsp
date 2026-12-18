@@ -101,11 +101,13 @@ func (r liveResolver) overlayResolutions(resolutions []IndexResolution) []IndexR
 				} else {
 					res.Line = 0
 				}
+				res.Range = lineStartRange(res.Line)
 			} else {
 				found := false
 				for _, proc := range cache.Procedures {
 					if strings.EqualFold(proc.Name, res.ProcName) {
 						res.Line = proc.StartLine - 1
+						res.Range = providers.ProcedureNameRange(cache.Tokens, proc)
 						found = true
 						break
 					}
@@ -136,7 +138,7 @@ func (r liveResolver) overlay(resolutions []IndexResolution) []providers.Resolve
 		if !res.IsEntry {
 			kind = providers.ResolvedProcedure
 		}
-		out = append(out, providers.ResolvedTarget{URI: res.URI, Line: res.Line, Kind: kind})
+		out = append(out, providers.ResolvedTarget{URI: res.URI, Range: res.Range, Kind: kind})
 	}
 	return out
 }
@@ -188,6 +190,21 @@ func (r liveResolver) siteUnambiguousForWrite(raw, defURI, procName string) bool
 	}
 	_, liveOK := resolutionsTargetDefinition(r.overlayResolutions(res), defURI, procName)
 	return liveOK
+}
+
+// siteMayTargetDefinition reports whether the definition is among the
+// site's candidates, in the files on disk or in the open buffers: a call
+// that rename leaves for not being certain, and has to say so.
+func (r liveResolver) siteMayTargetDefinition(raw, defURI, procName string) bool {
+	if r.s.workspaceIndex == nil {
+		return false
+	}
+	res := r.s.workspaceIndex.ResolveDispatchTarget(raw)
+	if onDisk, _ := resolutionsTargetDefinition(res, defURI, procName); onDisk {
+		return true
+	}
+	live, _ := resolutionsTargetDefinition(r.overlayResolutions(res), defURI, procName)
+	return live
 }
 
 // includeDeclaredVariables collects the variable names declared by a

@@ -25,9 +25,11 @@ const (
 
 // ResolvedTarget is one candidate location for a cross-file target.
 type ResolvedTarget struct {
-	URI  string
-	Line int // 0-based target line
-	Kind ResolvedTargetKind
+	URI string
+	// Range is where the target stands in its file, in characters: the
+	// name of a procedure, or the start of a script's entry line.
+	Range Range
+	Kind  ResolvedTargetKind
 }
 
 // WorkspaceResolver resolves dispatch and include targets across the
@@ -81,12 +83,8 @@ type CallSite struct {
 // (DoProc/ExecFunction), RunDS, and :INCLUDE call site in the file, in
 // order of appearance (issue #125). The token walk is the forward form of
 // isDispatchTargetMatch's walk-back: function identifier → optional
-// whitespace/comments → '(' → optional whitespace/comments → quoted string.
-// It handles multi-line calls the old line regex missed. Bracket strings,
-// empty strings, and strings spanning lines are not legal dispatch syntax
-// and are skipped; concatenated targets ("CAT." + sName) extract only when
-// the first operand is itself a complete quoted target — the walk stops at
-// the string token, so a leading partial never matches a real procedure.
+// whitespace/comments → '(' → optional whitespace/comments → the target
+// (targetLiteral). It handles multi-line calls the old line regex missed.
 // The calls inside a code block are in it too.
 func ExtractCallSites(tokens []lexer.Token) []CallSite {
 	var sites []CallSite
@@ -126,15 +124,14 @@ func ExtractCallSites(tokens []lexer.Token) []CallSite {
 				continue
 			}
 			strIdx := nextSignificantTokenIndex(tokens, parenIdx+1)
-			if strIdx < 0 || tokens[strIdx].Type != lexer.TokenString {
+			if strIdx < 0 {
+				continue
+			}
+			content, ok := targetLiteral(tokens, strIdx)
+			if !ok {
 				continue
 			}
 			str := tokens[strIdx]
-			if len(str.Text) < 3 || (str.Text[0] != '"' && str.Text[0] != '\'') ||
-				str.Text[len(str.Text)-1] != str.Text[0] || strings.Contains(str.Text, "\n") {
-				continue
-			}
-			content := str.Text[1 : len(str.Text)-1]
 			// Columns are rune-based (the lexer walks runes), so the end
 			// column must add the content's RUNE length — byte length
 			// skews every downstream last-segment edit as soon as the
@@ -151,6 +148,41 @@ func ExtractCallSites(tokens []lexer.Token) []CallSite {
 		}
 	}
 	return sites
+}
+
+// targetLiteral returns the name the token at idx gives a call, when the
+// server can read one from it: a string literal that is the whole argument.
+//
+// The three kinds of string are one kind of value, and the runner calls
+// what `DoProc([Name])` names as it calls `DoProc("Name")`. An empty
+// string, one that is never closed and one that runs over a line name
+// nothing.
+//
+// The literal has to stand alone, with the argument's `,` or the call's
+// `)` after it. In `DoProc("Add" + sSuffix)` the literal is a piece of the
+// name: followed, it lands on a procedure Add the call never reaches, and
+// renamed with that procedure it changes which one the call does reach.
+func targetLiteral(tokens []lexer.Token, idx int) (content string, ok bool) {
+	str := tokens[idx]
+	if str.Type != lexer.TokenString || str.Unterminated || len(str.Text) < 3 || strings.Contains(str.Text, "\n") {
+		return "", false
+	}
+	closer := str.Text[0]
+	switch closer {
+	case '"', '\'':
+	case '[':
+		closer = ']'
+	default:
+		return "", false
+	}
+	if str.Text[len(str.Text)-1] != closer {
+		return "", false
+	}
+	next := nextSignificantTokenIndex(tokens, idx+1)
+	if next < 0 || tokens[next].Type != lexer.TokenPunctuation || (tokens[next].Text != "," && tokens[next].Text != ")") {
+		return "", false
+	}
+	return str.Text[1 : len(str.Text)-1], true
 }
 
 // dispatchTargetFromSite converts an extracted call site to the cursor-side
@@ -181,8 +213,8 @@ func callSiteAt(tokens []lexer.Token, line, column int, kind CallSiteKind) *Call
 
 // DispatchTargetAt returns the dispatch target whose string literal contains
 // the cursor position (1-based line/column), or nil. Token-walk based via
-// ExtractCallSites (issue #125), so multi-line calls resolve; concatenated
-// targets remain out of scope (see the catalog entry).
+// ExtractCallSites (issue #125), so multi-line calls resolve; a target built
+// by concatenation is none (targetLiteral).
 func DispatchTargetAt(tokens []lexer.Token, line, column int) *DispatchTarget {
 	if site := callSiteAt(tokens, line, column, CallDispatch); site != nil {
 		return dispatchTargetFromSite(*site)
@@ -389,13 +421,7 @@ func resolvedToLocations(targets []ResolvedTarget) []Location {
 	}
 	locations := make([]Location, 0, len(targets))
 	for _, t := range targets {
-		locations = append(locations, Location{
-			URI: t.URI,
-			Range: Range{
-				Start: Position{Line: t.Line, Character: 0},
-				End:   Position{Line: t.Line, Character: 0},
-			},
-		})
+		locations = append(locations, Location{URI: t.URI, Range: t.Range})
 	}
 	return locations
 }

@@ -29,7 +29,8 @@ var sqlAliasFollowers = map[string]bool{
 // is given, so whatever is one token here keeps its spelling.
 //
 // Words from the keyword list that stand where only a name can (`t.Key`,
-// `AS Level`) become identifiers, which keep the author's casing.
+// `AS Level`), or are used as one (`SELECT Count, Level`), become
+// identifiers, which keep the author's casing.
 func layoutSQLTokens(tokens []SQLToken) []SQLToken {
 	var out []SQLToken
 	var last SQLToken // the last token read, before joining
@@ -70,6 +71,7 @@ func layoutSQLTokens(tokens []SQLToken) []SQLToken {
 		glued = true
 	}
 	markSQLNames(out)
+	markSQLNameWords(out)
 	return out
 }
 

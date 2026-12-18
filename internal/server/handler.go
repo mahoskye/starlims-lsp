@@ -2,7 +2,9 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
@@ -16,16 +18,66 @@ import (
 // handleCompletion handles completion requests.
 func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.CompletionParams) (any, error) {
 	uri := canonicalURI(params.TextDocument.URI)
+
+	// In a document that keeps its byte-order mark, a request at the place
+	// before the mark is read as one at the place after it (positionIn).
+	// The client's caret is still before the mark, and an item with no
+	// range is written at the caret, which pushes the mark into the file.
+	// Every item of such a request names the place after the mark.
+	beforeMark := params.Position.Line == 0 && params.Position.Character == 0 && s.documents.HasMark(uri)
+	if beforeMark {
+		params.Position.Character = 1
+	}
+	items := s.completionItems(uri, params)
+	if beforeMark {
+		insertAt(items, params.Position)
+	}
+	return items, nil
+}
+
+// insertAt gives every item that has no text edit one that inserts its
+// text at position.
+func insertAt(items []protocol.CompletionItem, position protocol.Position) {
+	for i := range items {
+		if items[i].TextEdit != nil {
+			continue
+		}
+		text := items[i].Label
+		if items[i].InsertText != nil {
+			text = *items[i].InsertText
+		}
+		items[i].TextEdit = protocol.TextEdit{Range: protocol.Range{Start: position, End: position}, NewText: text}
+	}
+}
+
+// completionItems answers a completion request at params.Position.
+func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParams) []protocol.CompletionItem {
 	version := s.documentVersion[uri]
 
 	cache := s.documents.ParseDocument(uri, version)
 
-	// Check if we're inside a string or comment - if so, return no completions
-	// (with one exception below).
 	// LSP positions are 0-based UTF-16; our functions expect 1-based
 	// line and rune column.
 	line, column := s.position(uri, params.Position)
-	if lexer.IsInsideStringOrComment(cache.Tokens, line, column) {
+
+	// The SQL of a SQL data source is not SSL: nothing of the SSL lists
+	// belongs in it, and what the SSL lexer makes of it (a quote, a `/*`)
+	// says nothing about the place. Its `@name` placeholders are the
+	// parameters the header declares.
+	if isDataSourceURI(uri) {
+		if content, ok := s.documents.GetDocument(uri); ok {
+			if names, replace, inSQL := providers.DataSourceSQLCompletion(content, line, column); inSQL {
+				return replacingCompletionItems(names, s.mapperFor(uri, content).rng(replace))
+			}
+		}
+	}
+
+	// Check if we're inside a string or comment - if so, return no completions
+	// (with one exception below). The very start of the file is in front of
+	// its first token and so inside none: a file that starts with a comment
+	// or a string answers there as the start of any other line does.
+	atStartOfFile := line == 1 && column == 1
+	if !atStartOfFile && lexer.IsInsideStringOrComment(cache.Tokens, line, column) {
 		// Exception: inside a DoProc("…") / ExecFunction("…") string argument,
 		// offer dispatch-target completions (vs-code-ssl-formatter#74; the
 		// segment-aware cross-file levels are feature.completion A7-A10):
@@ -34,9 +86,9 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 		if isDoProcStringContext(cache.Tokens, line, column) {
 			prefix := dispatchStringPrefix(cache.Tokens, line, column)
 			ctx := (liveResolver{s}).dispatchCompletionContext(prefix, cache.Procedures)
-			return toProtocolCompletionItems(providers.GetDispatchTargetSegmentCompletions(ctx)), nil
+			return toProtocolCompletionItems(providers.GetDispatchTargetSegmentCompletions(ctx))
 		}
-		return []protocol.CompletionItem{}, nil
+		return []protocol.CompletionItem{}
 	}
 
 	// Computed ahead of the context-aware shortcuts: the endpoint gate
@@ -51,7 +103,7 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 	// instead of the full inventory. This produces better suggestions in
 	// editors that display unfiltered LSP results.
 	if focused := s.contextAwareCompletions(uri, cache, line, column, endpointFile); focused != nil {
-		return toProtocolCompletionItems(focused), nil
+		return toProtocolCompletionItems(focused)
 	}
 
 	// A member name typed after a receiver nothing is known of: the
@@ -59,7 +111,14 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 	// list is names that stand on their own, and its `Me:Method()` items
 	// accepted here wrote `Me:Me:Method()` (feature.completion A21).
 	if typingMemberName(cache.Tokens, line, column) {
-		return []protocol.CompletionItem{}, nil
+		return []protocol.CompletionItem{}
+	}
+
+	// Directly after the colon of such a receiver the same holds, asked
+	// for as well as typed: what follows the colon is a member name, and
+	// the general list has none (feature.completion A24).
+	if afterReceiverColon(cache.Tokens, line, column) {
+		return []protocol.CompletionItem{}
 	}
 
 	// Auto-triggered ':' with no context-aware match: show only keyword
@@ -73,12 +132,12 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 		// via a TextEdit so selecting a keyword yields ':IF', not '::IF'.
 		content, ok := s.documents.GetDocument(uri)
 		if !ok {
-			return []protocol.CompletionItem{}, nil
+			return []protocol.CompletionItem{}
 		}
 		if !colonStartsToken(content, params.Position) {
-			return []protocol.CompletionItem{}, nil
+			return []protocol.CompletionItem{}
 		}
-		return keywordCompletionsForColonTrigger(params.Position), nil
+		return keywordCompletionsForColonTrigger(params.Position)
 	}
 
 	classMethodContext := isClassMethodContext(cache.Tokens, cache.Procedures, line)
@@ -91,7 +150,7 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 	items = append(items, toProtocolCompletionItems(completions)...)
 	items = append(items, toProtocolCompletionItems(snippets)...)
 
-	return items, nil
+	return items
 }
 
 // contextAwareCompletions returns a focused completion list when the cursor
@@ -166,8 +225,24 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 				// properties of the same variable merged in.
 				receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
 				shape, shaped := receivers.ShapeAt(tok.Text, tok.Line)
+				if below := propertyBelow(shape, cache.Tokens, idx); below >= 0 {
+					shape.Properties = slices.Delete(slices.Clone(shape.Properties), below, below+1)
+					// With nothing else known of it, the receiver is one
+					// nothing is known of.
+					shaped = len(shape.Properties) > 0
+				}
 				if typeName := receivers.TypeAt(tok.Text, tok.Line); typeName != "" {
 					if items := providers.GetTypedMemberCompletions(typeName); items != nil {
+						return append(items, mergeShapeCompletions(items, shape)...)
+					}
+				}
+				// A variable whose class is settled holds an object of a
+				// class the workspace declares: its members are the ones
+				// `Me:` lists inside that class, then the properties this
+				// script gave the object (feature.completion, "Class
+				// members").
+				if class := providers.SettledClass(cache.Tokens, prior); class != "" {
+					if items := providers.GetUserClassMemberCompletions(s.objectMemberSources(class), false); items != nil {
 						return append(items, mergeShapeCompletions(items, shape)...)
 					}
 				}
@@ -184,39 +259,42 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 
 // memberNameColon returns the index of the member-access colon when the
 // token at idx is a member name that ends at the cursor (`oMail:Su|`): an
-// identifier with a colon directly before it and a receiver before that.
+// identifier with a colon before it and a receiver before that.
 // Otherwise -1.
 //
-// The receiver is found as it is for the colon itself, across spaces and
-// a line break (`oMail` / `:Su` on a continuation line), unless attached
-// is set: then it has to stand directly against the colon. That is the
-// test for a colon that cannot be the start of a keyword, which a colon
-// after a space or at the start of a line can be (`:RETU`).
+// White space may stand between the colon and the name (`Me: Su`): the
+// SSL runner reads it as none (feature.call_graph A24), and such a colon
+// cannot be the start of a keyword. The receiver is found as it is for
+// the colon itself, across spaces and a line break (`oMail` / `:Su` on a
+// continuation line), unless attached is set and the name stands against
+// the colon: then the receiver has to stand directly against the colon
+// too. That is the test for a colon that cannot be the start of a
+// keyword, which a colon after a space or at the start of a line can be
+// (`:RETU`).
 func memberNameColon(tokens []lexer.Token, idx, line, column int, attached bool) int {
 	if idx < 2 {
 		return -1
 	}
-	name, colon := tokens[idx], tokens[idx-1]
+	name := tokens[idx]
 	if name.Type != lexer.TokenIdentifier || name.Line != line || name.Column+name.RuneLen() != column {
 		return -1
 	}
-	if colon.Type != lexer.TokenPunctuation || colon.Text != ":" {
+	colonIdx := idx - 1
+	for colonIdx > 0 && tokens[colonIdx].Type == lexer.TokenWhitespace {
+		colonIdx--
+	}
+	if colon := tokens[colonIdx]; colon.Type != lexer.TokenPunctuation || colon.Text != ":" {
 		return -1
 	}
-	at := idx - 2
-	if !attached {
-		at = indexOfPriorSignificantToken(tokens, idx-1)
+	at := colonIdx - 1
+	if !attached || colonIdx != idx-1 {
+		at = indexOfPriorSignificantToken(tokens, colonIdx)
 	}
 	if at < 0 {
 		return -1
 	}
-	switch receiver := tokens[at]; receiver.Type {
-	case lexer.TokenIdentifier, lexer.TokenString:
-		return idx - 1
-	case lexer.TokenPunctuation:
-		if receiver.Text == ")" || receiver.Text == "]" || receiver.Text == "}" {
-			return idx - 1
-		}
+	if endsReceiver(tokens[at]) {
+		return colonIdx
 	}
 	return -1
 }
@@ -236,6 +314,58 @@ func typingMemberName(tokens []lexer.Token, line, column int) bool {
 			(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}")
 	}
 	return memberNameColon(tokens, idx, line, column, true) >= 0
+}
+
+// afterReceiverColon reports whether the last token that ends before the
+// cursor, on the cursor's line, is a colon that stands directly against a
+// receiver (`oOther:|`, `aRows[1]:|`, `"abc":|`): the cursor is where the
+// member name goes, or inside the one that stands there. Such a colon is
+// member access and cannot begin a keyword, which a colon after a space or
+// at the start of a line can.
+func afterReceiverColon(tokens []lexer.Token, line, column int) bool {
+	idx := indexOfTokenBefore(tokens, line, column)
+	if idx < 1 {
+		return false
+	}
+	colon := tokens[idx]
+	if colon.Type != lexer.TokenPunctuation || colon.Text != ":" || colon.Line != line {
+		return false
+	}
+	return endsReceiver(tokens[idx-1])
+}
+
+// endsReceiver reports whether tok can be the last token of what a member
+// is asked of: a name, a string, or what a `)`, `]` or `}` closes.
+func endsReceiver(tok lexer.Token) bool {
+	switch tok.Type {
+	case lexer.TokenIdentifier, lexer.TokenString:
+		return true
+	case lexer.TokenPunctuation:
+		return tok.Text == ")" || tok.Text == "]" || tok.Text == "}"
+	}
+	return false
+}
+
+// propertyBelow returns the index of the property shape has from the name
+// that follows the colon at index colon on a later line, or -1.
+//
+// A statement runs to its `;`, so `oRow:` typed above `sText := "a";`
+// reads as `oRow:sText := "a";`, an assignment to a property, until the
+// line is finished (the SSL runner in the sibling project takes the two
+// lines as that assignment too). Completion after that colon then offered
+// `sText` as a property of the object, on no other ground than the
+// statement on the next line.
+func propertyBelow(shape providers.UDObjectShape, tokens []lexer.Token, colon int) int {
+	next := indexOfNextSignificantToken(tokens, colon)
+	if next < 0 || tokens[next].Line <= tokens[colon].Line {
+		return -1
+	}
+	for i, prop := range shape.Properties {
+		if prop.Line == tokens[next].Line && prop.Column == tokens[next].Column {
+			return i
+		}
+	}
+	return -1
 }
 
 // mergeShapeCompletions returns the shape-augmented properties of a variable
@@ -411,7 +541,9 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 
 	// LSP positions are 0-based UTF-16; our functions expect 1-based
 	// line and rune column.
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _, column = s.symbolView(uri, version, content, line, column)
 
 	// The lexer keeps a code block as one token. Inside one, its content
 	// answers as any other code does.
@@ -420,6 +552,19 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	if block != nil {
 		tokens = block.Tokens
 		procedures, variables = block.Symbols(line, column, procedures, variables)
+	}
+
+	// A class site, the name on :CLASS and a field's :DECLARE say what
+	// definition lands on there: the method, the class, the field
+	// (feature.hover, "Classes"). A site the workspace does not settle
+	// says nothing here and is read as before.
+	if block == nil {
+		nav := s.classNav()
+		if sym := nav.symbolAt(uri, line, column, true); sym != nil {
+			if md := nav.hover(sym); md != "" {
+				return &protocol.Hover{Contents: protocol.MarkupContent{Kind: protocol.MarkupKindMarkdown, Value: md}}, nil
+			}
+		}
 	}
 
 	// Check if we're inside a string or comment
@@ -570,19 +715,31 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 	}
 
 	cache := s.documents.ParseDocument(uri, version)
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _, column = s.symbolView(uri, version, content, line, column)
 
 	s.syncLiveProcedures()
-	locations := providers.FindDefinitionCrossFile(
-		content,
-		cache.Tokens,
-		line,
-		column,
-		uri,
-		cache.Procedures,
-		cache.Variables,
-		liveResolver{s},
-	)
+	// A class site and the name on :CLASS go to the declaration in the
+	// class: the method's name, the field's, the class's (feature.definition,
+	// "Classes"). A site the workspace does not settle is read as before.
+	var locations []providers.Location
+	nav := s.classNav()
+	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
+		locations = nav.declaration(sym)
+	}
+	if locations == nil {
+		locations = providers.FindDefinitionCrossFile(
+			content,
+			cache.Tokens,
+			line,
+			column,
+			uri,
+			cache.Procedures,
+			cache.Variables,
+			liveResolver{s},
+		)
+	}
 
 	switch len(locations) {
 	case 0:
@@ -611,7 +768,9 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	// Get cached procedures and variables for scope-aware search
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	content, cache, _, column = s.symbolView(uri, version, content, line, column)
 	s.syncLiveProcedures()
 
 	// Cursor on a dotted dispatch string: the subject is the resolved
@@ -628,6 +787,14 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 		}
 	}
 
+	// Cursor on a class site or on the name on :CLASS: the subject is the
+	// method, the field or the class it reaches, wherever that is declared
+	// (feature.references, "Classes").
+	nav := s.classNav()
+	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
+		return s.outputPositions().locations(nav.references(sym, params.Context.IncludeDeclaration, "")), nil
+	}
+
 	locations := providers.FindReferencesWithScope(
 		content,
 		line,
@@ -638,15 +805,25 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 		cache.Variables,
 	)
 
+	// Cursor on a field of this file's class, written as a name of its
+	// own (its :DECLARE): the member sites that reach the field follow.
+	if providers.RenamesClassField(content, line, column, cache.Procedures, cache.Variables) {
+		field := lexer.GetWordAtPosition(content, line, column)
+		locations = append(locations, nav.sites(&classSymbol{kind: symbolField, uri: uri, name: field}, "")...)
+	}
+
 	// Cursor on a procedure defined in this file: extend with dispatch
 	// sites across the workspace (plus dotted self-sites the same-file
 	// whole-content match cannot see). A local/parameter that shadows the
 	// procedure's name keeps the scope-aware single-file result (F3).
-	if s.workspaceIndex != nil {
-		if word := lexer.GetWordAtPosition(content, line, column); word != "" {
-			if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
+	// The method calls that reach it follow, whatever the index holds: a
+	// class's own `Me:` calls need none.
+	if word := lexer.GetWordAtPosition(content, line, column); word != "" {
+		if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
+			if s.workspaceIndex != nil {
 				locations = append(locations, s.dispatchSiteReferences(uri, procName, locations)...)
 			}
+			locations = append(locations, s.methodSiteReferences(uri, procName)...)
 		}
 	}
 
@@ -666,7 +843,7 @@ func (s *SSLServer) handleDocumentSymbol(context *glsp.Context, params *protocol
 	cache := s.documents.ParseDocument(uri, version)
 	symbols := providers.GetDocumentSymbolsFromTokens(cache.Tokens, cache.AST)
 
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	result := make([]protocol.DocumentSymbol, 0, len(symbols))
 	for _, sym := range symbols {
 		docSym := convertDocumentSymbol(m, sym)
@@ -700,14 +877,12 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 			if query != "" && !containsSubstring(proc.Name, query) {
 				continue
 			}
-			rangeInfo := providers.Range{
-				Start: providers.Position{Line: proc.StartLine - 1, Character: 0},
-				End:   providers.Position{Line: proc.EndLine - 1, Character: 0},
-			}
+			// The location is the name: an editor puts the caret at its
+			// start, where references and rename answer.
 			results = append(results, protocol.SymbolInformation{
 				Name:     proc.Name,
 				Kind:     kind,
-				Location: protocol.Location{URI: uri, Range: out.rng(uri, rangeInfo)},
+				Location: protocol.Location{URI: uri, Range: out.rng(uri, providers.ProcedureNameRange(cache.Tokens, proc))},
 			})
 		}
 	}
@@ -715,14 +890,16 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 	// Phase 2: Results from workspace index (excludes open documents)
 	if s.workspaceIndex != nil {
 		for _, sym := range s.workspaceIndex.SearchSymbols(query, openURIs) {
-			rangeInfo := providers.Range{
-				Start: providers.Position{Line: sym.StartLine - 1, Character: 0},
-				End:   providers.Position{Line: sym.EndLine - 1, Character: 0},
+			// A file is read to convert the range only when it has to be:
+			// a search lists up to 500 files.
+			nameRange := (*utf16Mapper)(nil).rng(sym.NameRange)
+			if sym.HasAstral {
+				nameRange = out.rng(sym.URI, sym.NameRange)
 			}
 			results = append(results, protocol.SymbolInformation{
 				Name:     sym.Name,
 				Kind:     protocol.SymbolKind(sym.Kind),
-				Location: protocol.Location{URI: sym.URI, Range: out.rng(sym.URI, rangeInfo)},
+				Location: protocol.Location{URI: sym.URI, Range: nameRange},
 			})
 		}
 	}
@@ -762,6 +939,12 @@ func colonStartsToken(content string, position protocol.Position) bool {
 	lineStart := positionOffset(content, int(position.Line), 0)
 	colon := positionOffset(content, int(position.Line), int(position.Character)) - 1
 	if colon <= lineStart {
+		return true
+	}
+	// The no-break space that stands for a kept byte-order mark is white
+	// space to the lexer, like any other: a colon typed first in such a
+	// file begins a keyword too.
+	if strings.HasSuffix(content[:colon], markPlace) {
 		return true
 	}
 	c := content[colon-1]
@@ -814,6 +997,16 @@ func toProtocolCompletionItems(items []providers.CompletionItem) []protocol.Comp
 			InsertTextFormat: ptrTo(protocol.InsertTextFormat(c.InsertTextFormat)),
 		}
 		result = append(result, item)
+	}
+	return result
+}
+
+// replacingCompletionItems converts items that all replace one range of
+// the document: what is typed of a name so far.
+func replacingCompletionItems(items []providers.CompletionItem, replace protocol.Range) []protocol.CompletionItem {
+	result := toProtocolCompletionItems(items)
+	for i := range result {
+		result[i].TextEdit = protocol.TextEdit{Range: replace, NewText: items[i].InsertText}
 	}
 	return result
 }
@@ -921,6 +1114,16 @@ func (s *SSLServer) handleSignatureHelp(context *glsp.Context, params *protocol.
 	// the unit the providers count in (issue #258).
 	params.Position = s.runePosition(uri, params.Position)
 
+	// The SQL of a SQL data source is not SSL: a function called there is
+	// the database's, and SSL's of the same name has other parameters.
+	if isDataSourceURI(uri) {
+		if content, ok := s.documents.GetDocument(uri); ok {
+			if _, _, inSQL := providers.DataSourceSQLCompletion(content, int(params.Position.Line)+1, int(params.Position.Character)+1); inSQL {
+				return nil, nil
+			}
+		}
+	}
+
 	// Get signature help - LSP positions are 0-based, our functions expect 1-based
 	help := providers.GetSignatureHelpFromTokens(
 		cache.Tokens,
@@ -979,10 +1182,60 @@ func (s *SSLServer) handleFormatting(context *glsp.Context, params *protocol.Doc
 		return nil, nil
 	}
 
-	// Get formatting edits
+	// Get formatting edits. The white space the server holds for a
+	// byte-order mark is no part of the text to lay out, and neither is
+	// a further mark after it: what follows them is formatted, and what
+	// comes back for the first line is as many places further right.
+	if s.documents.HasBareCR(uri) {
+		return s.formatBareCR(uri, content), nil
+	}
+	if s.documents.HasMark(uri) {
+		places, bytes := leadingMarks(content)
+		edits := providers.FormatDocument(content[bytes:], s.settings.Formatting)
+		for i := range edits {
+			r := &edits[i].Range
+			if r.Start.Line == 0 {
+				r.Start.Character += places
+			}
+			if r.End.Line == 0 {
+				r.End.Character += places
+			}
+		}
+		return s.mapperFor(uri, content).textEdits(edits), nil
+	}
 	edits := providers.FormatDocument(content, s.settings.Formatting)
 
-	return newUTF16Mapper(content).textEdits(edits), nil
+	return s.mapperFor(uri, content).textEdits(edits), nil
+}
+
+// formatBareCR formats the open document uri, whose client's text has a
+// line end of CR alone. The output has LF line endings, so the whole
+// text is replaced, also when nothing else changes; a CR inside a string
+// or a `:REGION` body is part of a value and stays as the client has it
+// (feature.formatting A10). content is the stored text, in which every
+// line is one the client counts.
+func (s *SSLServer) formatBareCR(uri, content string) []protocol.TextEdit {
+	raw, _ := s.documents.ClientText(uri)
+	// The client's text without the marks at its start, which stay.
+	places, bytes := 0, 0
+	if s.documents.HasMark(uri) {
+		places, bytes = leadingMarks(content)
+		raw = raw[len(byteOrderMark)+bytes-len(markPlace):]
+	}
+	formatted := providers.KeepValueLineEnds(raw)
+	if edits := providers.FormatDocument(formatted, s.settings.Formatting); len(edits) > 0 {
+		formatted = edits[0].NewText
+	}
+	if formatted == raw {
+		return nil
+	}
+	lastLine := strings.Count(content, "\n")
+	lastStart := strings.LastIndexByte(content, '\n') + 1
+	whole := providers.Range{
+		Start: providers.Position{Line: 0, Character: places},
+		End:   providers.Position{Line: lastLine, Character: utf8.RuneCountInString(content[lastStart:])},
+	}
+	return s.mapperFor(uri, content).textEdits([]providers.TextEdit{{Range: whole, NewText: formatted}})
 }
 
 // handleRangeFormatting handles document range formatting requests.
@@ -999,19 +1252,52 @@ func (s *SSLServer) handleRangeFormatting(context *glsp.Context, params *protoco
 		return nil, nil
 	}
 
+	// A CR alone inside a string or a :REGION body is part of a value,
+	// and the stored text holds LF there: an edit over such lines would
+	// write the LF into the value. Format Document handles it; a
+	// selection in such a document is left as it is.
+	if s.documents.HasBareCR(uri) {
+		if raw, _ := s.documents.ClientText(uri); providers.KeepValueLineEnds(raw) != providers.LineEndsAsLF(raw) {
+			return nil, nil
+		}
+	}
+
 	// Get formatting edits for the specified range. The provider widens
 	// the range to whole lines and ignores both characters, so they need
 	// no conversion from UTF-16.
+	// The white space the server holds for a byte-order mark is no part
+	// of the first line: with it there, the line's own indentation would
+	// not be read as the selection's. The lines are formatted without it,
+	// and what comes back for the first line is one place further right.
+	text := content
+	marked := s.documents.HasMark(uri)
+	places := 0
+	if marked {
+		var bytes int
+		places, bytes = leadingMarks(content)
+		text = content[bytes:]
+	}
 	edits := providers.FormatDocumentRange(
-		content,
+		text,
 		int(params.Range.Start.Line),
 		int(params.Range.Start.Character),
 		lastSelectedLine(params.Range),
 		int(params.Range.End.Character),
 		s.settings.Formatting,
 	)
+	if marked {
+		for i := range edits {
+			r := &edits[i].Range
+			if r.Start.Line == 0 {
+				r.Start.Character += places
+			}
+			if r.End.Line == 0 {
+				r.End.Character += places
+			}
+		}
+	}
 
-	return newUTF16Mapper(content).textEdits(edits), nil
+	return s.mapperFor(uri, content).textEdits(edits), nil
 }
 
 // lastSelectedLine is the last line a selection holds text of. One that
@@ -1037,7 +1323,10 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	version := s.documentVersion[uri]
 	cache := s.documents.ParseDocument(uri, version)
 
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	stored := content
+	content, cache, _, column = s.symbolView(uri, version, content, line, column)
 	result := providers.PrepareRename(
 		content,
 		line,
@@ -1052,12 +1341,11 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	}
 
 	return protocol.RangeWithPlaceholder{
-		Range:       newUTF16Mapper(content).rng(result.Range),
+		Range:       s.mapperFor(uri, stored).rng(result.Range),
 		Placeholder: result.Placeholder,
 	}, nil
 }
 
-// handleRename handles rename requests.
 // handleRename handles rename requests. Procedure subjects rename
 // workspace-wide through dispatch call sites (issue #125, feature.rename
 // A9-A15); class-file procedures refuse the cross-file path (D8) and keep
@@ -1072,8 +1360,28 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	}
 
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
-	line, column := toInternalPosition(content, params.Position)
+	line, column := s.positionIn(uri, content, params.Position)
+	// A SQL data source is read as its header and its placeholders.
+	stored := content
+	content, cache, dataSource, column := s.symbolView(uri, version, content, line, column)
+	if dataSource {
+		// A parameter renamed to another parameter's name, or to an
+		// `@name` the SQL already has, would become one with it.
+		word := lexer.GetWordAtPosition(content, line, column)
+		if word != "" && !strings.EqualFold(word, params.NewName) && providers.DataSourceNameTaken(stored, params.NewName) &&
+			providers.PrepareRename(content, line, column, uri, cache.Procedures, cache.Variables) != nil {
+			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+		}
+	}
+	// Rename refuses where prepare rename refuses: a client may skip
+	// prepare, and the procedure paths below reach other files.
+	if providers.PrepareRename(content, line, column, uri, cache.Procedures, cache.Variables) == nil {
+		if providers.RenamesClassField(content, line, column, cache.Procedures, cache.Variables) {
+			field := lexer.GetWordAtPosition(content, line, column)
+			return nil, fmt.Errorf("cannot rename: '%s' is a field of this class, used as Me:%s and through its objects, here and in other files; rename does not edit member names", field, field)
+		}
+		return nil, nil
+	}
 	s.syncLiveProcedures()
 
 	if s.workspaceIndex != nil {
@@ -1083,7 +1391,8 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil && len(dt.Parts) >= 2 {
 			res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))
 			if len(res) == 1 && !res[0].IsEntry {
-				if changes := s.crossFileRename(res[0].URI, res[0].ProcName, params.NewName); changes != nil {
+				if changes, left := s.crossFileRename(res[0].URI, res[0].ProcName, params.NewName); changes != nil {
+					s.tellCallsLeft(context, res[0].ProcName, left)
 					return s.outputPositions().workspaceEdit(changes), nil
 				}
 			}
@@ -1095,7 +1404,8 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		// back to the same-file path below.
 		if word := lexer.GetWordAtPosition(content, line, column); word != "" {
 			if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
-				if changes := s.crossFileRename(uri, procName, params.NewName); changes != nil {
+				if changes, left := s.crossFileRename(uri, procName, params.NewName); changes != nil {
+					s.tellCallsLeft(context, procName, left)
 					return s.outputPositions().workspaceEdit(changes), nil
 				}
 			}
@@ -1117,10 +1427,6 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		// where a null answer looks like a rename that did nothing.
 		if providers.RenameConflicts(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
 			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
-		}
-		if providers.RenamesClassField(content, line, column, cache.Procedures, cache.Variables) {
-			field := lexer.GetWordAtPosition(content, line, column)
-			return nil, fmt.Errorf("cannot rename: '%s' is a field of this class, used as Me:%s and through its objects, here and in other files; rename does not edit member names", field, field)
 		}
 		return nil, nil
 	}
@@ -1158,7 +1464,7 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 	}
 
 	// Convert to protocol format: 0-based, the rune column as UTF-16.
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	result := make([]InlayHint, 0, len(hints))
 	kind := InlayHintKindParameter
 	for _, h := range hints {

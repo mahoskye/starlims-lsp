@@ -35,6 +35,8 @@ func TestFormatDocumentRange_LineOfMultiLineStatement(t *testing.T) {
 		"\t\tnTotal := nFirstAmount\n" +
 		"\t\t\t+ nSecondAmount;\n" +
 		"\t:ENDIF;\n" +
+		":ENDPROC;\n" +
+		"\n" +
 		":PROCEDURE Other;\n" +
 		"\t:PARAMETERS sAlpha, sBravo,\n" +
 		"\t            sCharlie;\n" +

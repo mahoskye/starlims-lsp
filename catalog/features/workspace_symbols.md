@@ -52,6 +52,14 @@ history:
     note: >-
       A symbolic link as the workspace root gave an empty index (A10), and
       the deletion of a directory left the symbols of its files (A11).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A result's range is the procedure's name (A12), where a jump to the
+      procedure from a call lands (feature.definition A26). It was the
+      procedure's lines, so a client that puts the caret at the start of
+      the range put it at column 0 of the header, where references,
+      highlight and rename have nothing to answer on an indented header.
 issues: ["#45"]
 ---
 
@@ -88,7 +96,10 @@ Serves `workspace/symbol` across the entire workspace:
   indexing is skipped and only open documents are searched; the request
   still succeeds.
 - Results are capped at 500 symbols. Each result carries the file URI and
-  the procedure's line range.
+  the range of the procedure's name on its header line, for an open file
+  and a closed one: the place definition lands on from a call
+  (feature.definition A26), and one where references, highlight and
+  rename answer.
 
 ## Acceptance
 
@@ -103,6 +114,7 @@ Serves `workspace/symbol` across the entire workspace:
 - A9: Given a document opened from a dot-directory or from outside every workspace root, when it is saved or closed, then its procedures are not added to the index; given an indexed document saved with a new procedure, then the index has that procedure while the document is still open.
 - A10: Given a workspace root that is a symbolic link to a directory, when the background index runs, then the files below it are indexed under the URI of the link.
 - A11: Given indexed files in a directory, when a deletion event names the directory, then the symbols of all of them are gone and those of a sibling directory whose name starts the same way remain.
+- A12: Given a procedure `Total` on an indented header line, in an open file and in a closed one, with and without a character outside the Basic Multilingual Plane before it, when `total` is queried, then the result's range is the name's range in UTF-16 units, the same as go to definition gives from a call to it.
 
 ## Rationale
 

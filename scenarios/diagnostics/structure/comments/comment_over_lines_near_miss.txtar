@@ -1,0 +1,72 @@
+Near misses for comment_runs_into_code: comments over several lines that
+are ended properly. A header with the `;` on a line of its own, prose
+ended on its last line, a list whose lines begin with an assignment and
+a keyword, an example with the `;` on a line of its own, and code
+commented out under one opener with the inner `;` taken out. None is
+reported (diag.comment_runs_into_code "must NOT flag").
+-- input.ssl --
+/*
+ * Procedure: CountOpenOrders
+ * Parameters: aOrders - the status of each order
+ * Returns: how many are open
+;
+:PROCEDURE CountOpenOrders;
+	:PARAMETERS aOrders;
+	:DECLARE nOpen, i;
+
+	/* Start from zero, so that a lab
+	   without orders gets a count too;
+	nOpen := 0;
+
+	/* What the loop relies on:
+	   nOpen := 0 before the first order
+	   :FOR runs once for each order;
+	:FOR i := 1 :TO Len(aOrders);
+		:IF aOrders[i] == "OPEN";
+			nOpen := nOpen + 1;
+		:ENDIF;
+	:NEXT;
+
+	/* Call it like this:
+	nOpen := DoProc("CountOpenOrders", {aOrders})
+	;
+
+	/* nOpen := nOpen - 1
+	nOpen := Max(nOpen, 0);
+
+	:RETURN nOpen;
+:ENDPROC;
+-- format --
+/*
+ * Procedure: CountOpenOrders
+ * Parameters: aOrders - the status of each order
+ * Returns: how many are open
+;
+:PROCEDURE CountOpenOrders;
+	:PARAMETERS aOrders;
+	:DECLARE nOpen, i;
+
+	/* Start from zero, so that a lab
+	   without orders gets a count too;
+	nOpen := 0;
+
+	/* What the loop relies on:
+	   nOpen := 0 before the first order
+	   :FOR runs once for each order;
+	:FOR i := 1 :TO Len(aOrders);
+		:IF aOrders[i] == "OPEN";
+			nOpen := nOpen + 1;
+		:ENDIF;
+	:NEXT;
+
+	/* Call it like this:
+	nOpen := DoProc("CountOpenOrders", {aOrders})
+	;
+
+	/* nOpen := nOpen - 1
+	nOpen := Max(nOpen, 0);
+
+	:RETURN nOpen;
+:ENDPROC;
+-- diagnostics --
+-- diagnostics [--strict --info] --

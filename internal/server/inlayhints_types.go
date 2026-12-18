@@ -58,3 +58,20 @@ type InlayHint struct {
 
 // MethodTextDocumentInlayHint is the LSP method name for inlay hints.
 const MethodTextDocumentInlayHint = "textDocument/inlayHint"
+
+// MethodWorkspaceInlayHintRefresh is the request that asks the client to
+// fetch the inlay hints of its editors again (LSP 3.17). It goes only to a
+// client that announced workspace.inlayHint.refreshSupport.
+const MethodWorkspaceInlayHintRefresh = "workspace/inlayHint/refresh"
+
+// clientCapabilities317 is what the server reads of the client's
+// capabilities that glsp's 3.16 types do not hold.
+type clientCapabilities317 struct {
+	Capabilities struct {
+		Workspace struct {
+			InlayHint struct {
+				RefreshSupport bool `json:"refreshSupport"`
+			} `json:"inlayHint"`
+		} `json:"workspace"`
+	} `json:"capabilities"`
+}
