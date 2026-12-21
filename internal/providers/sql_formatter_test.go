@@ -1011,6 +1011,29 @@ func TestSQLFormatter_ExpandedStyleBreaksAll(t *testing.T) {
 	}
 }
 
+// CONFIGURATION 4.2's expanded example, as written there: each column of
+// a SELECT with several on its own line, one level in. A SELECT of one
+// column stays on its line.
+func TestSQLFormatter_ExpandedStyleColumnPerLine(t *testing.T) {
+	opts := DefaultSQLFormattingOptions()
+	opts.Style = "expanded"
+	f := NewSQLFormatter(opts)
+	input := "SELECT id, name, email, phone, address FROM users INNER JOIN orders ON users.id = orders.user_id WHERE active = 1 AND status = 'open'"
+	want := "SELECT\n    id,\n    name,\n    email,\n    phone,\n    address\nFROM users\nINNER JOIN orders\n    ON users.id = orders.user_id\nWHERE active = 1\n    AND status = 'open'"
+	if got := f.FormatSQL(input, ""); got != want {
+		t.Errorf("expanded:\n%s\nwant:\n%s", got, want)
+	}
+	if got := f.FormatSQL(want, ""); got != want {
+		t.Errorf("expanded again:\n%s", got)
+	}
+	if got := f.FormatSQL("select distinct a, b from t", ""); got != "SELECT DISTINCT\n    a,\n    b\nFROM t" {
+		t.Errorf("expanded DISTINCT:\n%s", got)
+	}
+	if got := f.FormatSQL("select a from t", ""); got != "SELECT a\nFROM t" {
+		t.Errorf("expanded, one column:\n%s", got)
+	}
+}
+
 // ==================== Optimizer Hint Tests ====================
 
 func TestSQLLexer_OptimizerHint(t *testing.T) {

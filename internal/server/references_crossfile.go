@@ -1,10 +1,8 @@
 package server
 
 import (
-	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
@@ -190,36 +188,30 @@ func procedureSubjectAt(cache *DocumentCache, content, word string, line, column
 	return subject, true
 }
 
-// procedureKeywordPattern matches the :PROCEDURE keyword in any casing.
-var procedureKeywordPattern = regexp.MustCompile(`(?i):procedure\b`)
-
 // procedureNamePosition locates the (1-based) line and column of the
-// procedure's name on its :PROCEDURE line; (0, 0) when not found. The name
-// is matched as a whole word AFTER the :PROCEDURE keyword — a plain
-// substring search would land inside the keyword itself for names like
-// "Proc" and hand the reference search the word "PROCEDURE" (v0.14.0
-// review F1).
+// procedure's name: the first word after its :PROCEDURE keyword, read from
+// the tokens, so the keyword itself ("Proc" in PROCEDURE, v0.14.0 review
+// F1), a comment that holds the name (`:PROCEDURE /* twice; Twice;`) and
+// a line break before it (A10 of document_symbols) are all passed over.
+// (0, 0) when not found.
 func procedureNamePosition(content string, procs []parser.ProcedureInfo, procName string) (int, int) {
 	for _, proc := range procs {
 		if !strings.EqualFold(proc.Name, procName) {
 			continue
 		}
-		lines := strings.Split(content, "\n")
-		if proc.StartLine < 1 || proc.StartLine > len(lines) {
-			return 0, 0
-		}
-		lineText := lines[proc.StartLine-1]
-		// Search the ORIGINAL line case-insensitively: offsets found in a
-		// lower-cased copy can differ in byte length on non-ASCII text
-		// (`İ`, `ẞ`) and slice out of range (issue #255). The returned
-		// column is in characters, like every other server position.
-		searchFrom := 0
-		if kw := procedureKeywordPattern.FindStringIndex(lineText); kw != nil {
-			searchFrom = kw[1]
-		}
-		re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(proc.Name) + `\b`)
-		if m := re.FindStringIndex(lineText[searchFrom:]); m != nil {
-			return proc.StartLine, utf8.RuneCountInString(lineText[:searchFrom+m[0]]) + 1
+		tokens := lexer.NewLexer(content).Tokenize()
+		for i, tok := range tokens {
+			if tok.Line != proc.StartLine || tok.Type != lexer.TokenKeyword ||
+				!strings.EqualFold(tok.Text, ":PROCEDURE") {
+				continue
+			}
+			j := i + 1
+			for j < len(tokens) && (tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment) {
+				j++
+			}
+			if j < len(tokens) && tokens[j].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[j].Text, proc.Name) {
+				return tokens[j].Line, tokens[j].Column
+			}
 		}
 		return proc.StartLine, 1
 	}

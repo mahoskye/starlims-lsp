@@ -76,8 +76,7 @@ func checkIIfGuardIneffective(tokens []lexer.Token, calls []parser.CallSite) []D
 				Range:    rng,
 				Message: fmt.Sprintf("IIf evaluates both value arguments, so %s is read even when %s is %s, which raises an error. "+
 					"Make the test an :IF and read the value inside it.", exprSourceText(tokens, read.expr), readSubjectText(tokens, read), state),
-				Source: "ssl-lsp",
-				Code:   CodeIIfGuardIneffective,
+				Code: CodeIIfGuardIneffective,
 			})
 		}
 	}
@@ -142,7 +141,7 @@ func conditionProofs(cond *parser.Expr) (whenTrue, whenFalse iifProofs) {
 // comparisonProofs records what `left op right` proves: a subject compared
 // with NIL, or a length compared with a whole-number literal.
 func comparisonProofs(op string, left, right *parser.Expr, whenTrue, whenFalse iifProofs) {
-	left, right = unwrapGroup(left), unwrapGroup(right)
+	left, right = stripGroups(left), stripGroups(right)
 	equality := op == "==" || op == "="
 	inequality := op == "!=" || op == "<>" || op == "#"
 
@@ -294,7 +293,7 @@ func readSubjectText(tokens []lexer.Token, read iifRead) string {
 	if read.expr == nil || len(read.expr.Children) == 0 {
 		return "the value"
 	}
-	text := exprSourceText(tokens, unwrapGroup(read.expr.Children[0]))
+	text := exprSourceText(tokens, stripGroups(read.expr.Children[0]))
 	if read.lead > 0 && read.lead < len(read.expr.Children) {
 		var subs []string
 		for _, sub := range read.expr.Children[1 : 1+read.lead] {
@@ -355,7 +354,7 @@ func stableExprKey(e *parser.Expr) (string, bool) {
 // singleArgCall returns the argument of an unqualified call to name with
 // exactly one argument.
 func singleArgCall(e *parser.Expr, name string) (*parser.Expr, bool) {
-	e = unwrapGroup(e)
+	e = stripGroups(e)
 	if e == nil || e.Kind != parser.ExprCall || len(e.Children) != 2 {
 		return nil, false
 	}
@@ -379,7 +378,7 @@ func lengthCall(e *parser.Expr) (*parser.Expr, bool) {
 
 // wholeNumberLiteral reads a non-negative integer literal.
 func wholeNumberLiteral(e *parser.Expr) (int, bool) {
-	e = unwrapGroup(e)
+	e = stripGroups(e)
 	if e == nil || e.Kind != parser.ExprLiteral {
 		return 0, false
 	}
@@ -400,7 +399,7 @@ func isNilExpr(e *parser.Expr) bool {
 // test of such a name is a NIL test; of any other name it may be a test
 // for an empty string, whose members are still there to read.
 func declaresObject(e *parser.Expr) bool {
-	e = unwrapGroup(e)
+	e = stripGroups(e)
 	if e == nil {
 		return false
 	}
@@ -409,14 +408,6 @@ func declaresObject(e *parser.Expr) bool {
 		return hungarianType(e.Name) == typeObject
 	}
 	return false
-}
-
-// unwrapGroup strips parentheses.
-func unwrapGroup(e *parser.Expr) *parser.Expr {
-	for e != nil && e.Kind == parser.ExprGroup && len(e.Children) == 1 {
-		e = e.Children[0]
-	}
-	return e
 }
 
 // flipComparison mirrors a comparison so its operands can be swapped.

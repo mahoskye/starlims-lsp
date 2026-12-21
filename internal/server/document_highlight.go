@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/providers"
 
@@ -30,6 +32,16 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 	nav := s.classNav()
 	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
 		highlights = providers.HighlightsOf(text, cache.Tokens, rangesOf(nav.references(sym, true, uri)))
+	} else if defURI, procName, ok := s.dottedSubjectAt(cache.Tokens, line, column); ok {
+		// A dotted dispatch string: the calls of this file that reach the
+		// same procedure, and its uses when it is defined here, as
+		// references lists them.
+		if defURI == uri {
+			if l, c := procedureNamePosition(text, cache.Procedures, procName); l > 0 {
+				highlights = providers.GetDocumentHighlights(text, l, c, uri, cache.Tokens, cache.Procedures, cache.Variables)
+			}
+		}
+		highlights = append(highlights, providers.HighlightsOf(text, cache.Tokens, s.dottedSitesIn(cache.Tokens, defURI, procName))...)
 	} else {
 		highlights = providers.GetDocumentHighlights(
 			text,
@@ -51,6 +63,9 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 			}
 			if reached != nil {
 				highlights = append(highlights, providers.HighlightsOf(text, cache.Tokens, rangesOf(nav.sites(reached, uri)))...)
+				if reached.kind == symbolMethod {
+					highlights = append(highlights, providers.HighlightsOf(text, cache.Tokens, s.dottedSitesIn(cache.Tokens, uri, reached.name))...)
+				}
 			}
 		}
 	}
@@ -77,4 +92,40 @@ func rangesOf(locations []providers.Location) []providers.Range {
 		ranges = append(ranges, loc.Range)
 	}
 	return ranges
+}
+
+// dottedSubjectAt returns the procedure a dotted dispatch string at the
+// position reaches, when it reaches exactly one.
+func (s *SSLServer) dottedSubjectAt(tokens []lexer.Token, line, column int) (defURI, procName string, ok bool) {
+	if s.workspaceIndex == nil {
+		return "", "", false
+	}
+	dt := providers.DispatchTargetAt(tokens, line, column)
+	if dt == nil || len(dt.Parts) < 2 {
+		return "", "", false
+	}
+	res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))
+	if len(res) != 1 || res[0].IsEntry {
+		return "", "", false
+	}
+	return res[0].URI, res[0].ProcName, true
+}
+
+// dottedSitesIn returns the dotted dispatch strings of tokens that reach
+// the procedure procName of defURI.
+func (s *SSLServer) dottedSitesIn(tokens []lexer.Token, defURI, procName string) []providers.Range {
+	if s.workspaceIndex == nil {
+		return nil
+	}
+	var out []providers.Range
+	for _, site := range providers.ExtractCallSites(tokens) {
+		parts := strings.Split(site.Raw, ".")
+		if site.Kind != providers.CallDispatch || len(parts) < 2 || !strings.EqualFold(parts[len(parts)-1], procName) {
+			continue
+		}
+		if matched, _ := (liveResolver{s}).siteTargetsDefinition(site.Raw, defURI, procName); matched {
+			out = append(out, site.Range)
+		}
+	}
+	return out
 }

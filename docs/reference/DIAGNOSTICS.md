@@ -21,6 +21,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `branch_literal_target` | Branch() target that is not a string literal | error | authoritative | active | [diag.branch_literal_target](../../catalog/diagnostics/branch_literal_target.md) |
 | `branch_target_label` | Branch() target string without the LABEL token | error | authoritative | active | [diag.branch_target_label](../../catalog/diagnostics/branch_target_label.md) |
 | `builder_directive_case` | Data source builder directive not uppercase | error | authoritative | active | [diag.builder_directive_case](../../catalog/diagnostics/builder_directive_case.md) |
+| `builder_directive_left_in_sql` | Builder directive the data source builder leaves in the SQL | error | authoritative | active | [diag.builder_directive_left_in_sql](../../catalog/diagnostics/builder_directive_left_in_sql.md) |
 | `builder_directive_outside_datasource` | Data source builder directive outside a data source | error | authoritative | active | [diag.builder_directive_outside_datasource](../../catalog/diagnostics/builder_directive_outside_datasource.md) |
 | `builtin_excess_arguments` | Surplus builtin arguments silently dropped at compile time | warning | tool | active | [diag.builtin_excess_arguments](../../catalog/diagnostics/builtin_excess_arguments.md) |
 | `c_style_comment_closer` | C-style */ before a comment's terminating semicolon | info | style_only | active | [diag.c_style_comment_closer](../../catalog/diagnostics/c_style_comment_closer.md) |
@@ -54,6 +55,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `doproc_args_not_array_literal` | DoProc call without the argument array it needs | error | authoritative | active | [diag.doproc_args_not_array_literal](../../catalog/diagnostics/doproc_args_not_array_literal.md) |
 | `doproc_in_class` | DoProc call inside a class method | error | authoritative | active | [diag.doproc_in_class](../../catalog/diagnostics/doproc_in_class.md) |
 | `dot_property_access` | Dot notation used for property access | error | authoritative | active | [diag.dot_property_access](../../catalog/diagnostics/dot_property_access.md) |
+| `duplicate_procedure` | A procedure name defined twice in one file | error | tool | active | [diag.duplicate_procedure](../../catalog/diagnostics/duplicate_procedure.md) |
 | `empty_optional_param_array` | Trailing empty array passed for an optional parameter | info | style_only | active | [diag.empty_optional_param_array](../../catalog/diagnostics/empty_optional_param_array.md) |
 | `empty_parameters` | :PARAMETERS with no names | error | authoritative | active | [diag.empty_parameters](../../catalog/diagnostics/empty_parameters.md) |
 | `endclass_invalid` | :ENDCLASS used to close a class | error | authoritative | active | [diag.endclass_invalid](../../catalog/diagnostics/endclass_invalid.md) |
@@ -73,6 +75,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `for_numeric_values` | :FOR loop parts must be numeric | warning | authoritative | active | [diag.for_numeric_values](../../catalog/diagnostics/for_numeric_values.md) |
 | `format_arg_not_array` | sFmt:Format called with a scalar instead of the values array | warning | authoritative | active | [diag.format_arg_not_array](../../catalog/diagnostics/format_arg_not_array.md) |
 | `global_assignment` | Assignment to a global variable | warning | tool | active | [diag.global_assignment](../../catalog/diagnostics/global_assignment.md) |
+| `glued_logical_operator` | .AND./.OR./.NOT. glued to the name or number before it | error | tool | active | [diag.glued_logical_operator](../../catalog/diagnostics/glued_logical_operator.md) |
 | `hungarian_notation` | Missing Hungarian notation prefix | warning | style_only | active | [diag.hungarian_notation](../../catalog/diagnostics/hungarian_notation.md) |
 | `hungarian_type_mismatch` | Hungarian prefix disagrees with the assigned expression's type | warning | style_only | active | [diag.hungarian_type_mismatch](../../catalog/diagnostics/hungarian_type_mismatch.md) |
 | `identifier_too_long` | Identifier exceeds style-guide length limit | info | style_only | active | [diag.identifier_too_long](../../catalog/diagnostics/identifier_too_long.md) |

@@ -136,3 +136,23 @@ func TestGetDocumentSymbols_RangeTakesInTheEndingStatement(t *testing.T) {
 		}
 	}
 }
+
+// [spec feature.document_symbols] — a dotted procedure name is written
+// whole (`:PROCEDURE A.B`, which the SSL runner compiles): the outline
+// selects it all and the syntax tree names it so.
+func TestDocumentSymbols_ADottedProcedureName(t *testing.T) {
+	for _, c := range []struct {
+		src, name string
+		at        int
+	}{{":PROCEDURE A.B;\n:ENDPROC;\n", "A.B", 11}, {"  :PROCEDURE A.B.C;\n:ENDPROC;\n", "A.B.C", 13}, {":PROCEDURE Ab;\n:ENDPROC;\n", "Ab", 11}} {
+		symbols := GetDocumentSymbols(c.src)
+		want := Range{Start: Position{0, c.at}, End: Position{0, c.at + len(c.name)}}
+		if len(symbols) != 1 || symbols[0].Name != c.name || symbols[0].SelectionRange != want {
+			t.Errorf("%q: outline %+v, want %s at %+v", c.src, symbols, c.name, want)
+		}
+		tree := syntaxTree(c.src)
+		if len(tree) == 0 || tree[0].Name != c.name || tree[0].NameRange == nil || *tree[0].NameRange != want {
+			t.Errorf("%q: tree names %+v", c.src, tree[0])
+		}
+	}
+}

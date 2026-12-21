@@ -134,7 +134,7 @@ func checkCodeBlockBodiesInContext(tokens []lexer.Token, opts DiagnosticOptions)
 	stmts := parser.ExtractStatementExpressions(lifted)
 
 	var found []Diagnostic
-	found = append(found, checkClassContextRules(lifted, ast, p)...)
+	found = append(found, checkClassContextRules(lifted, p.ExtractProcedures(ast))...)
 	found = append(found, checkBranchTargetLabels(lifted)...)
 	found = append(found, checkInvalidNativeMember(lifted, stmts)...)
 	found = append(found, checkGlobalAssignment(lifted, p.ExtractVariables(), opts.GlobalVariables)...)

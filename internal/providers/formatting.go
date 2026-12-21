@@ -2,7 +2,9 @@
 package providers
 
 import (
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -42,6 +44,14 @@ type FormattingOptions struct {
 	// inventory casing; "preserve" keeps the user's casing.
 	BuiltinFunctionCase string
 	SQL                 SQLFormattingOptions
+	// DataSource says the text is an SSL data source, whose builder takes
+	// the first `:PARAMETERS` in capitals: a lowercase one that would so
+	// give it a list it refuses keeps its case (takesTheBuilder).
+	DataSource bool
+	// builderLines and lineShift place a range in its data source's
+	// builder list (formatState).
+	builderLines [2]int
+	lineShift    int
 	// alignCap overrides alignCap's half-the-limit default; range
 	// formatting sets it from the configured limit before narrowing it.
 	alignCap int
@@ -90,10 +100,10 @@ type TextEdit struct {
 	NewText string
 }
 
-// byteOrderMark is the UTF-8 byte-order mark a file on disk may start
+// ByteOrderMark is the UTF-8 byte-order mark a file on disk may start
 // with. Editors take it off before the server sees the text; the command
 // line reads the file as it is.
-const byteOrderMark = "\uFEFF"
+const ByteOrderMark = "\uFEFF"
 
 // lfLineEndings returns text with every CR LF written as LF, but for those
 // inside a string literal or a region body. There the line break is part
@@ -123,7 +133,7 @@ func lfLineEndings(text string) string {
 // one token to the lexer, so its inside is read again for the strings in
 // it.
 func markValueRunes(text string, base int, value []bool) {
-	for _, t := range lexer.NewLexer(text).Tokenize() {
+	for _, t := range readInlineBodies(lexer.NewLexer(text).Tokenize()) {
 		switch t.Type {
 		case lexer.TokenString, lexer.TokenRegionBody:
 			for i := t.Offset; i < t.Offset+t.RuneLen() && base+i < len(value); i++ {
@@ -144,10 +154,10 @@ func FormatDocument(text string, opts FormattingOptions) []TextEdit {
 	// written back before it. Formatted with the mark in place, the
 	// first :PROCEDURE was no longer at the top of the file and got
 	// blank lines above it.
-	if rest, marked := strings.CutPrefix(text, byteOrderMark); marked {
+	if rest, marked := strings.CutPrefix(text, ByteOrderMark); marked {
 		edits := FormatDocument(rest, opts)
 		for i := range edits {
-			edits[i].NewText = byteOrderMark + edits[i].NewText
+			edits[i].NewText = ByteOrderMark + edits[i].NewText
 			if edits[i].Range.End.Line == 0 {
 				edits[i].Range.End.Character++ // the mark, on the line as sent
 			}
@@ -167,7 +177,7 @@ func FormatDocument(text string, opts FormattingOptions) []TextEdit {
 		return nil
 	}
 
-	formatted, ok := formatToFixedPoint(tokens, opts)
+	formatted, ok := formatToFixedPoint(text, tokens, opts)
 	if !ok {
 		return nil
 	}
@@ -206,6 +216,36 @@ const maxFormatPasses = 5
 // — malformed input the formatter keeps rewriting, such as a code block
 // whose string never closes (issue #311) — it reports false and the
 // caller leaves the text unchanged, as for an unterminated string.
+//
+// text is what tokens were lexed from (formatLex). When the first pass
+// gives it back, the text is its own fixed point: the next pass would
+// format the same tokens with the same options. Formatting a formatted
+// file, as on every save, so takes one pass, not two.
+func formatToFixedPoint(text string, tokens []lexer.Token, opts FormattingOptions) (string, bool) {
+	wholeFormatPasses.Add(1)
+	formatted := applyPostFormatPasses(formatTokens(tokens, opts), opts)
+	if formatted == text {
+		return formatted, true
+	}
+	for pass := 1; pass < maxFormatPasses; pass++ {
+		again := formatLex(formatted)
+		if hasUnterminatedString(again) {
+			return "", false
+		}
+		wholeFormatPasses.Add(1)
+		next := applyPostFormatPasses(formatTokens(again, opts), opts)
+		if next == formatted {
+			return formatted, true
+		}
+		formatted = next
+	}
+	return "", false
+}
+
+// wholeFormatPasses counts the passes formatToFixedPoint makes, for the
+// test that a formatted text takes one.
+var wholeFormatPasses atomic.Int64
+
 // formatTokensToFixedPoint is formatToFixedPoint for range formatting,
 // which runs the token formatter without the whole-document post passes
 // (feature.formatting).
@@ -229,25 +269,10 @@ func formatTokensToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (str
 	return "", false
 }
 
-func formatToFixedPoint(tokens []lexer.Token, opts FormattingOptions) (string, bool) {
-	formatted := applyPostFormatPasses(formatTokens(tokens, opts), opts)
-	for pass := 1; pass < maxFormatPasses; pass++ {
-		again := formatLex(formatted)
-		if hasUnterminatedString(again) {
-			return "", false
-		}
-		next := applyPostFormatPasses(formatTokens(again, opts), opts)
-		if next == formatted {
-			return formatted, true
-		}
-		formatted = next
-	}
-	return "", false
-}
-
-// FormatDocumentRange formats a specific range of an SSL document.
-// The range is specified by start and end positions (0-based line and character).
-func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int, opts FormattingOptions) []TextEdit {
+// FormatDocumentRange formats the whole lines from startLine to endLine of
+// an SSL document (0-based), widened to the statements they cut through.
+// endChar is where the client's selection ends on endLine.
+func FormatDocumentRange(text string, startLine, endLine, endChar int, opts FormattingOptions) []TextEdit {
 	// The edit's end is counted on the line as the client has it, so the
 	// CR of a CR LF there is replaced with the rest of the line.
 	sentLines := strings.Split(text, "\n")
@@ -279,7 +304,6 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 
 	// Expand range to include complete lines for proper formatting
 	// This ensures we format complete statements
-	startChar = 0
 	if endLine < len(sentLines) {
 		endChar = utf8.RuneCountInString(sentLines[endLine])
 	}
@@ -299,6 +323,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	for l, v := range planUnparsed(docTokens).verbatimLines(docTokens, len(lines)) {
 		docMask[l] = docMask[l] || v
 	}
+	markCloserLines(docTokens, docMask)
 	firstCodeLine := -1
 	for i, line := range rangeLines {
 		if !docMask[startLine+i] && strings.TrimSpace(line) != "" {
@@ -396,6 +421,9 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	rangeOpts.start = start
 	// What a variable is used for is read from the whole document.
 	rangeOpts.inRange = true
+	if opts.DataSource {
+		rangeOpts.builderLines, rangeOpts.lineShift = builderListLines(text), startLine
+	}
 	if byUse := sqlStringsByUse(docTokens); len(byUse) > 0 {
 		rangeOpts.queries = map[stringPlace]bool{}
 		places := stringPlaces(docTokens)
@@ -427,6 +455,7 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	for l, v := range planUnparsed(outTokens).verbatimLines(outTokens, len(formattedLines)) {
 		outMask[l] = outMask[l] || v
 	}
+	markCloserLines(outTokens, outMask)
 	// The levels the first line had are written back as it wrote them. A
 	// line that steps out of its block takes fewer; a continuation line as
 	// many as its statement, for the spaces after those are alignment.
@@ -467,11 +496,23 @@ func FormatDocumentRange(text string, startLine, startChar, endLine, endChar int
 	return []TextEdit{
 		{
 			Range: Range{
-				Start: Position{Line: startLine, Character: startChar},
+				Start: Position{Line: startLine, Character: 0},
 				End:   Position{Line: endLine, Character: endChar},
 			},
 			NewText: reindentedText,
 		},
+	}
+}
+
+// markCloserLines marks, in mask, the line of each :ENDREGION or
+// :ENDINLINECODE that follows its body on a line of its own: what stands
+// before it on that line is the body's, which GetRegion and GetInlineCode
+// return, so a range neither takes it away nor adds the range's indent.
+func markCloserLines(tokens []lexer.Token, mask []bool) {
+	for i := 1; i < len(tokens); i++ {
+		if tokens[i-1].Type == lexer.TokenRegionBody && strings.Contains(tokens[i-1].Text, "\n") && tokens[i].Line-1 < len(mask) {
+			mask[tokens[i].Line-1] = true
+		}
 	}
 }
 
@@ -534,6 +575,12 @@ func isLiteralToken(t lexer.Token) bool {
 	return false
 }
 
+// labelWord reports whether t may be a word of a :LABEL's text: a name,
+// or a word the lexer reads as a value keyword (`nil`, `.t.`).
+func labelWord(t lexer.Token) bool {
+	return t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenKeyword && !strings.HasPrefix(t.Text, ":")
+}
+
 // widenRangeToStatements grows the 0-based line range [startLine, endLine]
 // to whole statements, alternating with widenRangeToTokens until neither
 // moves a boundary. Formatted on its own, a line from the middle of a
@@ -585,9 +632,10 @@ func statementContinuations(tokens []lexer.Token) (cont map[int]bool, prev map[i
 	var last, lastCode lexer.Token
 	lastCodeIdx := -1
 	haveLast, haveCode := false, false
-	lastEnd := -1   // 0-based line on which `last` ends
-	codeWsIdx := -1 // first newline whitespace token after lastCode
-	depth := 0      // open ( { [ delimiters
+	lastEnd := -1    // 0-based line on which `last` ends
+	codeWsIdx := -1  // first newline whitespace token after lastCode
+	depth := 0       // open ( { [ delimiters
+	inLabel := false // between `:LABEL` and the end of its text, as in formatTokens
 	for i, t := range tokens {
 		if t.Type == lexer.TokenEOF {
 			break
@@ -615,6 +663,11 @@ func statementContinuations(tokens []lexer.Token) (cont map[int]bool, prev map[i
 				}
 			}
 			switch {
+			case inLabel && (labelWord(t) || t.Text == ";"):
+				// The label's text goes on (`:LABEL A⏎B;`), and Branch()
+				// matches it as written (the SSL runner: "Bad label
+				// content in ILGenerator" once `A;` was cut off).
+				cont[line] = true
 			case depth > 0 || isContinuationOperator(t) || isMemberAccessColon(t) || t.Text == ",":
 				cont[line] = true
 			case haveCode && (lastCode.Text == ":=" || lastCode.Text == "," ||
@@ -653,6 +706,8 @@ func statementContinuations(tokens []lexer.Token) (cont map[int]bool, prev map[i
 			lastCode, haveCode = t, true
 			lastCodeIdx = i
 			codeWsIdx = -1
+			inLabel = t.Type == lexer.TokenKeyword && (strings.EqualFold(t.Text, ":LABEL") || isLabelKeywordMashed(t.Text)) ||
+				inLabel && labelWord(t)
 		}
 	}
 	return cont, prev
@@ -673,6 +728,11 @@ func widenRangeToTokens(tokens []lexer.Token, startLine, endLine int) (int, int)
 			// takes the final line break) does not occupy the next line.
 			first := t.Line - 1
 			last := first + strings.Count(strings.TrimSuffix(t.Text, "\n"), "\n")
+			if t.Type == lexer.TokenRegionBody {
+				// The `:ENDREGION` line goes with the body: its
+				// indentation is the body's last text.
+				last = first + strings.Count(t.Text, "\n")
+			}
 			if last < startLine || first > endLine {
 				continue
 			}
@@ -775,6 +835,10 @@ type formatState struct {
 	sqlArgCount           int
 	sqlFormatter          *SQLFormatter
 	pendingComment        *lexer.Token // End-of-line comment to write before newline
+	inLabel               bool         // between `:LABEL` and the end of its name
+	inBlockHead           bool         // between :REGION, :BEGININLINECODE or their closer and its `;`
+	builderLines          [2]int       // first and last document line (from 1) of a data source's builder list; zero for none
+	lineShift             int          // document lines above the formatted text (a range)
 	// orphanColon is true while the last code token is a `:` punctuation
 	// token with no member-access receiver before it. The space
 	// after such a colon is kept: `: a` -> `:a` would re-lex as a keyword
@@ -1133,6 +1197,12 @@ func (s *formatState) writeIndentIfNeeded(token lexer.Token) {
 	// block depth (issue #36); only the first line of a multi-line comment
 	// is indented — its interior lines are part of the token text and stay
 	// verbatim.
+	if s.lineStart && s.prevToken.Type == lexer.TokenRegionBody {
+		// The indentation before `:ENDREGION` is the body's (the SSL
+		// runner's GetRegion returns it), so it is written as it stands:
+		// the lexer leaves it in the body token.
+		s.lineStart = false
+	}
 	if s.lineStart && token.Type != lexer.TokenWhitespace {
 		// Issues #86/#89: every expression continuation — inside an open
 		// delimiter, starting with a binary operator, or following a line
@@ -1316,6 +1386,18 @@ func (s *formatState) flushPendingStatementBreak(token lexer.Token) {
 	if token.Text == ";" && s.lastNonWSToken.Text == ";" {
 		return
 	}
+	// `:REGION R;:ENDREGION;` has an empty body; a line break between
+	// would be its body (GetRegion returns a tab where it returned "",
+	// the SSL runner). So has `:BEGININLINECODE I;:ENDINLINECODE;`, the
+	// name on a line of its own too.
+	if i := s.tokenIndex; i >= 2 && (strings.EqualFold(token.Text, ":ENDREGION") || strings.EqualFold(token.Text, ":ENDINLINECODE")) && s.tokens[i-1].Text == ";" {
+		for j := i - 2; j >= 0 && s.tokens[j].Text != ";"; j-- {
+			if strings.EqualFold(s.tokens[j].Text, ":REGION") || strings.EqualFold(s.tokens[j].Text, ":BEGININLINECODE") {
+				s.pendingStatementBreak = false
+				return
+			}
+		}
+	}
 
 	if s.pendingComment != nil {
 		s.builder.WriteString("  ")
@@ -1340,6 +1422,25 @@ func (s *formatState) flushPendingStatementBreak(token lexer.Token) {
 func (s *formatState) handleWhitespace(token lexer.Token, tokens []lexer.Token, index int) bool {
 	if token.Type != lexer.TokenWhitespace {
 		return false
+	}
+
+	// The name of a `:LABEL` is the text after the colon as written,
+	// spaces and tabs included, and Branch() matches it exactly: the SSL
+	// runner fails `Branch("LABEL  SKIP")` once `:LABEL  SKIP;` is written
+	// with one space ("Bad label content"). Line breaks in it, and space
+	// before its `;`, are kept too: `:LABEL⏎SKIP;` indented no longer
+	// matched its Branch(), and `:LABEL SKIP ;`, which fails to compile,
+	// ran once the space was dropped.
+	if index+1 < len(tokens) && (s.inLabel && (labelWord(tokens[index+1]) || tokens[index+1].Type == lexer.TokenComment || tokens[index+1].Text == ";") ||
+		s.inBlockHead && tokens[index+1].Type == lexer.TokenComment) {
+		s.builder.WriteString(token.Text)
+		if nl := strings.LastIndex(token.Text, "\n"); nl >= 0 {
+			s.currentLineLen = len(token.Text) - nl - 1
+		} else {
+			s.currentLineLen += len(token.Text)
+		}
+		s.prevToken = token
+		return true
 	}
 
 	if s.pendingStatementBreak && !strings.Contains(token.Text, "\n") {
@@ -1477,6 +1578,12 @@ func (s *formatState) handleWhitespace(token lexer.Token, tokens []lexer.Token, 
 // with no space between them.
 func (s *formatState) gluedBefore(kw lexer.Token) bool {
 	p := s.prevToken
+	// A region's body is GetRegion's value up to its `:ENDREGION`: a space
+	// written between, after the body or after an empty one's `;`, would
+	// be body text (the SSL runner).
+	if p.Type == lexer.TokenRegionBody || p.Text == ";" && (strings.EqualFold(kw.Text, ":ENDREGION") || strings.EqualFold(kw.Text, ":ENDINLINECODE")) {
+		return false
+	}
 	return !s.lineStart && !s.lineHasOnlyIndent() && p.Type != 0 &&
 		p.Type != lexer.TokenWhitespace && !isOpenParen(p) && p.Line == kw.Line
 }
@@ -1489,8 +1596,12 @@ func gluedAfter(tokens []lexer.Token, i int) bool {
 		return false
 	}
 	n := tokens[i+1]
+	// A dot after the keyword is part of the directive to SSL (`:IF.T.`,
+	// diag.glued_logical_operator): a space there would make code that
+	// runs of code that fails.
 	return n.Type != lexer.TokenWhitespace && n.Type != lexer.TokenEOF &&
-		n.Type != lexer.TokenComment && n.Text != ";" && n.Text != "," && !isCloseParen(n)
+		n.Type != lexer.TokenComment && n.Text != ";" && n.Text != "," && !isCloseParen(n) &&
+		!strings.HasPrefix(n.Text, ".")
 }
 
 // attachesUnary reports whether the source space between the last code
@@ -1576,6 +1687,15 @@ func findNextNonWS(tokens []lexer.Token, startIdx int) *lexer.Token {
 }
 
 func (s *formatState) writeOperatorOrComma(token lexer.Token, tokens []lexer.Token, index int) bool {
+	if gluedLogicalOperator(tokens, index) || exponentSign(tokens, index) {
+		// SSL reads no operator here (diag.glued_logical_operator, and the
+		// sign of `1e-6`): a space on either side would change the code.
+		// The text is kept as written; the source whitespace after it, if
+		// any, is the whitespace handler's.
+		s.builder.WriteString(token.Text)
+		s.currentLineLen += len(token.Text)
+		return true
+	}
 	if s.opts.OperatorSpacing && isOperator(token) {
 		// Detect unary minus/plus: no space between operator and operand
 		// when preceded by another operator, open paren, comma, assignment, or at line start.
@@ -1666,8 +1786,11 @@ func (s *formatState) writeOperatorOrComma(token lexer.Token, tokens []lexer.Tok
 // function call and which argument position it is at. Must run for every
 // token (including commas — issue #82: it used to run only for tokens the
 // operator/comma writer didn't handle, so sqlArgCount never advanced).
-func (s *formatState) updateSQLFunctionState(token lexer.Token) {
-	if token.Type == lexer.TokenIdentifier {
+// A like-named method of an object (`oLog:SQLExecute(…)`) is the object's
+// own, and its argument is text (DECISIONS.md D10).
+func (s *formatState) updateSQLFunctionState(tokens []lexer.Token, i int) {
+	token := tokens[i]
+	if token.Type == lexer.TokenIdentifier && !isMemberName(tokens, i) {
 		upper := strings.ToUpper(token.Text)
 		if SQLFunctions[upper] {
 			s.inSQLFunction = true
@@ -1698,11 +1821,23 @@ func (s *formatState) updateSQLFunctionState(token lexer.Token) {
 func (s *formatState) joinsTextTo(content string) bool {
 	switch s.joinedWith(s.tokenIndex) {
 	case "+":
-		return content == strings.TrimRightFunc(content, unicode.IsSpace)
+		// A string whose last line is a `--` comment hides what is
+		// joined after it: a line break before the quote would end the
+		// comment and run that text (the SSL runner: 4 before, 0 after).
+		return content == strings.TrimRightFunc(content, unicode.IsSpace) || endsInLineComment(content)
 	case "-":
 		return true
 	}
 	return false
+}
+
+// endsInLineComment reports whether SQL text ends inside a `--` comment,
+// which runs to the line's end, its trailing white space included.
+func endsInLineComment(content string) bool {
+	tokens := NewSQLLexer(content).Tokenize()
+	last := len(tokens) - 1
+	return last >= 0 && tokens[last].Type == SQLTokenComment && strings.HasPrefix(tokens[last].Text, "--") &&
+		!strings.ContainsAny(tokens[last].Text, "\r\n")
 }
 
 // joinedWith returns the operator that joins more text onto the string at
@@ -1951,11 +2086,41 @@ func (s *formatState) finalizeToken(token lexer.Token) {
 		s.commentBlockStart = -1
 	}
 
+	// A mashed label (`:LABELRETRY  LOOP;`) is one too: its text goes on.
+	s.inLabel = token.Type == lexer.TokenKeyword && (strings.EqualFold(token.Text, ":LABEL") || isLabelKeywordMashed(token.Text)) ||
+		s.inLabel && labelWord(token)
+	s.inBlockHead = token.Type == lexer.TokenKeyword && (strings.EqualFold(token.Text, ":REGION") || strings.EqualFold(token.Text, ":ENDREGION") ||
+		strings.EqualFold(token.Text, ":BEGININLINECODE") || strings.EqualFold(token.Text, ":ENDINLINECODE")) ||
+		s.inBlockHead && token.Type == lexer.TokenIdentifier
 	s.orphanColon = isMemberAccessColon(token) && !s.colonHasReceiver()
 	s.prevToken = token
 	s.beforeLastNonWS = s.lastNonWSToken
 	s.lastNonWSToken = token
 	s.lastNonWSIndex = s.tokenIndex
+}
+
+// codeAfterOnLine reports whether code follows tokens[i] on its line: a
+// comment with none after it is at its line's end already.
+func codeAfterOnLine(tokens []lexer.Token, i int) bool {
+	for j := i + 1; j < len(tokens); j++ {
+		switch t := tokens[j]; {
+		case t.Type == lexer.TokenWhitespace && strings.Contains(t.Text, "\n"), t.Type == lexer.TokenEOF:
+			return false
+		case t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment:
+			return true
+		}
+	}
+	return false
+}
+
+// builderListLines is the first and last line, counted from 1, of the list
+// an SSL data source's builder reads after :PARAMETERS; zero for none.
+func builderListLines(text string) [2]int {
+	b := sslBuilderParameters(text)
+	if b.at < 0 || len(b.items) == 0 {
+		return [2]int{}
+	}
+	return [2]int{strings.Count(text[:b.at], "\n") + 1, strings.Count(text[:b.items[len(b.items)-1][1]], "\n") + 1}
 }
 
 // terminates reports whether the formatter ends the line at tokens[wsIndex]
@@ -1981,6 +2146,19 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 			state.sqlByUse[i] = opts.queries[place]
 		}
 	}
+	keepCase := map[int]bool{}
+	if opts.DataSource {
+		text := tokensText(tokens)
+		state.builderLines, state.lineShift = opts.builderLines, opts.lineShift
+		if !opts.inRange {
+			state.builderLines = builderListLines(text)
+		}
+		for i, t := range tokens {
+			if t.Type == lexer.TokenKeyword && t.Text != ":PARAMETERS" && strings.EqualFold(t.Text, ":PARAMETERS") && takesTheBuilder(text, tokens, tokenToRange(t).Start) {
+				keepCase[i] = true
+			}
+		}
+	}
 	skipThrough := -1
 	for i, token := range tokens {
 		if i <= skipThrough {
@@ -2003,6 +2181,33 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 		}
 
 		// Check if this is an end-of-line comment (comment on same line as code)
+		// A comment inside a :LABEL statement is written where it stands:
+		// moved to the line end it takes the label's `;` with it, and
+		// `:LABEL  L1 ;` no longer compiles (Branch() matches the text up
+		// to the `;`).
+		// So is one before the `;` of a :REGION, :BEGININLINECODE or
+		// their closer: moved after it, the comment became the body's
+		// first text, and GetRegion or GetInlineCode returned it (the SSL
+		// runner).
+		// So is one in the list a data source's builder reads as text:
+		// moved out of a bracket to the line end, its `;` cut the list
+		// there (RunDS: [10, "A"], then "No default value for one or more
+		// parameters").
+		if token.Type == lexer.TokenComment && (state.inLabel || state.inBlockHead ||
+			token.Line+state.lineShift >= state.builderLines[0] && token.Line+state.lineShift <= state.builderLines[1] && codeAfterOnLine(tokens, i)) {
+			// In the builder's list, the comment is set off by one space
+			// from the code before it, whether or not one stood there: a
+			// comma's space came and went on alternate passes, and the
+			// format never settled.
+			if out := state.builder.String(); !state.inLabel && !state.inBlockHead && out != "" && !strings.ContainsRune(" \t\n(", rune(out[len(out)-1])) {
+				state.builder.WriteByte(' ')
+				state.currentLineLen++
+			}
+			state.builder.WriteString(token.Text)
+			state.currentLineLen += len(token.Text)
+			state.prevToken = token
+			continue
+		}
 		if token.Type == lexer.TokenComment {
 			if isEndOfLineComment(token, state.lastNonWSToken) {
 				// Store this comment to be written before the next newline.
@@ -2015,13 +2220,13 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 					commentCopy.Text = state.pendingComment.Text + "  " + token.Text
 				}
 				state.pendingComment = &commentCopy
-				// The comment moves to the line end; when it was the only
-				// separator between two words (`A/*;B`, `A/*;:IF`), keep
-				// one space or the words fuse into different tokens on the
-				// next pass (issue #256, found by FuzzFormat).
-				if i+1 < len(tokens) && wordLike(state.lastNonWSToken) && wordLike(tokens[i+1]) {
-					state.builder.WriteString(" ")
-					state.currentLineLen++
+				// The comment moves to the line end, and where it stood it
+				// separated the code on either side as a space does. With
+				// code right after it, lay that out as after a space: glued,
+				// `A/*;B` became one name (issue #256, found by FuzzFormat)
+				// and `a - /*c;-b` became `a--b`, a decrement.
+				if i+1 < len(tokens) && tokens[i+1].Type != lexer.TokenWhitespace {
+					state.handleWhitespace(lexer.Token{Type: lexer.TokenWhitespace, Text: " ", Line: token.Line, Column: token.Column}, tokens, i)
 				}
 				continue
 			}
@@ -2082,7 +2287,7 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 
 		state.noteDeclListStart(token)
 		state.noteDelimStart(token)
-		state.updateSQLFunctionState(token)
+		state.updateSQLFunctionState(tokens, i)
 		tokenWritten := state.writeOperatorOrComma(token, tokens, i)
 		if !tokenWritten {
 			tokenWritten = state.writeTokenWithSQLFormatting(token)
@@ -2092,7 +2297,9 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 			// text `LABELName`, which Branch() matches exactly; `:LABEL Name`
 			// would store `LABEL Name` and send every Branch("LABELName") to a
 			// label that no longer exists (reference keywords/LABEL.md).
-			if token.Type == lexer.TokenKeyword && isLabelKeywordMashed(token.Text) {
+			// So is a label's text: `:LABEL retry nil;` stores `LABEL
+			// retry nil`, and NIL there sent its Branch() nowhere.
+			if token.Type == lexer.TokenKeyword && (isLabelKeywordMashed(token.Text) || state.inLabel && labelWord(token)) {
 				state.builder.WriteString(token.Text)
 				state.currentLineLen += len(token.Text)
 			} else if token.Type == lexer.TokenKeyword && strings.HasPrefix(token.Text, ".") {
@@ -2100,6 +2307,9 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 				normalized := strings.ToUpper(token.Text)
 				state.builder.WriteString(normalized)
 				state.currentLineLen += len(normalized)
+			} else if keepCase[i] {
+				state.builder.WriteString(token.Text)
+				state.currentLineLen += len(token.Text)
 			} else if token.Type == lexer.TokenKeyword && !strings.HasPrefix(token.Text, ":") {
 				// Bare keyword (e.g. NIL) — uppercase, no colon added
 				normalized := strings.ToUpper(token.Text)
@@ -2197,12 +2407,6 @@ func trailingComment(tokens []lexer.Token, idx int) bool {
 	return next == nil || next.Type == lexer.TokenEOF
 }
 
-// wordLike reports whether a token is an identifier, number or keyword —
-// a token that fuses with an adjacent word when nothing separates them.
-func wordLike(t lexer.Token) bool {
-	return t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenNumber || t.Type == lexer.TokenKeyword
-}
-
 // isEndOfLineComment checks if a comment token is an end-of-line comment
 // (a comment on the same line as code, following code).
 func isEndOfLineComment(comment lexer.Token, lastNonWSToken lexer.Token) bool {
@@ -2276,6 +2480,17 @@ func needsSemicolonAtLineEnd(lastToken lexer.Token, tokens []lexer.Token, wsInde
 	if lastToken.Type == lexer.TokenOperator && lastToken.Text != "++" && lastToken.Text != "--" {
 		return false
 	}
+	// A prefix `++`/`--` (`nTotal + --` with its operand on the next line)
+	// ends nothing: a `;` after it made code that runs fail ("Expected
+	// expression, found ;" in the SSL runner).
+	if lastToken.Text == "++" || lastToken.Text == "--" {
+		if li := previousSignificantTokenIndex(tokens, wsIndex-1); li >= 0 && tokens[li].Text == lastToken.Text {
+			bi := previousSignificantTokenIndex(tokens, li-1)
+			if bi < 0 || !(tokens[bi].Type == lexer.TokenIdentifier || tokens[bi].Text == ")" || tokens[bi].Text == "]") {
+				return false
+			}
+		}
+	}
 	if lastToken.Text == ":=" {
 		return false
 	}
@@ -2313,8 +2528,12 @@ func needsSemicolonAtLineEnd(lastToken lexer.Token, tokens []lexer.Token, wsInde
 		// keywords, so the lookahead below returns false. Every sibling
 		// opener (:IF, :TRY, :WHILE, :PROCEDURE) already gets a semicolon
 		// because nothing continues it.
+		// Its own `;` on a later line (`:BEGINCASE ⏎ ;`) still ends it: a
+		// second one is an empty statement before the first :CASE, which
+		// does not compile ("Expected :, found ;" in the SSL runner).
 		if keyword == "BEGINCASE" {
-			return true
+			next := findNextSignificant(tokens, wsIndex)
+			return next == nil || next.Text != ";"
 		}
 
 		// A keyword that takes an operand, ending its line, has that
@@ -2326,7 +2545,7 @@ func needsSemicolonAtLineEnd(lastToken lexer.Token, tokens []lexer.Token, wsInde
 		// means the operand really is absent, and the lookahead below
 		// still terminates the statement.
 		if operandKeywords[keyword] {
-			if next := findNextSignificant(tokens, wsIndex); next != nil && next.Type != lexer.TokenKeyword {
+			if next := findNextSignificant(tokens, wsIndex); next != nil && (next.Type != lexer.TokenKeyword || isValueKeyword(*next)) {
 				return false
 			}
 		}
@@ -2484,13 +2703,11 @@ func isOperator(token lexer.Token) bool {
 	if token.Text == ":=" {
 		return true
 	}
-	// Comparison operators
-	ops := map[string]bool{
-		"=": true, "<>": true, "!=": true,
-		"<": true, ">": true, "<=": true, ">=": true,
-		"+": true, "-": true, "*": true, "/": true,
+	switch token.Text {
+	case "=", "<>", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/":
+		return true
 	}
-	return ops[token.Text]
+	return false
 }
 
 // isOpenParen checks if token is an opening delimiter.
@@ -2802,17 +3019,46 @@ func trimTrailingWhitespacePerLine(text string) string {
 	// #216 review residual: 343 corpus files). Comment interiors are
 	// deliberately trimmed (the D7 exception for line-end whitespace).
 	mask := literalLineMask(text, lexer.TokenString, lexer.TokenCodeBlock, lexer.TokenRegionBody)
+	inLabel := labelLineEnds(text)
 	lines := strings.Split(text, "\n")
 	for i := range lines {
 		// Line i's end is inside a literal exactly when line i+1 starts
 		// inside it; the last line always ends outside.
-		if i+1 < len(lines) && mask[i+1] {
+		if i+1 < len(lines) && mask[i+1] || inLabel[i] {
 			continue
 		}
 		lines[i] = strings.TrimRight(lines[i], " \t")
 	}
 	return strings.Join(lines, "\n")
 }
+
+// labelLineEnds marks the lines (0-based) whose end stands inside a
+// :LABEL's text, which goes on to the next line (`:LABEL A ⏎B;`): Branch()
+// matches the text as written, the space before the line break too (the
+// SSL runner: "Bad label content in ILGenerator" once it was trimmed).
+func labelLineEnds(text string) map[int]bool {
+	if !labelKeyword.MatchString(text) {
+		return nil
+	}
+	ends := map[int]bool{}
+	tokens := formatLex(text)
+	for i, t := range tokens {
+		if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":LABEL") && !isLabelKeywordMashed(t.Text) {
+			continue
+		}
+		for j := i + 1; j < len(tokens) && tokens[j].Type != lexer.TokenEOF; j++ {
+			if tokens[j].Text == ";" && tokens[j].Type == lexer.TokenPunctuation {
+				for l := t.Line - 1; l < tokens[j].Line-1; l++ {
+					ends[l] = true
+				}
+				break
+			}
+		}
+	}
+	return ends
+}
+
+var labelKeyword = regexp.MustCompile(`(?i):LABEL`)
 
 // capConsecutiveBlankLines collapses runs of N+1 or more blank lines (whitespace
 // only) into exactly `max` blank lines. Lines that contain non-whitespace text
@@ -2851,10 +3097,6 @@ func capConsecutiveBlankLines(text string, max int) string {
 // formatted text so string literals and comments are literal text and never
 // rewritten (issue #34).
 func canonicalizeBuiltinCasing(text string) string {
-	canonical := constants.CanonicalFunctionNames()
-	if len(canonical) == 0 {
-		return text
-	}
 	tokens := formatLex(text)
 	// Code the parser cannot accept keeps its casing (issue #351).
 	verbatimEnd := -1
@@ -2869,8 +3111,8 @@ func canonicalizeBuiltinCasing(text string) string {
 			verbatimEnd = end
 		}
 		if tok.Type == lexer.TokenIdentifier && i > verbatimEnd && isCallSite(tokens, i) && !isMemberName(tokens, i) {
-			if pascal, ok := canonical[strings.ToLower(tok.Text)]; ok {
-				b.WriteString(pascal)
+			if sig, ok := constants.GetFunctionSignature(tok.Text); ok {
+				b.WriteString(sig.Name)
 				continue
 			}
 		}

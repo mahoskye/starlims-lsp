@@ -160,7 +160,7 @@ func wrapOneLine(line string, toks []lexer.Token, inheritedSubscripts int, isCon
 	var prev lexer.Token
 	havePrev := false
 	pendingOpen := -1
-	for _, t := range toks {
+	for ti, t := range toks {
 		if pendingOpen >= 0 && t.Type != lexer.TokenComment {
 			ind := len([]rune(leadingIndentString(line)))
 			if !isCloseParen(t) && visualWidth(string(runes[ind:t.Column-1]), opts) <= alignCap(opts) {
@@ -189,7 +189,7 @@ func wrapOneLine(line string, toks []lexer.Token, inheritedSubscripts int, isCon
 			case prev.Text == "," && t.Text != "," && t.Text != ";" && !isCloseParen(t) &&
 				t.Type != lexer.TokenComment,
 				prev.Text == ":=" && t.Type != lexer.TokenComment,
-				isContinuationOperator(t) && !isUnaryContext(prev, false):
+				isContinuationOperator(t) && !isUnaryContext(prev, false) && !exponentSign(toks, ti) && !gluedHere(toks, ti):
 				cands = append(cands, pos)
 				o := -1
 				if n := len(open); n > 0 {
@@ -367,4 +367,13 @@ func visualWidth(s string, opts FormattingOptions) int {
 		}
 	}
 	return w
+}
+
+// gluedHere reports whether toks[i] is a logical operator written against
+// the token before it (`2.AND.b`), which a line break would split: SSL
+// reads it as the number `2.` and a name, and fails, where the split line
+// runs (diag.glued_logical_operator). toks holds no white space, so the
+// columns tell whether the two touch.
+func gluedHere(toks []lexer.Token, i int) bool {
+	return gluedLogicalOperator(toks, i) && toks[i-1].Line == toks[i].Line && toks[i-1].Column+toks[i-1].RuneLen() == toks[i].Column
 }

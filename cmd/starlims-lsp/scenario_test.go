@@ -368,7 +368,7 @@ func checkInvariants(input, inputName string, flags []string) []invariantFailure
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		edits := providers.FormatDocumentRange(once, i, 0, i, len([]rune(line)), opts.fmt)
+		edits := providers.FormatDocumentRange(once, i, i, len([]rune(line)), opts.fmt)
 		if len(edits) == 0 {
 			continue
 		}

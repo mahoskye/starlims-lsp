@@ -15,6 +15,7 @@ spec_options:
 tests:
   - internal/providers/providers_test.go
   - internal/providers/fp_triage_304_test.go
+  - internal/providers/fourth_pass_mends_test.go
 history:
   - date: 2026-02-02
     ref: "commit 7261172"
@@ -66,29 +67,86 @@ history:
       and index 0 there is known to be right rather than worth
       verifying. Every --info finding on unmodified product code was this
       shape. Other member receivers keep the info advisory.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      An array or string written in place is a receiver too: `{1, 2}[0]`,
+      `{{1, 2}}[1][0]` and `"abc"[0]` are errors, which the SSL runner fails
+      when they run. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Another procedure's variable of the name, assigned a .NET value, made
+      `aRows[0]` an advisory hidden by default; the SSL runner fails it. A
+      procedure's assignments count in it alone. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A procedure's own parameter or :DECLARE of a name took the script's
+      .NET-derived assignment of it, so its index 0 was the advisory, hidden
+      by default; it is the error now (the SSL runner: "Index was out of
+      range"). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A name with a dot in it that the file declares is a bare variable:
+      `:DECLARE a.b;` then `a.b[0]` is an error (the SSL runner: "Index
+      was out of range"); the rules that read a loop or an index read it
+      as they read any name. A literal after such a name in the same
+      statement (`a.b[1] + {1, 2}[0]`) is no longer missed. Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Pass 41: in a code block, `aBytes[0]` on a variable assigned from a
+      .NET call before the block was an error, where the same access
+      outside one is info: the body was read alone, without the
+      assignments before it.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A code block's parameter named like a script variable whose
+      last assignment was a member call (`aB := o:GetProperty("p");
+      f := {|aB| aB[0]}`) was judged as that variable and got the
+      info; the SSL runner fails it ("Index was out of range"). A
+      block's parameter is its own variable now, as a procedure's
+      :PARAMETERS is.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-first pass (C18): any number literal that is zero, in
+      brackets or after a sign (`a[0.0]`, `a[00]`, `a[-0]`,
+      `a[(0)]`), is index 0; the SSL runner fails each.
 issues: []
 ---
 
 ## Behavior
 
-Flags a subscript that is exactly the literal `0`, in any dimension of an
-array access — `aItems[0]`, `aRows[1][0]`, `aRows[1, 0]`, `aRows[0, 1]`.
+Flags a subscript that is a number literal equal to zero — `0`, and
+`0.0`, `00`, `.0`, in brackets or after a sign (`-0`, `(0)`), which the
+SSL runner fails alike — in any dimension of an array access —
+`aItems[0]`, `aRows[1][0]`, `aRows[1, 0]`, `aRows[0, 1]`.
 SSL arrays and string positions are 1-based (ssl-style-guide
 `arrays_one_based`), so index 0 can never address a native SSL element.
-Subscripts are read from the expression tree; the range covers the `0`
-literal.
+Subscripts are read from the expression tree; the range covers the
+number literal.
 
 Severity follows what the subscripted value is:
 
 - **Error** when the receiver is a bare variable (`aValues[0]`) — a native
-  SSL array access.
+  SSL array access — or an array or string written in place (`{1, 2}[0]`,
+  `"abc"[0]`, `[abc][0]`), which the SSL runner fails ("Index should be
+  between 1 and 2").
 - **Info** (the opt-in advisory tier) when the value is plausibly a
   0-based .NET collection: the receiver is reached through `:` member
   access (`dataSet:Tables[0]`, `oObj:Prop:Items[0]`), or the variable's
   most recent assignment (file order) has a right-hand side containing a
   colon member call or a `LimsNetConnect`/`LimsNetCast` call
   (`aBytes := oInt:ToByteArray(); ... aBytes[0]`). A later reassignment
-  from a non-.NET right-hand side restores the error. The message says
+  from a non-.NET right-hand side restores the error. A code block's
+  body is judged where the block stands, so an assignment before it
+  counts there too; a parameter of the block is a variable of its own,
+  which no assignment of the script reaches. The message says
   zero-based indexing may be valid for .NET collections.
 
 The diagnostic code is the same in both cases.

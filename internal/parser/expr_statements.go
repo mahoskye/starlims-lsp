@@ -167,8 +167,10 @@ func statementEnd(tokens []lexer.Token, start int) int {
 func parseStatement(tokens []lexer.Token, start, end int) (StatementExprs, bool) {
 	se := StatementExprs{Start: start, End: end, Unexpected: -1}
 	first := tokens[start]
+	// .T., .F. and NIL are values the lexer gives as keywords.
+	value := first.Type == lexer.TokenKeyword && (strings.HasPrefix(first.Text, ".") || strings.EqualFold(first.Text, "NIL"))
 
-	if first.Type == lexer.TokenKeyword {
+	if first.Type == lexer.TokenKeyword && !value {
 		kw := strings.ToUpper(strings.TrimPrefix(first.Text, ":"))
 		switch {
 		case exprAfterKeyword[kw]:
@@ -189,39 +191,59 @@ func parseStatement(tokens []lexer.Token, start, end int) (StatementExprs, bool)
 			se.finish(tokens, e, start+1, next, fail, "an expression", "")
 			return se, true
 		case kw == "DEFAULT":
-			// :DEFAULT ident, expr;
+			// :DEFAULT ident, expr {, ident, expr};  Exprs holds each
+			// target and its value in turn. The compiler reads pairs until
+			// the `;` (the SSL runner: `:DEFAULT nA, 1, nB, 2;` gives
+			// {1, 2}).
 			se.Kind = StmtDefault
-			idIdx := nextSignificantIndex(tokens, start+1, end)
-			if idIdx < 0 {
-				idIdx = end
-			}
-			if tokens[idIdx].Type != lexer.TokenIdentifier {
-				se.Unexpected, se.Expected = idIdx, "a parameter name"
-				se.Exprs = []*Expr{unknownAt(idIdx), unknownAt(idIdx)}
+			at := start + 1
+			for {
+				idIdx := nextSignificantIndex(tokens, at, end)
+				if idIdx < 0 {
+					idIdx = end
+				}
+				if tokens[idIdx].Type != lexer.TokenIdentifier {
+					se.Unexpected, se.Expected = idIdx, "a parameter name"
+					se.Exprs = append(se.Exprs, unknownAt(idIdx), unknownAt(idIdx))
+					return se, true
+				}
+				target := &Expr{Kind: ExprIdentifier, Start: idIdx, End: idIdx, Name: tokens[idIdx].Text}
+				commaIdx := nextSignificantIndex(tokens, idIdx+1, end)
+				if commaIdx < 0 {
+					commaIdx = end
+				}
+				if tokens[commaIdx].Type != lexer.TokenPunctuation || tokens[commaIdx].Text != "," {
+					se.Unexpected, se.Expected = commaIdx, "','"
+					se.Exprs = append(se.Exprs, target, unknownAt(commaIdx))
+					return se, true
+				}
+				e, next, fail := parseValueAt(tokens, commaIdx+1)
+				se.Exprs = append(se.Exprs, target, e)
+				if fail < 0 {
+					if n := nextSignificantIndex(tokens, next, end); n >= 0 && tokens[n].Type == lexer.TokenPunctuation && tokens[n].Text == "," {
+						at = n + 1
+						continue
+					}
+				}
+				se.finish(tokens, e, commaIdx+1, next, fail, "a default value", "")
 				return se, true
 			}
-			target := &Expr{Kind: ExprIdentifier, Start: idIdx, End: idIdx, Name: tokens[idIdx].Text}
-			commaIdx := nextSignificantIndex(tokens, idIdx+1, end)
-			if commaIdx < 0 {
-				commaIdx = end
-			}
-			if tokens[commaIdx].Type != lexer.TokenPunctuation || tokens[commaIdx].Text != "," {
-				se.Unexpected, se.Expected = commaIdx, "','"
-				se.Exprs = []*Expr{target, unknownAt(commaIdx)}
-				return se, true
-			}
-			e, next, fail := parseValueAt(tokens, commaIdx+1)
-			se.Exprs = []*Expr{target, e}
-			se.finish(tokens, e, commaIdx+1, next, fail, "a default value", "")
-			return se, true
 		case kw == "FOR":
 			return parseForHeader(tokens, start, end)
 		}
 		return se, false
 	}
 
-	if first.Type != lexer.TokenIdentifier && !(first.Type == lexer.TokenPunctuation && first.Text == "(") &&
-		first.Type != lexer.TokenOperator {
+	// A statement may start with any value: `5;`, `"x";` and `{1};` run
+	// in the SSL runner, and `0 when the table is empty;` (the rest of a
+	// comment a `;` ended) is reported where it stops parsing. So is a
+	// leading comma, a list's `;` typed too early (`:DECLARE nA;⏎, nB;`;
+	// the runner: "Expected expression, found ,").
+	switch {
+	case value, first.Type == lexer.TokenIdentifier, first.Type == lexer.TokenOperator,
+		first.Type == lexer.TokenNumber, first.Type == lexer.TokenString, first.Type == lexer.TokenCodeBlock,
+		first.Type == lexer.TokenPunctuation && (first.Text == "(" || first.Text == "{" || first.Text == ","):
+	default:
 		return se, false
 	}
 

@@ -20,6 +20,15 @@ history:
       quotient works (`a[4 / 2]`). `/` always divides exactly, so
       `aRows[nCount / 2]` fails whenever nCount is odd. Severity set by
       ssl-style-guide's array_index_whole_number (error).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A division of signed literals that comes out whole (`a[-4 / -2]`) was
+      reported; the SSL runner indexes it. Signs on the literals are read now. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      `a[-1.5]` was missed: the sign before a literal is read now. Raised by an independent checker.
 issues: []
 ---
 

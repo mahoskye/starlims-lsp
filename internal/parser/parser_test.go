@@ -825,8 +825,8 @@ func TestParser_ExtractTopLevelParameters(t *testing.T) {
 :PARAMETERS sInner;
 :ENDPROC;`
 
-	p, root := parseInput(t, input)
-	params, line := p.ExtractTopLevelParameters(root)
+	p, _ := parseInput(t, input)
+	params, line := p.ExtractTopLevelParameters()
 
 	if len(params) != 2 || params[0] != "sName" || params[1] != "nMode" {
 		t.Errorf("expected [sName nMode], got %v", params)
@@ -843,8 +843,8 @@ func TestParser_ExtractTopLevelParameters_NoneBeforeProcedure(t *testing.T) {
 :PARAMETERS sInner;
 :ENDPROC;`
 
-	p, root := parseInput(t, input)
-	params, line := p.ExtractTopLevelParameters(root)
+	p, _ := parseInput(t, input)
+	params, line := p.ExtractTopLevelParameters()
 
 	if params != nil || line != -1 {
 		t.Errorf("expected (nil, -1), got (%v, %d)", params, line)
@@ -852,8 +852,8 @@ func TestParser_ExtractTopLevelParameters_NoneBeforeProcedure(t *testing.T) {
 }
 
 func TestParser_ExtractTopLevelParameters_EmptyScript(t *testing.T) {
-	p, root := parseInput(t, "")
-	params, line := p.ExtractTopLevelParameters(root)
+	p, _ := parseInput(t, "")
+	params, line := p.ExtractTopLevelParameters()
 	if params != nil || line != -1 {
 		t.Errorf("expected (nil, -1), got (%v, %d)", params, line)
 	}

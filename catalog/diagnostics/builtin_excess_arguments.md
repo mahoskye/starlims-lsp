@@ -59,6 +59,15 @@ history:
       Trailing skipped slots no longer count as surplus: `DoProc("P",
       {1},,)` is exactly `DoProc("P", {1})` (trailing_skip_commas reports
       it); a real surplus argument before them still fires.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      IIf with a fourth argument, or a trailing empty one, was said to have it
+      dropped, or (trailing_skip_commas) to have it padded with NIL, and the
+      skip-comma fix made the failing call run. The compiler counts IIf's
+      arguments and refuses any count but three ("Invalid number of arguments
+      for function IIF." in the SSL runner); that is now an error, and
+      trailing_skip_commas leaves IIf alone. Raised by an independent checker.
 issues: []
 ---
 
@@ -68,16 +77,14 @@ Flags a builtin call that passes more arguments than the builtin's
 published signature accepts. Calls come from the expression AST's
 call-site index, so a bare `Name(...)` call is distinguished from a
 member call structurally and nesting is respected by construction.
-Maximum arity comes from the generated element inventory
-(`GeneratedFunctionSummaries` signature strings, counting optional `[x]`
-parameters) combined with the curated signature list, taking the larger
-count. Functions whose signature is variadic (`...`), unparseable, or
-absent are never flagged — unknown arity stays silent. Skipped arguments
-(`,,`) count as arguments; a single trailing comma does not. The range
-spans the surplus arguments, taken from their own subtrees; when the
-first surplus slot is a skipped argument there is no expression to point
-at and the call name carries the range. The message names the accepted
-and surplus counts.
+Maximum arity is the number of parameter rows of the function's
+signature, or of its longest call form. Functions whose published
+signature is variadic (`...`), cut short, or absent are never flagged —
+unknown arity stays silent. Skipped arguments (`,,`) count as arguments;
+a single trailing comma does not. The range spans the surplus arguments,
+taken from their own subtrees; when the first surplus slot is a skipped
+argument there is no expression to point at and the call name carries
+the range. The message names the accepted and surplus counts.
 
 It must NOT flag:
 

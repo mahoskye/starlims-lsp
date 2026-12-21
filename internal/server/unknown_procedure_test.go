@@ -161,3 +161,35 @@ func TestUnknownCalls_AFileOfTheNameElsewhereIsNotTheTarget(t *testing.T) {
 		}
 	}
 }
+
+// [spec feature.diagnostics_pipeline/A49] — an editor may open a file
+// with text that is not on disk (an unsaved buffer restored): the other
+// open documents' problems follow that text from the open on, as after a
+// change.
+func TestUnknownCalls_FollowADocumentOpenedWithUnsavedText(t *testing.T) {
+	old := refreshDelay
+	refreshDelay = 10 * time.Millisecond
+	t.Cleanup(func() { refreshDelay = old })
+
+	root := t.TempDir()
+	lab := filepath.Join(root, "Server Scripts", "Lab")
+	if err := os.MkdirAll(lab, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, lab, "Tool.srvscr", ":PROCEDURE Run;\n:RETURN 1;\n:ENDPROC;\n")
+	writeTestFile(t, lab, "Use.srvscr", ":DECLARE n;\nn := ExecFunction(\"Lab.Tool.Go\", {});\n:RETURN n;\n")
+	tool := pathToURI(filepath.Join(lab, "Tool.srvscr"))
+	use := pathToURI(filepath.Join(lab, "Use.srvscr"))
+
+	c := newTestClient(t)
+	c.start(root, nil)
+	text, _ := readSource(uriToPath(use))
+	c.open(use, text)
+	c.eventually("the call to a procedure the script on disk lacks", func() bool {
+		return strings.Contains(c.lastCodes(use), "unknown_procedure")
+	})
+	c.open(tool, ":PROCEDURE Go;\n:RETURN 1;\n:ENDPROC;\n")
+	c.eventually("no report once the script is open with the procedure", func() bool {
+		return !strings.Contains(c.lastCodes(use), "unknown_procedure")
+	})
+}

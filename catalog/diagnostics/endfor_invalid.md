@@ -38,14 +38,24 @@ history:
       The block scanner now pairs `:ENDFOR` with its `:FOR` silently, so
       the loop is no longer also reported as unclosed_block — one typo,
       one finding.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix to `:NEXT`, and Fix All with it, is offered only where the
+      innermost open block is a :FOR: under a :WHILE, or with none open,
+      it gave a new error. The message no longer calls the block a FOR
+      loop where it is not one. Raised by an independent checker.
 issues: []
 ---
 
 ## Behavior
 
 Flags every colon-prefixed `:ENDFOR` keyword token (case-insensitive, so
-`:endfor` also fires) with the message that FOR loops must be terminated
-with `:NEXT`. `:ENDFOR` is special-cased out of the generic
+`:endfor` also fires) with the message that it is not SSL and a `:FOR`
+loop ends with `:NEXT`. The fix to `:NEXT` is offered only where the
+innermost open block is a `:FOR`: elsewhere `:NEXT` would end the wrong
+block, or none, and be an error of its own (mismatched_block_end,
+unmatched_block_end). `:ENDFOR` is special-cased out of the generic
 `unknown_keyword` rule because the intent is unambiguous and deserves a
 targeted fix-it message at error severity. Two emit sites exist — the
 normal and the data-source keyword-form checks — with identical severity

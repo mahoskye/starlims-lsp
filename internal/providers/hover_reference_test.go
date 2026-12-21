@@ -99,7 +99,7 @@ func TestCreateUdObjectShowsCallForms(t *testing.T) {
 	}
 
 	text := `o := CreateUdObject("Cat.Cls", `
-	help := GetSignatureHelpWithProcedures(tokenizeForSignatureHelp(t, text), nil, 1, len(text)+1)
+	help := GetSignatureHelpFromTokens(tokenizeForSignatureHelp(t, text), 1, len(text)+1)
 	if help == nil {
 		t.Fatal("expected CreateUdObject signature help")
 	}
@@ -116,7 +116,7 @@ func TestCreateUdObjectShowsCallForms(t *testing.T) {
 func TestSignatureHelp_ReferenceLabel(t *testing.T) {
 	// [spec feature.signature_help/A10]
 	text := `aRows := SQLExecute(sSQL, `
-	help := GetSignatureHelpWithProcedures(tokenizeForSignatureHelp(t, text), nil, 1, len(text)+1)
+	help := GetSignatureHelpFromTokens(tokenizeForSignatureHelp(t, text), 1, len(text)+1)
 	if help == nil || len(help.Signatures) != 1 {
 		t.Fatalf("expected one SQLExecute signature, got %+v", help)
 	}

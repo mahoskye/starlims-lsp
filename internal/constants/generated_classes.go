@@ -5,39 +5,6 @@ package constants
 
 // Generated class inventory: constructors, methods, properties (29 classes).
 
-// GeneratedClassNames is the canonical PascalCase list of built-in SSL classes.
-var GeneratedClassNames = []string{
-	"AzureStorage",
-	"BatchSupport",
-	"CDataColumn",
-	"CDataColumns",
-	"CDataField",
-	"CDataRow",
-	"CDataTable",
-	"Email",
-	"EnterpriseExporter",
-	"FtpsClient",
-	"HtmlConverter",
-	"PatcherSupport",
-	"PdfSupport",
-	"RegSetup",
-	"SDMS",
-	"SDMSDocUploader",
-	"Sequence",
-	"SQLConnection",
-	"SSLBaseDictionary",
-	"SSLCodeProvider",
-	"SSLDataset",
-	"SSLError",
-	"SSLExpando",
-	"SSLIntDictionary",
-	"SSLRegex",
-	"SSLSQLError",
-	"SSLStringDictionary",
-	"TablesImport",
-	"WebServices",
-}
-
 // GeneratedClassDetails maps each class name (lowercase) to its constructors, properties, and methods.
 var GeneratedClassDetails = map[string]ClassDetails{
 	"azurestorage": {

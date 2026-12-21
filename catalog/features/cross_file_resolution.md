@@ -160,6 +160,28 @@ history:
       `Orders.Helpers` already did (A26). Both were candidates, so a
       rename left every such call as one that could mean either
       (feature.rename A40).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A class file whose :CLASS follows a :REGION (which the SSL runner runs)
+      was no class to the index: :INHERIT and method targets reached nothing,
+      `Me:` completion missed the parent's methods, and workspace symbols
+      named its methods as functions. A :REGION before :CLASS is skipped now;
+      inline code there is not (the SSL runner: "Unsupported directive
+      :CLASS"). Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A dispatch target naming a script and a procedure of a script it brings
+      in with :INCLUDE found nothing, and renaming that procedure left the
+      call; the SSL runner reaches it. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An :INCLUDE in a procedure, a block, a region or an inline-code body
+      joins nothing (the SSL runner: "Invalid method" for a procedure it would
+      bring in) and is no longer read as joining one, for every feature that
+      follows includes.
 issues: []
 ---
 
@@ -215,6 +237,11 @@ path after `:INCLUDE` is not such an argument and is read as it was: bare
   not: the folder stands in for the category, as in the parent-folder
   reading of a 2-part target. When no such script exists, every script of
   the name is a candidate as before.
+- A script's procedures include those of the scripts it brings in with
+  `:INCLUDE`, at every level, which compile into it: a target naming the
+  script and such a procedure resolves to it there (the SSL runner runs
+  `ExecFunction("T.B.LP")` with `LP` in a script `B` includes). The
+  script's own procedure of the name comes first.
 - Final fallback for either shape: the last segment as a
   **workspace-unique** procedure name — applied only when no rule found
   the named script and exactly one candidate exists. Two or more

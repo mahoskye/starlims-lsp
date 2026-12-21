@@ -60,6 +60,83 @@ history:
       comment there leaves the annotation in force. The SSL runner does
       not model visibility annotations and could not be asked. The file
       form stays for an annotation that shares its line with code.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      In a data source, the Suppress fix for a finding on an inner line of
+      its :PARAMETERS wrote a comment inside the list, whose `;` ends the list
+      for the builder ("No default value for one or more parameters"). It now
+      gives the form for the whole file, as for a code block (A15). Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A SQL data source whose query opens with a placeholder
+      (`SELECT @nA AS v`) was read as SSL by the code actions, and Suppress
+      wrote an SSL comment into the SQL, where it never closes: the query
+      returned nothing in the runner. A placeholder now opens a SQL statement
+      there, and no SSL fix is offered. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The DoProc rewrite dropped a comment between the procedure's name and
+      its `(`, and the dot fix on `o.p.AND..T.` glued `.AND.` to the member, a
+      new error. Neither is offered in those places now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      The NOT fix kept no comment between NOT and its comparison, and
+      Fix All on `o.p.AND.b` gave `o:p. .AND. b`, which the SSL runner
+      fails. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      In a data source, the suppress fix on a later line of a
+      :PARAMETERS or :DEFAULT list gives the form for the whole file
+      whatever the first default is: the list runs to its first ';',
+      where a `.T.`, NIL or `.AND.` default had ended it early and the
+      comment went inside (RunDS: 2 before, "No default value for one or
+      more parameters" after). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      No fix edits an inline-code body, as none edits a code block: it is
+      text the code reads. The keyword fix and Fix All made a data
+      source's inline `:parameters` upper case, which its builder then
+      took for the data source's own (the SSL runner: RunDS 1, then
+      "Expected ;, found :="), and changed what GetInlineCode returns.
+      Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix for a word operator with its dots lost is not offered after
+      a bare run of dots (`o.b.OR..NOT.b`): it wrote `.OR.. .NOT. b`,
+      still an unknown token. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Suppress on this line, for a finding in code after
+      `:ENDINLINECODE;`, wrote the comment into the inline-code body
+      (GetInlineCode gained it in the SSL runner); it is the file form
+      now, as it is for a line that begins inside a multi-line string,
+      comment or region body, which had no suppression. Raised by an
+      independent checker.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): an inline-code body on the line of
+      its head or its closer (`:BEGININLINECODE Q; SELECT … AND …`)
+      took fixes and Fix All, which the body-line guard did not
+      reach ([[1]], then "near \".\": syntax error"); the guard goes
+      by position now.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-ninth pass (C16): keyword_uppercase's fix and Fix All
+      wrote `o :Label` as `o :LABEL` ("Expected ;, found LABEL"); a
+      `:Label` after a value is a member and gets no keyword
+      finding. Fix All needed two passes for `b AND.o.p` and `b
+      OR.o.r.s`: the operator fix takes the dot of `.o.` too, and a
+      name after `.o.` whose o the file has takes the colon.
 issues: []
 ---
 
@@ -74,14 +151,15 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   semantics-preserving repair backed directly by the lexer/parser:
   - `keyword_uppercase`: uppercases the colon keyword (`:if` → `:IF`).
   - `bare_logical_operator`: wraps bare `AND`/`OR`/`NOT` in dots (`.AND.`, `.OR.`, `.NOT.`).
-  - `endfor_invalid`: replaces `:ENDFOR` with `:NEXT`.
+  - `endfor_invalid`: replaces `:ENDFOR` with `:NEXT`, where the
+    innermost open block is a `:FOR`.
   - `dot_property_access`: replaces `.` with `:` (`oObj.Prop` → `oObj:Prop`).
   - `not_preferred_operator`: replaces `<>` or `#` with `!=`.
   - `c_style_comment_closer`: removes C-style `*/` so the comment closes cleanly with `;`.
   - `spaced_skip_commas`: tightens whitespace between skip-commas (`{a, , b}` → `{a,, b}`).
   - `trailing_skip_commas`: removes trailing skip-commas before `)`.
-  - `class_instantiation_curly`: converts built-in class `Name(...)` to `Name{...}`.
-  - `createudobject_builtin_misuse`: converts `CreateUdObject("BuiltIn")` to `BuiltIn{}` (and `CreateUdObject("BuiltIn", {args})` to `BuiltIn{args}` when the second argument is an array literal).
+  - `class_instantiation_curly`: converts built-in class `Name(...)` to `Name{...}`, where the reference lists a constructor taking that many arguments.
+  - `createudobject_builtin_misuse`: converts `CreateUdObject("BuiltIn")` to `BuiltIn{}` (and `CreateUdObject("BuiltIn", {args})` to `BuiltIn{args}` when the second argument is an array literal), where the reference lists a constructor taking that many arguments; `CreateUdObject("SSLExpando")` to `CreateUdObject()`.
   - `direct_procedure_call`: when NOT inside a `:CLASS` method, the diagnostic is an error and NOT a self-call inside a same-named procedure (refused even if `ssl.diagnostics.rules` overrides severity to `"error"`, since self-calls may wrap an uncataloged vendor built-in), and the callee matches a procedure defined in the same file, converts `Proc(args)` to `DoProc("Proc", {args})` (or `DoProc("Proc")` with no args).
   - `doproc_in_class`: inside a `:CLASS` method, converts single-part literal `DoProc("Method")` / `DoProc("Method", {args})` to `Me:Method()` / `Me:Method(args)`.
 - **Explicit-intent quick fixes (`quickfix`, `isPreferred: false`):** offered
@@ -92,7 +170,13 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   - `unqualified_field_read` and `unqualified_field_assignment`: prepends `Me:` to every bare use of the field in the method, so that writes and reads keep naming the same thing. Refused when one of those uses cannot be qualified: a `:FOR` loop variable, a use inside a code block, or a `?name?` SQL placeholder.
 - **Refused rewrites:** a call followed by a member access or subscript
   (`SSLRegex("a"):IsMatch("b")`) gets no brace form, because `Name{...}`
-  cannot carry one directly; and a call rewrite that would drop a comment
+  cannot carry one directly. The fix for a bare `NOT` before a comparison
+  keeps a comment between them, with the parenthesis after it (`.NOT. /*
+  c;⏎ (a == 2)`); and the fix for a word operator glued to a member
+  (`o.p.AND.b`) gives the member's last dot to the operator, `o.p .AND.
+  b`, whose member fix gives `o:p .AND. b`, but after a bare run of dots
+  (`o.b.OR..NOT.b`, two operators' dots run together) it is not offered,
+  as `.NOT.` written there leaves `..` standing; and a call rewrite that would drop a comment
   written between the arguments is not offered.
 - **Suppression quick fix (`quickfix`, `isPreferred: false`):** offered for
   every coded SSL diagnostic except `internal_error` (and omitted in SQL-mode
@@ -152,7 +236,7 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A12: Given a `script_size_ceiling` or `script_size_review` diagnostic, when its suppression quick fix is applied, then `/* @ssl-disable <code>;` is inserted at the top of the file and the diagnostic is gone.
 - A13: Given sample code for every fixable diagnostic, when any single quick fix or `source.fixAll` is applied, then the result has no error-severity diagnostic the original did not have, and repeated `source.fixAll` requests reach code they offer nothing on within three passes (a fix nested inside another waits for the next pass).
 - A14: Given a diagnostic on a `:PROCEDURE` line that has a `/*@private;` or `/*@protected;` annotation alone on the line directly above it, in a script or a `:CLASS` file, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' on this line` and inserts `/* @ssl-disable-next-line <code>;` on a line of its own directly above the annotation, at the annotation's indentation and with the document's line ending, or merges the code into an `@ssl-disable-next-line` comment already there; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone, the same code on another line is still reported and `visibility_annotation` reports nothing it did not report before. With an ordinary comment, a near miss of the annotation, or an annotation a blank line away above the line, the comment is inserted directly above the `:PROCEDURE` line; with an annotation that shares its line with code, the fix is `Suppress '<code>' in this file`.
-- A15: Given a diagnostic on a line inside a code block that began on an earlier line, when its suppression fix is requested, then the one offered is `Suppress '<code>' in this file`, which inserts `/* @ssl-disable <code>;` at the top of the file; for a diagnostic in a block on the line the block begins on, the fix is the line form above that line. No other fix, preferred or not, and no `source.fixAll` edit is offered for a diagnostic inside a block — also for a rule that has a fix in a statement (`Empty(q,,)`), and where that fix would take a comment with it.
+- A15: Given a diagnostic on a line inside a code block that began on an earlier line, when its suppression fix is requested, then the one offered is `Suppress '<code>' in this file`, which inserts `/* @ssl-disable <code>;` at the top of the file; for a diagnostic in a block on the line the block begins on, the fix is the line form above that line. No other fix, preferred or not, and no `source.fixAll` edit is offered for a diagnostic inside a block — also for a rule that has a fix in a statement (`Empty(q,,)`), and where that fix would take a comment with it. Nor for a diagnostic on a line of an inline-code body (between `:BEGININLINECODE` and `:ENDINLINECODE`), which is text the code reads. For a diagnostic in code after `:ENDINLINECODE;` on its line, and on a line that begins inside a multi-line string, comment or region body, the suppression is the form for the whole file: a comment on the line before would stand in the body or literal, which the code reads as text, and suppress nothing.
 - A16: Given `/* @ssl-disable-next-line <slug>;` whose next line holds a `/*@private;` or `/*@protected;` annotation that stands directly above a `:PROCEDURE`, when diagnostics are collected, then a matching diagnostic on the annotation line and on that `:PROCEDURE` line is dropped (also for a slug list, a reason, the wildcard `*`, a comment over several lines, CR LF line endings and a `:CLASS` file), while the same code on any later line still flags; and when the line below the comment holds an ordinary comment, a near miss of the annotation, an annotation with a blank line or a comment between it and the `:PROCEDURE`, or an annotation with no `:PROCEDURE` below, or when a blank line separates the comment from the annotation, then only the line directly below the comment is covered and the `:PROCEDURE` line still flags.
 
 ## Rationale

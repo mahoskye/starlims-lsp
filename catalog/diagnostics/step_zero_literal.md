@@ -24,6 +24,12 @@ history:
       after :STEP, which flagged `:STEP 0 + nInc` (step 2). `+0` is no
       longer accepted as a sign: it does not parse, and unexpected_token
       already reports it.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A `+0` step is reported: unary plus is a sign since the
+      unexpected_token entry of this date, and the SSL runner runs `:STEP
+      +0` until its loop limit. Raised by an independent checker.
 issues: []
 ---
 
@@ -32,8 +38,7 @@ issues: []
 Flags the step value of a `:FOR` loop whose `:STEP` is a provable literal
 zero: the whole step expression, read from the expression AST, is a
 numeric literal whose digits are all zero (`0`, `0.0`, `00`), optionally
-negated (`-0`). A `+0` step does not parse (SSL has no unary plus), so it
-is reported as `diag.unexpected_token` instead. A zero step never advances the loop variable, so the loop
+signed (`-0`, `+0`). A zero step never advances the loop variable, so the loop
 cannot terminate once entered. The range covers the numeric literal.
 
 It must NOT flag:

@@ -47,6 +47,26 @@ history:
       time, as the literal-name form fails to compile. So the note is no
       longer given for any `DoProc` whose array slot is the empty one,
       whatever the name is.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      `Empty(,)` was reported and its fix gave `Empty()`, which fails in the
+      SSL runner where `Empty(,)` is .T.: with no real argument before them,
+      the commas are what the call is given. Such a run is no longer
+      reported. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      With the info tier on, the fix turned `Eval({|a, b| ...}, 1,)` into a
+      call that fails: Eval passes the empty slot to its code block. Eval
+      is no longer reported, and the message no longer says every call
+      pads with NIL. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The text said a trailing comma makes every ExecFunction fail; the SSL
+      runner fails `ExecFunction("T.S",)` and runs `ExecFunction("T.S", {1}, )`.
+      The text says so now. Raised by an independent checker.
 issues: []
 ---
 
@@ -57,9 +77,11 @@ of `,` tokens after a call's last real argument when the argument list
 ends in skipped slots (only whitespace/comments between the last comma and
 the parenthesis). Calls and their argument slots come from the expression
 AST. Trailing skipped
-arguments are unnecessary: the runtime pads missing trailing arguments
-with NIL, so `Foo(a,,)` is exactly `Foo(a)`. One diagnostic per call; the
-range covers the whole comma run.
+arguments pass nothing the call needs: for most calls the runtime pads
+missing trailing arguments with NIL, so `Foo(a,,)` is `Foo(a)`, and after
+the target alone of `ExecFunction` or `CreateUdObject` (`ExecFunction("T.S",)`)
+the comma makes the call fail. One
+diagnostic per call; the range covers the whole comma run.
 
 It must NOT flag:
 
@@ -71,6 +93,10 @@ It must NOT flag:
 - commas inside array literals (`{1,2,}` changes the array's length —
   behavior, not style — and is out of this rule's scope);
 - grouping parentheses (`(a + b)`) — not a call;
+- `Eval(...)`, which passes the empty slot on to its code block as an
+  argument the block counts (the SSL runner: `Eval({|a, b| ...}, 1,)`
+  runs and `Eval({|a, b| ...}, 1)` fails), nor `IIf`, whose count the
+  compiler checks (builtin_excess_arguments);
 - a qualified member call (`sValue:Substring(1,)`) — the NIL padding of
   trailing arguments is a property of SSL calls, not of whatever a member
   call dispatches to (D10);

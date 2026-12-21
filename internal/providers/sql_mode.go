@@ -168,7 +168,6 @@ func checkDataSourceHeaderSemicolons(region string) []Diagnostic {
 						End:   Position{Line: line - 1, Character: col},
 					},
 					Message: "Misplaced semicolon in a SQL data source. Nothing precedes it, so it is a stray statement separator - the body runs as a single SQL command and STARLIMS rejects the document with \"Invalid SQL statement: remove any misplaced semicolons(;)\". Delete it. (A ';' is required only after an SSL comment, and only in SSL documents.)",
-					Source:  "ssl-lsp",
 					Code:    CodeDatasourceSQLSemicolon,
 				})
 			}
@@ -305,6 +304,13 @@ func maskRange(content string, end int) string {
 // So the count of line ends in header is the line the body starts on in
 // either case, and content[:len(header)] is the header as it was written.
 func SplitDataSourceHeader(content string) (header, body string) {
+	return splitHeader(content, false)
+}
+
+// splitHeader is SplitDataSourceHeader; with sslComments, a `/*` in a
+// header statement ends at its `;`, as SSL reads it, whatever `*/` stands
+// on a later line.
+func splitHeader(content string, sslComments bool) (header, body string) {
 	content = blankLeadingMarks(content)
 	masked := maskLeadingSQLComments(maskLeadingSSLBannerComments(content))
 	lines := strings.SplitAfter(masked, "\n")
@@ -320,8 +326,9 @@ func SplitDataSourceHeader(content string) (header, body string) {
 		}
 		break
 	}
-	end := 0 // number of leading lines consumed by the header
-	cut := 0 // and how much of the line after them, when it ends mid-line
+	parameters := false // a :PARAMETERS statement has been read
+	end := 0            // number of leading lines consumed by the header
+	cut := 0            // and how much of the line after them, when it ends mid-line
 	i := 0
 	run := headerCommentRuns{lines: lines, reach: map[int]int{}, tail: map[int]int{}}
 	for i < len(lines) && cut == 0 {
@@ -340,9 +347,14 @@ func SplitDataSourceHeader(content string) (header, body string) {
 			i++
 			continue
 		}
-		if at := headerStatementAt(lines[i], 0); at >= 0 {
+		at := headerStatementAt(lines[i], 0)
+		if at < 0 && !parameters {
+			at = unknownDirectiveAt(lines[i])
+		}
+		if at >= 0 {
+			parameters = parameters || isParametersAt(lines[i], at)
 			lines[i] = commentsAsSSL(lines[i], 0, at)
-			i, cut = consumeHeaderStatement(lines, i, at)
+			i, cut = consumeHeaderStatement(lines, i, at, sslComments)
 			end = i
 			continue
 		}
@@ -356,7 +368,7 @@ func SplitDataSourceHeader(content string) (header, body string) {
 				break
 			}
 			for k := i; k < j && k < len(lines); k++ {
-				lines[k] = blankPreservingNewline(lines[k])
+				lines[k] = blankText(lines[k])
 			}
 			// The last comment of the run may close on the statement's
 			// own line; that much of the line is comment.
@@ -420,6 +432,38 @@ func headerStatementAt(line string, at int) int {
 		return at
 	}
 	return -1
+}
+
+// unknownDirectiveAt returns where a line starts a statement with a colon
+// word that is neither a builder directive nor an SSL keyword (`:TABLENAMES
+// t;`), -1 when it does not. Before :PARAMETERS the builder drops it with
+// the rest of the header (the SSL runner's RunDS returns [[1]] past it);
+// after, it is SQL text, and the SQL fails.
+func unknownDirectiveAt(line string) int {
+	at := skipInlineComments(line, 0)
+	word := leadingColonWord(line[at:])
+	if word == "" || dataSourceHeaderKeywords[word] || constants.IsKeyword(word) {
+		return -1
+	}
+	return at
+}
+
+// isParametersAt reports whether the statement at line[at:] is :PARAMETERS.
+func isParametersAt(line string, at int) bool {
+	return leadingColonWord(line[at:]) == "PARAMETERS"
+}
+
+// leadingColonWord returns, in upper case, the letters after a leading `:`
+// of text; "" when text does not start with `:` and a letter.
+func leadingColonWord(text string) string {
+	if !strings.HasPrefix(text, ":") {
+		return ""
+	}
+	end := 1
+	for end < len(text) && isASCIILetter(text[end]) {
+		end++
+	}
+	return strings.ToUpper(text[1:end])
 }
 
 // onlyCommentsFrom reports whether line holds nothing from at on but
@@ -516,7 +560,7 @@ func blockCommentClose(lines []string, i, open int, closer string) (line, after 
 // A statement with no `;` ends where its line does, when what stands
 // there can end a value and the next line starts with a word (A43): the
 // SQL below it is not more of the list.
-func consumeHeaderStatement(lines []string, i, from int) (line, cut int) {
+func consumeHeaderStatement(lines []string, i, from int, sslComments bool) (line, cut int) {
 	var quote byte
 	// The keyword is not a value the statement could end on.
 	for from < len(lines[i]) && (lines[i][from] == ':' || isASCIILetter(lines[i][from])) {
@@ -536,6 +580,10 @@ func consumeHeaderStatement(lines []string, i, from int) (line, cut int) {
 				prev = c
 			case c == '"' || c == '\'':
 				quote = c
+			case c == '[':
+				// A bracket string, as the builder reads it: a quote in
+				// it (`[it's]`) opens nothing.
+				quote = ']'
 			case c == '-' && strings.HasPrefix(line[at:], "--"):
 				lines[k] = blankSpan(line, at, len(line))
 				at = len(line)
@@ -545,10 +593,10 @@ func consumeHeaderStatement(lines []string, i, from int) (line, cut int) {
 					at += 2 + closeAt + 1
 					continue
 				}
-				if last, after := blockCommentClose(lines, k, at, "*/"); last > k {
+				if last, after := blockCommentClose(lines, k, at, "*/"); last > k && !sslComments {
 					lines[k] = blankSpan(line, at, len(line))
 					for m := k + 1; m < last; m++ {
-						lines[m] = blankPreservingNewline(lines[m])
+						lines[m] = blankText(lines[m])
 					}
 					lines[last] = blankSpan(lines[last], 0, after)
 					k, at = last, after-1
@@ -562,7 +610,7 @@ func consumeHeaderStatement(lines []string, i, from int) (line, cut int) {
 				}
 				k, at = last, after-1
 			case c == ';':
-				return consumeTrailingHeaderComments(lines, k, at+1)
+				return consumeTrailingHeaderComments(lines, k, at+1, sslComments)
 			case c == '(' || c == '[' || c == '{':
 				depth++
 				prev = c
@@ -610,14 +658,18 @@ func endsValue(last byte, line string) bool {
 }
 
 // startsWithWord reports whether the text from line k on starts, after
-// blank lines and comments, with a word, a number or a string: something
-// that cannot stand after a value in one statement.
+// blank lines and comments, with a word, a number, a string or a keyword
+// (`:RETURN`): something that cannot stand after a value in one statement.
 func startsWithWord(lines []string, k int) bool {
 	rest := textFrom(lines, k)
 	if rest == "" {
 		return false
 	}
 	c := rest[0]
+	if c == ':' && len(rest) > 1 {
+		c = rest[1]
+		return isASCIILetter(c) || c == '_'
+	}
 	return isASCIILetter(c) || c >= '0' && c <= '9' || c == '_' || c == '"' || c == '\''
 }
 
@@ -650,7 +702,7 @@ func textFrom(lines []string, k int) string {
 // masked, and after a further header statement on the same line, which is
 // read as the first was. Anything else on the line is the SQL, and the
 // header ends in front of it (A42).
-func consumeTrailingHeaderComments(lines []string, k, at int) (line, cut int) {
+func consumeTrailingHeaderComments(lines []string, k, at int, sslComments bool) (line, cut int) {
 	for {
 		line := lines[k]
 		for at < len(line) && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r') {
@@ -681,12 +733,12 @@ func consumeTrailingHeaderComments(lines []string, k, at int) (line, cut int) {
 			}
 			lines[k] = blankSpan(line, at, len(line))
 			for m := k + 1; m < last; m++ {
-				lines[m] = blankPreservingNewline(lines[m])
+				lines[m] = blankText(lines[m])
 			}
 			lines[last] = blankSpan(lines[last], 0, after)
 			k, at = last, after
 		case headerStatementAt(line, at) == at:
-			return consumeHeaderStatement(lines, k, at)
+			return consumeHeaderStatement(lines, k, at, sslComments)
 		case rest[0] == ';':
 			// A stray separator, reported where it stands
 			// (checkDataSourceHeaderSemicolons).
@@ -787,24 +839,7 @@ func blankText(text string) string {
 // isDataSourceHeaderLine reports whether a line starts a builder-directive
 // or :PARAMETERS header statement.
 func isDataSourceHeaderLine(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmed, ":") {
-		return false
-	}
-	word := trimmed[1:]
-	for j, r := range word {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
-			word = word[:j]
-			break
-		}
-	}
-	return dataSourceHeaderKeywords[strings.ToUpper(word)]
-}
-
-// blankPreservingNewline replaces a line's content with white space,
-// keeping its length and trailing newline so positions stay aligned.
-func blankPreservingNewline(line string) string {
-	return blankText(line)
+	return dataSourceHeaderKeywords[leadingColonWord(strings.TrimSpace(line))]
 }
 
 // hasStrongSSLMarker reports whether body contains a SQL-exclusive SSL
@@ -839,7 +874,24 @@ func blankPreservingNewline(line string) string {
 // to SQL. A document wrongly called SSL floods with bogus diagnostics; one
 // wrongly called SQL merely runs fewer checks. Bias toward the quiet
 // failure.
-func hasStrongSSLMarker(body string) bool {
+//
+// With taken, the header holds the :PARAMETERS the builder takes, and the
+// defaults of one in the body are no marker: the builder sends it with
+// the SQL (the SSL runner's SQL builder puts `:PARAMETERS nB := 2;` in the
+// query). Without, a :PARAMETERS in the body is the one the builder takes,
+// dropping the SQL before it, and its `:=` stays a marker.
+// builderDirectiveName reports whether a keyword is a SQL data source
+// builder directive, in any case: in the SQL it is no SSL, whether the
+// builder takes it or not.
+func builderDirectiveName(keyword string) bool {
+	switch strings.ToUpper(keyword) {
+	case ":DSN", ":TABLENAME", ":NULLASBLANK", ":INVARIANTDATECOLUMNS":
+		return true
+	}
+	return false
+}
+
+func hasStrongSSLMarker(body string, taken bool) bool {
 	// Line-leading `--` SQL comments are commentary, not code — a
 	// commented-out directive (`--:PARAMETERS p := '';`, corpus-observed)
 	// must not read as a `:=` marker (issue #208, criterion A26). So is a
@@ -848,12 +900,21 @@ func hasStrongSSLMarker(body string) bool {
 	lines := strings.SplitAfter(body, "\n")
 	for i, line := range lines {
 		if strings.HasPrefix(strings.TrimSpace(line), "--") {
-			lines[i] = blankPreservingNewline(line)
+			lines[i] = blankText(line)
 		}
 	}
 	body = blankDashComments(strings.Join(lines, ""))
-	statementLeading := true
+	statementLeading, inParameters := true, false
+	var prev lexer.Token
 	for _, t := range lexer.NewLexer(body).Tokenize() {
+		// After a name, `:DSN` lexes as a member access: ':' and `DSN`;
+		// so does `: DSN`, which the builder leaves in the SQL.
+		if t.Type == lexer.TokenIdentifier && prev.Text == ":" && builderDirectiveName(":"+t.Text) {
+			inParameters = true
+		}
+		if t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment {
+			prev = t
+		}
 		switch t.Type {
 		case lexer.TokenWhitespace, lexer.TokenComment:
 			// Neither content nor a statement boundary: leave the
@@ -864,10 +925,18 @@ func hasStrongSSLMarker(body string) bool {
 			if statementLeading && name != "PARAMETERS" && constants.IsKeyword(name) {
 				return true
 			}
+			// The defaults of a :PARAMETERS after the builder's are no
+			// SSL: the builder sends it with the SQL. Nor is a builder
+			// directive after the SQL, which the builder takes out from
+			// anywhere (RunDS runs `SELECT …` then `:DSN := DATABASE;`).
+			inParameters = inParameters || taken && name == "PARAMETERS" || builderDirectiveName(t.Text)
 		case lexer.TokenOperator:
-			if t.Text == ":=" {
+			if t.Text == ":=" && !inParameters {
 				return true
 			}
+		}
+		if t.Type == lexer.TokenPunctuation && t.Text == ";" {
+			inParameters = false
 		}
 		// Only a `;` opens a new statement; anything else means the
 		// next token sits mid-expression.
@@ -996,6 +1065,29 @@ func IsSQLModeDataSource(content string) bool {
 	return IsSQLModeDataSourceSplit(content, header, body)
 }
 
+// strayCommentClose reports whether SSL reads a `*/` in body as code, not
+// in a comment or a string.
+func strayCommentClose(body string) bool {
+	tokens := lexer.NewLexer(body).Tokenize()
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i].Text == "*" && tokens[i+1].Text == "/" && tokens[i+1].Offset == tokens[i].Offset+1 {
+			return true
+		}
+	}
+	return false
+}
+
+// headerHasParameters reports whether a data source header holds a
+// :PARAMETERS keyword.
+func headerHasParameters(header string) bool {
+	for _, t := range lexer.NewLexer(header).Tokenize() {
+		if t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":PARAMETERS") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsSQLModeDataSourceSplit is IsSQLModeDataSource for a caller that has
 // already split the header, so the two cannot drift apart.
 //
@@ -1007,8 +1099,18 @@ func IsSQLModeDataSource(content string) bool {
 // data source that opens with an unterminated comment (issue #153,
 // criteria A16/A22).
 func IsSQLModeDataSourceSplit(content, header, body string) bool {
-	if hasStrongSSLMarker(body) {
+	if hasStrongSSLMarker(body, headerHasParameters(header)) {
 		return false
+	}
+	// A `/* note;` in a header statement, read the SSL way, may leave SSL
+	// below it that a `*/` further down made one comment of (the SSL
+	// runner's RunDS returns [1, 2] for `:PARAMETERS aIds := {1, /* more;
+	// 2};` above `:RETURN aIds; /* the list */;`). Where that reading
+	// leaves the `*/` standing as code, the comment was SQL's.
+	if strings.TrimSpace(header) != "" && strings.Contains(content, "/*") {
+		if h, b := splitHeader(content, true); h != header && !strayCommentClose(b) && hasStrongSSLMarker(b, headerHasParameters(h)) {
+			return false
+		}
 	}
 	if strings.TrimSpace(header) != "" {
 		return true

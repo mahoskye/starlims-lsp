@@ -55,6 +55,13 @@ history:
       reported there, as the parse failure it is (0 such sites in 6,228
       production files). A statement that is only an unknown keyword
       (`:FOOBAR;`) is not a parse failure and stays this rule's alone.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A colon after a member written with a dot, or after a name with a
+      dot in it (`:DECLARE V.W;` then `V.W:Foo := 1;`), is member access,
+      not an unknown keyword (the SSL runner sets and reads Foo). Raised
+      by an independent checker.
 issues: []
 ---
 
@@ -65,7 +72,8 @@ not a recognized SSL keyword. The range covers the token; the message names
 the offending text verbatim (`Unknown SSL keyword: ':Foobar'`).
 
 The lexer only forms a keyword token when the `:` does **not** follow a
-receiver — an identifier, `)`, or `]` — so member access (`oObj:Method()`,
+receiver — an identifier, `)`, `]`, or a member written with a dot or a
+name with a dot in it (`V.W:Foo`) — so member access (`oObj:Method()`,
 `Me:field`) never reaches this rule. The receiver may end the previous
 line: a call chain continued on the next line with the colon leading it
 (`txt:ToString()` then `:Replace(...)`) is member access too, since the

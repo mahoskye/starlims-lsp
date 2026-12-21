@@ -60,6 +60,12 @@ history:
       procedure's lines, so a client that puts the caret at the start of
       the range put it at column 0 of the header, where references,
       highlight and rename have nothing to answer on an indented header.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The request answered null for a query matching nothing, where A5
+      gives an empty result; it answers an empty list now. Raised by an
+      independent checker.
 issues: ["#45"]
 ---
 

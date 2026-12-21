@@ -40,6 +40,20 @@ history:
       it neither opens nor closes the block. `{|q| /* a } brace; q+1}`
       ended at the comment's brace, so the comment came back as
       `/* a} brace;` and the rest of the body as a statement of its own.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A `.AND.` or `.OR.` written straight after a name or a number is
+      kept as written in a body, as in a statement (fmt.operator_spacing):
+      SSL reads `x>=10.AND.x<=20` with `10.` as a number, and the SSL
+      runner refuses it. The examples that began from such text now have
+      a space before the operator.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A parameter list with an empty item (`{|a,| a}`, `{|,| 1}`) or a
+      comment lost the comma, and code the runner refuses ("Expected IDENT,
+      found |") ran. Such a literal now passes through as written. Raised by an independent checker.
 issues: ["#91", "#326"]
 ---
 
@@ -70,7 +84,7 @@ literal's meaning.
 
 ```ssl
 fnAdd := {|a,b|a+b};
-fnPred := {|x|x>=10.AND.x<=20};
+fnPred := {|x|x>=10 .AND.x<=20};
 ```
 
 ### After
@@ -94,7 +108,7 @@ formats normally (issue #255):
 ### Before
 
 ```ssl
-fnP := {|o|me:IsReady(o).and.o!=nil.and.len(o)>0};
+fnP := {|o|me:IsReady(o).and.o!=nil .and.len(o)>0};
 fnBrace := {|s|s+"{"};
 aPair := {1,2};
 ```

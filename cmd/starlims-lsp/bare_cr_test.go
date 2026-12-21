@@ -30,9 +30,10 @@ func TestBareCR_AFileOfCRLinesIsReadAsLines(t *testing.T) {
 		t.Errorf("formatted with CR line ends %q, with LF %q", got, want)
 	}
 	// The CR inside a string is part of its value and stays; so does a
-	// :REGION body.
+	// :REGION body. The region, a block after code, takes the blank line
+	// before it that it takes in a file of LF lines.
 	text := ":DECLARE s;\r\rs := \"a\rb\";\r:REGION Notes;\rfree\rtext\r:ENDREGION;\r"
-	if got, want := formatContent(text, opts, false), ":DECLARE s;\n\ns := \"a\rb\";\n:REGION Notes;\rfree\rtext\r:ENDREGION;\n"; got != want {
+	if got, want := formatContent(text, opts, false), ":DECLARE s;\n\ns := \"a\rb\";\n\n:REGION Notes;\rfree\rtext\r:ENDREGION;\n"; got != want {
 		t.Errorf("formatted %q, want %q", got, want)
 	}
 	// A SQL data source passes through as written.

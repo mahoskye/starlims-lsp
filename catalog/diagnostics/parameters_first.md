@@ -47,6 +47,12 @@ history:
       directly followed the first and flagged only when a :DEFAULT or other
       statement came between them, while the block-level check already
       treated an earlier :PARAMETERS as a statement.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An empty statement (`:ENDPROC;;`, a lone `;`) made the next procedure's
+      own :PARAMETERS script-level; the SSL runner runs it. An empty statement
+      counts for nothing now. Raised by an independent checker.
 issues: []
 ---
 

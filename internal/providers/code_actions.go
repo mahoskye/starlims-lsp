@@ -2,6 +2,7 @@ package providers
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -131,6 +132,7 @@ func GetCodeActions(
 	})
 
 	blocks := codeBlockSpans(tokens)
+	inline := inlineBodyAt(tokens)
 	var actions []CodeAction
 	type fixAllCandidate struct {
 		diag  Diagnostic
@@ -146,11 +148,17 @@ func GetCodeActions(
 		}
 		// No fix edits the text of a code block: a block is one token, and
 		// the fixes are written for the tokens of a statement
-		// (feature.code_actions A15). The finding keeps its suppression.
+		// (feature.code_actions A15). Nor that of an inline-code body, which
+		// is text the code reads (GetInlineCode, and the data source
+		// builder: a `:parameters` there made `:PARAMETERS` is taken for the
+		// data source's own). The finding keeps its suppression.
 		var fix CodeAction
 		ok := false
-		if !blocks.holds(d.Range.Start) {
+		if !blocks.holds(d.Range.Start) && !inline(d.Range.Start) {
 			fix, ok = buildDiagnosticFix(d, effectiveText, lines, docEOL, tokens, procedures, procByLower, inClassFile, getTree)
+		}
+		if ok && isDataSource && !inHybridSQLMode && d.Code == CodeKeywordUppercase && takesTheBuilder(effectiveText, tokens, d.Range.Start) {
+			ok = false
 		}
 		if ok && fix.IsPreferred && len(fix.Edits) > 0 {
 			fixAllCandidates = append(fixAllCandidates, fixAllCandidate{diag: d, edits: fix.Edits})
@@ -165,7 +173,7 @@ func GetCodeActions(
 		// SQL-mode .ds headers do not reliably round-trip inserted SSL suppression comments
 		// through SplitDataSourceHeader (leading banners are masked; inline SSL comments stop header parsing).
 		if !inHybridSQLMode {
-			if sup, supOK := buildSuppressionAction(d, lines, docEOL, tokens); supOK {
+			if sup, supOK := buildSuppressionAction(d, lines, docEOL, tokens, isDataSource); supOK {
 				actions = append(actions, sup)
 			}
 		}
@@ -232,11 +240,16 @@ func GetCodeActions(
 	return actions
 }
 
-// IsPlainSQLDataSource reports whether a data-source document has no SSL
-// code (plain SQL body only), reusing the server's authoritative DS classifier.
-func IsPlainSQLDataSource(text string) bool {
-	header, body := SplitDataSourceHeader(text)
-	return IsSQLModeDataSourceSplit(text, header, body) && strings.TrimSpace(header) == ""
+// dotMemberEnds reports whether t is a `.Name.` the lexer reads from a
+// chain of dots (`o.r.s`), whose last dot goes with the name after it.
+func dotMemberEnds(t lexer.Token) bool {
+	return t.Type == lexer.TokenUnknown && len(t.Text) > 2 && t.Text[0] == '.' && strings.HasSuffix(t.Text, ".") &&
+		extractIdentifier(t.Text[1:]) == t.Text[1:len(t.Text)-1]
+}
+
+// quickFix is the preferred fix of one finding: its title and edits.
+func quickFix(d Diagnostic, title string, edits []TextEdit) CodeAction {
+	return CodeAction{Title: title, Kind: CodeActionKindQuickFix, Diagnostics: []Diagnostic{d}, IsPreferred: true, Edits: edits}
 }
 
 func codeActionKindAllowed(kind string, only []string) bool {
@@ -277,22 +290,15 @@ func buildDiagnosticFix(
 		if upper == tokens[tokIdx].Text {
 			return CodeAction{}, false
 		}
-		return CodeAction{
-			Title:       fmt.Sprintf("Change keyword to '%s'", upper),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: upper}},
-		}, true
+		return quickFix(d, fmt.Sprintf("Change keyword to '%s'", upper), []TextEdit{{Range: d.Range, NewText: upper}}), true
 
 	case CodeEndForInvalid:
-		return CodeAction{
-			Title:       "Replace ':ENDFOR' with ':NEXT'",
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: ":NEXT"}},
-		}, true
+		// Only where it ends a :FOR: elsewhere `:NEXT` ends nothing, or
+		// the wrong block, and is an error of its own.
+		if tokIdx < 0 || !forOpenAt(tokens, tokIdx) {
+			return CodeAction{}, false
+		}
+		return quickFix(d, "Replace ':ENDFOR' with ':NEXT'", []TextEdit{{Range: d.Range, NewText: ":NEXT"}}), true
 
 	case CodeBareLogicalOperator:
 		if tokIdx < 0 {
@@ -309,13 +315,40 @@ func buildDiagnosticFix(
 		default:
 			return CodeAction{}, false
 		}
-		return CodeAction{
-			Title:       fmt.Sprintf("Replace '%s' with '%s'", tokens[tokIdx].Text, replacement),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: replacement}},
-		}, true
+		// Glued to a whole number (`0AND`), `.AND.` would be read as the
+		// number's decimal point (diag.glued_logical_operator): a space
+		// keeps it the operator.
+		newText := replacement
+		if tokIdx > 0 && endsInWordChar(tokens[tokIdx-1]) {
+			newText = " " + replacement
+		}
+		// `NOT n == 1` means the comparison negated; `.NOT.` binds before
+		// `==`, so it takes the comparison in parentheses
+		// (diag.parenthesize_negated_comparison): `.NOT. n == 1` fails in
+		// the SSL runner.
+		if replacement == ".NOT." {
+			if end, ok := negatedComparisonEnd(tokens, tokIdx+1); ok {
+				// The space after NOT goes: `.NOT. (n == 1)`. A comment
+				// there stays, with the parenthesis after it.
+				r := d.Range
+				if first := nextSignificantToken(tokens, tokIdx+1); first >= 0 {
+					if hasCommentInRange(tokens, Range{Start: tokenEnd(tokens[tokIdx]), End: tokenToRange(tokens[first]).Start}) {
+						at := tokenToRange(tokens[first]).Start
+						return quickFix(d, "Replace 'NOT' with '.NOT.' around the comparison", []TextEdit{
+							{Range: r, NewText: newText},
+							{Range: Range{Start: at, End: at}, NewText: "("},
+							{Range: Range{Start: tokenEnd(tokens[end]), End: tokenEnd(tokens[end])}, NewText: ")"},
+						}), true
+					}
+					r.End = tokenToRange(tokens[first]).Start
+				}
+				return quickFix(d, "Replace 'NOT' with '.NOT.' around the comparison", []TextEdit{
+					{Range: r, NewText: newText + " ("},
+					{Range: Range{Start: tokenEnd(tokens[end]), End: tokenEnd(tokens[end])}, NewText: ")"},
+				}), true
+			}
+		}
+		return quickFix(d, fmt.Sprintf("Replace '%s' with '%s'", tokens[tokIdx].Text, replacement), []TextEdit{{Range: d.Range, NewText: newText}}), true
 
 	case CodeNotPreferredOperator:
 		if tokIdx < 0 {
@@ -324,29 +357,86 @@ func buildDiagnosticFix(
 		if tokens[tokIdx].Text != "<>" && tokens[tokIdx].Text != "#" {
 			return CodeAction{}, false
 		}
-		return CodeAction{
-			Title:       fmt.Sprintf("Replace '%s' with '!='", tokens[tokIdx].Text),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: "!="}},
-		}, true
+		return quickFix(d, fmt.Sprintf("Replace '%s' with '!='", tokens[tokIdx].Text), []TextEdit{{Range: d.Range, NewText: "!="}}), true
 
 	case CodeDotPropertyAccess:
 		if tokIdx < 0 || !strings.HasPrefix(tokens[tokIdx].Text, ".") {
 			return CodeAction{}, false
 		}
+		// `NOT.bDone` is the operator with its dots lost, not a member of
+		// a variable NOT: as `NOT:bDone` it still fails (the SSL runner:
+		// "Variable [NOT] is undefined!"), as `.NOT. bDone` it runs.
+		if op, ok := logicalWordBefore(tokens, tokIdx); ok {
+			// `.OR..NOT.b`: the dots before the word are two operators'
+			// run together, and a fix that writes `.NOT.` leaves `..`
+			// standing; which dots the author meant is theirs to say.
+			if p := tokIdx - 2; p >= 0 && strings.Trim(tokens[p].Text, ".") == "" {
+				return CodeAction{}, false
+			}
+			start := tokenToRange(tokens[tokIdx-1]).Start
+			newText := "." + strings.ToUpper(tokens[tokIdx-1].Text) + ". "
+			if prev := tokIdx - 2; prev >= 0 && tokens[prev].Type != lexer.TokenWhitespace && tokens[prev].Text != "(" {
+				newText = " " + newText
+				// `o.p.AND.b` lexes `.p.` before AND: its last dot is
+				// the operator's, and goes with it (`o.p .AND. b`),
+				// where `o:p. .AND. b` failed ("Property not found").
+				if p := tokens[prev].Text; tokens[prev].Type == lexer.TokenUnknown && len(p) > 2 && p[0] == '.' && strings.HasSuffix(p, ".") {
+					end := tokenEnd(tokens[prev])
+					start = Position{Line: end.Line, Character: end.Character - 1}
+				}
+			}
+			end := Position{Line: d.Range.Start.Line, Character: d.Range.Start.Character + 1}
+			edits := []TextEdit{{Range: Range{Start: start, End: end}, NewText: newText}}
+			// `b AND.o.p` lexes `.o.` then `p`: the last dot is o's member
+			// access, which the rule reports only after this fix, so the
+			// fix takes it too (`b .AND. o:p`) where the file has o.
+			if text := tokens[tokIdx].Text; len(text) > 2 && strings.HasSuffix(text, ".") && extractIdentifier(text[1:]) == text[1:len(text)-1] &&
+				tokIdx+1 < len(tokens) && tokens[tokIdx+1].Type == lexer.TokenIdentifier {
+				declared, assigned := namesBoundIn(tokens)
+				if name := strings.ToLower(text[1 : len(text)-1]); declared[name] || assigned[name] {
+					at := d.Range.Start.Character + len(text) - 1
+					edits = append(edits, TextEdit{Range: Range{Start: Position{Line: d.Range.Start.Line, Character: at}, End: Position{Line: d.Range.Start.Line, Character: at + 1}}, NewText: ":"})
+				}
+			}
+			return quickFix(d, fmt.Sprintf("Replace '%s.' with '.%s.'", tokens[tokIdx-1].Text, op), edits), true
+		}
+		// `o.p.AND.x` becomes `o:p.AND.x`, where SSL reads the dot as
+		// part of the name p (diag.glued_logical_operator): no fix then.
+		glued := tokens[tokIdx].Text
+		for k := tokIdx + 1; k < len(tokens) && k <= tokIdx+3 && tokens[k].Type != lexer.TokenWhitespace; k++ {
+			glued += tokens[k].Text
+		}
+		rest := strings.ToUpper(strings.TrimLeft(glued[1:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
+		if strings.HasPrefix(rest, ".AND.") || strings.HasPrefix(rest, ".OR.") || strings.HasPrefix(rest, ".NOT.") {
+			return CodeAction{}, false
+		}
+		// `x.y := 5;` with no variable x in the file sets a variable named
+		// x.y, and runs; `x:y` fails ("Variable [x] is undefined!" in the
+		// SSL runner). The colon is offered only for a receiver the file
+		// has, or one a call, a subscript or a member gives (`o:q.r`).
+		// So is a name after `.o.` where the file has o (`b OR.o.r.s`),
+		// which this rule's fix makes a member (`b .OR. o:r:s`).
+		if prev := previousSignificantTokenIndex(tokens, tokIdx-1); prev >= 0 && tokens[prev].Type == lexer.TokenIdentifier && !strings.EqualFold(tokens[prev].Text, "me") && !memberAt(tokens, prev) {
+			declared, assigned := namesBoundIn(tokens)
+			bound := func(name string) bool { return declared[strings.ToLower(name)] || assigned[strings.ToLower(name)] }
+			if !bound(tokens[prev].Text) && !(prev > 0 && dotMemberEnds(tokens[prev-1]) && bound(strings.Trim(tokens[prev-1].Text, "."))) {
+				return CodeAction{}, false
+			}
+		}
 		dotRange := Range{
 			Start: d.Range.Start,
 			End:   Position{Line: d.Range.Start.Line, Character: d.Range.Start.Character + 1},
 		}
-		return CodeAction{
-			Title:       "Replace '.' with ':' for property access",
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: dotRange, NewText: ":"}},
-		}, true
+		edits := []TextEdit{{Range: dotRange, NewText: ":"}}
+		// `o.Name.Length` lexes as `.Name.` then `Length`: the second dot
+		// is this token's last character, and the rule reports it only
+		// after this fix, so the fix takes it too.
+		if text := tokens[tokIdx].Text; len(text) > 2 && strings.HasSuffix(text, ".") && extractIdentifier(text[1:]) == text[1:len(text)-1] &&
+			tokIdx+1 < len(tokens) && tokens[tokIdx+1].Type == lexer.TokenIdentifier {
+			at := d.Range.Start.Character + len(text) - 1
+			edits = append(edits, TextEdit{Range: Range{Start: Position{Line: d.Range.Start.Line, Character: at}, End: Position{Line: d.Range.Start.Line, Character: at + 1}}, NewText: ":"})
+		}
+		return quickFix(d, "Replace '.' with ':' for property access", edits), true
 
 	case CodeCStyleCommentCloser:
 		if tokIdx < 0 || tokens[tokIdx].Type != lexer.TokenComment {
@@ -370,13 +460,7 @@ func buildDiagnosticFix(
 			return CodeAction{}, false
 		}
 		cleaned := trimmed + ";"
-		return CodeAction{
-			Title:       "Remove C-style '*/' comment closer",
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: cleaned}},
-		}, true
+		return quickFix(d, "Remove C-style '*/' comment closer", []TextEdit{{Range: d.Range, NewText: cleaned}}), true
 
 	case CodeSpacedSkipCommas:
 		if hasCommentInRange(tokens, d.Range) {
@@ -387,13 +471,7 @@ func buildDiagnosticFix(
 			return CodeAction{}, false
 		}
 		compact := strings.Repeat(",", commaCount)
-		return CodeAction{
-			Title:       fmt.Sprintf("Tighten skip-commas to '%s'", compact),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: d.Range, NewText: compact}},
-		}, true
+		return quickFix(d, fmt.Sprintf("Tighten skip-commas to '%s'", compact), []TextEdit{{Range: d.Range, NewText: compact}}), true
 
 	case CodeTrailingSkipCommas:
 		delRange := d.Range
@@ -412,13 +490,7 @@ func buildDiagnosticFix(
 		if hasCommentInRange(tokens, delRange) {
 			return CodeAction{}, false
 		}
-		return CodeAction{
-			Title:       "Remove trailing skip-commas",
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: delRange, NewText: ""}},
-		}, true
+		return quickFix(d, "Remove trailing skip-commas", []TextEdit{{Range: delRange, NewText: ""}}), true
 
 	case CodeClassInstantiationCurly:
 		if tokIdx < 0 {
@@ -432,16 +504,15 @@ func buildDiagnosticFix(
 		if closeIdx < 0 || accessFollows(tokens, closeIdx) {
 			return CodeAction{}, false
 		}
-		return CodeAction{
-			Title:       fmt.Sprintf("Use curly braces for '%s{}'", tokens[tokIdx].Text),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits: []TextEdit{
-				{Range: tokenToRange(tokens[openIdx]), NewText: "{"},
-				{Range: tokenToRange(tokens[closeIdx]), NewText: "}"},
-			},
-		}, true
+		// Only a constructor the class has: `SSLExpando{}` and
+		// `SSLRegex{}` do not compile.
+		if !constants.ConstructorTakes(tokens[tokIdx].Text, argumentCount(tokens, openIdx)) {
+			return CodeAction{}, false
+		}
+		return quickFix(d, fmt.Sprintf("Use curly braces for '%s{}'", tokens[tokIdx].Text), []TextEdit{
+			{Range: tokenToRange(tokens[openIdx]), NewText: "{"},
+			{Range: tokenToRange(tokens[closeIdx]), NewText: "}"},
+		}), true
 
 	case CodeCreateUdObjectBuiltinMisuse:
 		return buildCreateUdObjectFix(d, text, tokens, tokIdx)
@@ -470,6 +541,13 @@ func buildDiagnosticFix(
 		if openIdx < 0 || tokens[openIdx].Text != "(" {
 			return CodeAction{}, false
 		}
+		// A comment between the name and `(` has no place in the rewrite,
+		// which would drop it.
+		for _, tok := range tokens[tokIdx+1 : openIdx] {
+			if tok.Type == lexer.TokenComment {
+				return CodeAction{}, false
+			}
+		}
 		closeIdx := findMatchingDelimiter(tokens, openIdx, "(", ")")
 		if closeIdx < 0 {
 			return CodeAction{}, false
@@ -485,13 +563,7 @@ func buildDiagnosticFix(
 		} else {
 			newText = fmt.Sprintf(`DoProc("%s", {%s})`, proc.Name, argsInner)
 		}
-		return CodeAction{
-			Title:       fmt.Sprintf(`Convert to DoProc("%s", ...)`, proc.Name),
-			Kind:        CodeActionKindQuickFix,
-			Diagnostics: []Diagnostic{d},
-			IsPreferred: true,
-			Edits:       []TextEdit{{Range: callRange, NewText: newText}},
-		}, true
+		return quickFix(d, fmt.Sprintf(`Convert to DoProc("%s", ...)`, proc.Name), []TextEdit{{Range: callRange, NewText: newText}}), true
 
 	case CodeDoProcInClass:
 		return buildDoProcInClassFix(d, text, tokens, tokIdx)
@@ -523,11 +595,11 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 		return CodeAction{}, false
 	}
 	// Walk back past '(' to CreateUdObject.
-	openIdx := prevSignificantToken(tokens, argTokIdx-1)
+	openIdx := previousSignificantTokenIndex(tokens, argTokIdx-1)
 	if openIdx < 0 || tokens[openIdx].Text != "(" {
 		return CodeAction{}, false
 	}
-	calleeIdx := prevSignificantToken(tokens, openIdx-1)
+	calleeIdx := previousSignificantTokenIndex(tokens, openIdx-1)
 	if calleeIdx < 0 || tokens[calleeIdx].Type != lexer.TokenIdentifier || !strings.EqualFold(tokens[calleeIdx].Text, "CreateUdObject") {
 		return CodeAction{}, false
 	}
@@ -545,42 +617,112 @@ func buildCreateUdObjectFix(d Diagnostic, text string, tokens []lexer.Token, arg
 	var newText string
 	keptFrom, keptTo := closeIdx, closeIdx // the arguments the rewrite copies
 	if nextIdx == closeIdx {
-		newText = canonicalClass + "{}"
-	} else if nextIdx >= 0 && tokens[nextIdx].Text == "," {
-		// Second argument must be a brace array literal `{...}` to rewrite safely (A9).
-		arrOpen := nextSignificantToken(tokens, nextIdx+1)
-		if arrOpen < 0 || tokens[arrOpen].Text != "{" {
+		// CreateUdObject() makes an SSLExpando, which has no curly form;
+		// another class only one its constructors have.
+		switch {
+		case strings.EqualFold(className, "SSLExpando"):
+			newText = "CreateUdObject()"
+		case constants.ConstructorTakes(className, 0):
+			newText = canonicalClass + "{}"
+		default:
 			return CodeAction{}, false
 		}
-		arrClose := findMatchingDelimiter(tokens, arrOpen, "{", "}")
-		if arrClose < 0 {
-			return CodeAction{}, false
-		}
-		afterArr := nextSignificantToken(tokens, arrClose+1)
-		if afterArr != closeIdx {
-			return CodeAction{}, false
-		}
+	} else if arrOpen, arrClose, ok := arrayArgument(tokens, nextIdx, closeIdx); ok {
+		// The second argument must be a brace array literal `{...}` to
+		// rewrite safely (A9).
 		keptFrom, keptTo = arrOpen, arrClose
+		if !constants.ConstructorTakes(className, argumentCount(tokens, arrOpen)) {
+			return CodeAction{}, false
+		}
 		inner := strings.TrimSpace(sliceBetweenTokens(text, tokens[arrOpen], tokens[arrClose]))
 		newText = fmt.Sprintf("%s{%s}", canonicalClass, inner)
 	} else {
 		return CodeAction{}, false
 	}
+	return callRewrite(d, tokens, calleeIdx, keptFrom, keptTo, closeIdx, newText)
+}
 
-	if hasCommentBetween(tokens, calleeIdx, keptFrom, keptTo, closeIdx) {
+// arrayArgument finds, after the comma at comma, a brace array literal
+// that is a call's last argument, the call closing at closeIdx.
+func arrayArgument(tokens []lexer.Token, comma, closeIdx int) (open, close int, ok bool) {
+	if comma < 0 || tokens[comma].Text != "," {
+		return 0, 0, false
+	}
+	open = nextSignificantToken(tokens, comma+1)
+	if open < 0 || tokens[open].Text != "{" {
+		return 0, 0, false
+	}
+	close = findMatchingDelimiter(tokens, open, "{", "}")
+	if close < 0 || nextSignificantToken(tokens, close+1) != closeIdx {
+		return 0, 0, false
+	}
+	return open, close, true
+}
+
+// callRewrite replaces the call from tokens from to closeIdx with
+// newText, unless a comment there outside keptFrom..keptTo, the arguments
+// it copies, would be lost.
+func callRewrite(d Diagnostic, tokens []lexer.Token, from, keptFrom, keptTo, closeIdx int, newText string) (CodeAction, bool) {
+	if hasCommentBetween(tokens, from, keptFrom, keptTo, closeIdx) {
 		return CodeAction{}, false
 	}
 	callRange := Range{
-		Start: tokenToRange(tokens[calleeIdx]).Start,
+		Start: tokenToRange(tokens[from]).Start,
 		End:   tokenToRange(tokens[closeIdx]).End,
 	}
-	return CodeAction{
-		Title:       fmt.Sprintf("Replace with '%s'", newText),
-		Kind:        CodeActionKindQuickFix,
-		Diagnostics: []Diagnostic{d},
-		IsPreferred: true,
-		Edits:       []TextEdit{{Range: callRange, NewText: newText}},
-	}, true
+	return quickFix(d, fmt.Sprintf("Replace with '%s'", newText), []TextEdit{{Range: callRange, NewText: newText}}), true
+}
+
+// takesTheBuilder reports whether the lowercase `:parameters` at pos in
+// an SSL data source, written in capitals, would be one the data source
+// builder takes and fails on, as it reads the first in capitals: a
+// helper's before the data source's own, or one with no inline defaults.
+// Written so, the data source has more of the builder's findings.
+func takesTheBuilder(text string, tokens []lexer.Token, pos Position) bool {
+	for _, t := range tokens {
+		if t.Type != lexer.TokenKeyword || tokenToRange(t).Start != pos {
+			continue
+		}
+		if !strings.EqualFold(t.Text, ":PARAMETERS") {
+			return false
+		}
+		at := len(string([]rune(text)[:t.Offset]))
+		upper := text[:at] + ":PARAMETERS" + text[at+len(t.Text):]
+		return len(checkDataSourceParameterDefaults(lexer.NewLexer(upper).Tokenize(), true, "")) >
+			len(checkDataSourceParameterDefaults(tokens, true, ""))
+	}
+	return false
+}
+
+// argumentCount is how many items the list that the bracket at open
+// starts holds: its top-level commas, and one more unless it is empty.
+func argumentCount(tokens []lexer.Token, open int) int {
+	n, depth, empty := 1, 0, true
+	for _, t := range tokens[open+1:] {
+		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
+			continue
+		}
+		if t.Type == lexer.TokenPunctuation {
+			switch t.Text {
+			case "(", "{", "[":
+				depth++
+			case ")", "}", "]":
+				if depth == 0 {
+					if empty {
+						return 0
+					}
+					return n
+				}
+				depth--
+			case ",":
+				if depth == 0 {
+					n++
+				}
+			}
+		}
+		empty = false
+	}
+	return n
 }
 
 func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doProcIdx int) (CodeAction, bool) {
@@ -609,39 +751,14 @@ func buildDoProcInClassFix(d Diagnostic, text string, tokens []lexer.Token, doPr
 	keptFrom, keptTo := closeIdx, closeIdx // the arguments the rewrite copies
 	if nextIdx == closeIdx {
 		newText = fmt.Sprintf("Me:%s()", target)
-	} else if nextIdx >= 0 && tokens[nextIdx].Text == "," {
-		arrOpen := nextSignificantToken(tokens, nextIdx+1)
-		if arrOpen < 0 || tokens[arrOpen].Text != "{" {
-			return CodeAction{}, false
-		}
-		arrClose := findMatchingDelimiter(tokens, arrOpen, "{", "}")
-		if arrClose < 0 {
-			return CodeAction{}, false
-		}
-		if nextSignificantToken(tokens, arrClose+1) != closeIdx {
-			return CodeAction{}, false
-		}
+	} else if arrOpen, arrClose, ok := arrayArgument(tokens, nextIdx, closeIdx); ok {
 		keptFrom, keptTo = arrOpen, arrClose
 		inner := strings.TrimSpace(sliceBetweenTokens(text, tokens[arrOpen], tokens[arrClose]))
 		newText = fmt.Sprintf("Me:%s(%s)", target, inner)
 	} else {
 		return CodeAction{}, false
 	}
-
-	if hasCommentBetween(tokens, doProcIdx, keptFrom, keptTo, closeIdx) {
-		return CodeAction{}, false
-	}
-	callRange := Range{
-		Start: tokenToRange(tokens[doProcIdx]).Start,
-		End:   tokenToRange(tokens[closeIdx]).End,
-	}
-	return CodeAction{
-		Title:       fmt.Sprintf("Replace with '%s'", newText),
-		Kind:        CodeActionKindQuickFix,
-		Diagnostics: []Diagnostic{d},
-		IsPreferred: true,
-		Edits:       []TextEdit{{Range: callRange, NewText: newText}},
-	}, true
+	return callRewrite(d, tokens, doProcIdx, keptFrom, keptTo, closeIdx, newText)
 }
 
 // hasCommentBetween reports whether a comment lies between tokens from and
@@ -691,7 +808,7 @@ func buildQualifyFieldFix(d Diagnostic, tokens []lexer.Token, procedures []parse
 		if !isCode {
 			return CodeAction{}, false
 		}
-		if prev := prevSignificantToken(tokens, i-1); prev >= 0 && strings.EqualFold(tokens[prev].Text, ":FOR") {
+		if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 && strings.EqualFold(tokens[prev].Text, ":FOR") {
 			return CodeAction{}, false
 		}
 		edits = append(edits, TextEdit{Range: Range{Start: o.Range.Start, End: o.Range.Start}, NewText: "Me:"})
@@ -726,7 +843,9 @@ func hasBareSQLStatement(tokens []lexer.Token) bool {
 			case "SELECT", "WITH", "INSERT", "UPDATE", "DELETE":
 				next := nextSignificantToken(tokens, i+1)
 				if next >= 0 && (tokens[next].Type == lexer.TokenIdentifier ||
-					tokens[next].Type == lexer.TokenNumber || tokens[next].Text == "*") {
+					tokens[next].Type == lexer.TokenNumber || tokens[next].Text == "*" ||
+					// A placeholder: `SELECT @nA AS v`, `SELECT ?sA? ...`.
+					strings.HasPrefix(tokens[next].Text, "@") || strings.HasPrefix(tokens[next].Text, "?")) {
 					return true
 				}
 			}
@@ -815,7 +934,7 @@ func findCaseBranchAt(nodes []*SyntaxNode, pos Position) *SyntaxNode {
 	return nil
 }
 
-func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens []lexer.Token) (CodeAction, bool) {
+func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens []lexer.Token, isDataSource bool) (CodeAction, bool) {
 	if d.Code == "" || d.Code == CodeInternalError {
 		return CodeAction{}, false
 	}
@@ -864,6 +983,36 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 		anchor = t.Line - 1
 	}
 
+	// A data source's builder ends `:PARAMETERS` and `:DEFAULT` at the
+	// first `;`, a comment's among them (the SSL runner: "No default value
+	// for one or more parameters"), so a line inside such a list takes the
+	// form for the whole file. The list runs to that `;`, whatever its
+	// defaults are: `.T.`, NIL or `.AND.` included.
+	if isDataSource {
+		for i, t := range tokens {
+			if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":PARAMETERS") && !strings.EqualFold(t.Text, ":DEFAULT") || t.Line-1 >= anchor {
+				continue
+			}
+			end := i + 1
+			for end < len(tokens) && tokens[end].Type != lexer.TokenEOF && (tokens[end].Type != lexer.TokenPunctuation || tokens[end].Text != ";") {
+				end++
+			}
+			if anchor <= tokens[min(end, len(tokens)-1)].Line-1 {
+				return fileForm()
+			}
+		}
+	}
+
+	// A line before the one that closes an inline-code body, code after
+	// `:ENDINLINECODE;`, would stand in the body, which is text the code
+	// reads (the SSL runner: GetInlineCode gains the comment) and where it
+	// suppresses nothing; the fix is the form for the whole file.
+	if inline := InlineCodeLines(tokens); inline(anchor+1) || slices.ContainsFunc(tokens, func(t lexer.Token) bool {
+		return t.Line == anchor+1 && t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":ENDINLINECODE")
+	}) {
+		return fileForm()
+	}
+
 	// Never inject `/* @ssl-disable-next-line ...;` on an interior line of a
 	// multi-line string, comment, region body, or code block — doing so corrupts
 	// the literal (e.g. multi-line SQL strings or :REGION payloads) and cannot
@@ -879,10 +1028,9 @@ func buildSuppressionAction(d Diagnostic, lines []string, docEOL string, tokens 
 			// A code block is code, and a rule can report a line inside
 			// it; the comment cannot stand there, so the fix is the form
 			// for the whole file (feature.code_actions A15).
-			if t.Type == lexer.TokenCodeBlock {
-				return fileForm()
-			}
-			return CodeAction{}, false
+			// Nor in a string, comment or region body, where it would be
+			// text; the file form suppresses it all the same (A5).
+			return fileForm()
 		}
 	}
 
@@ -1012,16 +1160,6 @@ func nextSignificantToken(tokens []lexer.Token, start int) int {
 	return -1
 }
 
-func prevSignificantToken(tokens []lexer.Token, start int) int {
-	for i := start; i >= 0; i-- {
-		if tokens[i].Type == lexer.TokenWhitespace || tokens[i].Type == lexer.TokenComment {
-			continue
-		}
-		return i
-	}
-	return -1
-}
-
 func findMatchingDelimiter(tokens []lexer.Token, openIdx int, openText, closeText string) int {
 	depth := 0
 	for i := openIdx; i < len(tokens); i++ {
@@ -1096,10 +1234,8 @@ func runeOffsetToByte(s string, targetRune int) int {
 }
 
 func canonicalClassName(name string) string {
-	for _, cls := range constants.SSLClassNames {
-		if strings.EqualFold(cls, name) {
-			return cls
-		}
+	if canonical, ok := constants.CanonicalClassName(name); ok {
+		return canonical
 	}
 	return name
 }
@@ -1143,6 +1279,30 @@ func posToRuneOffset(p Position, lineStarts []int, lines []string) int {
 		col = 0
 	}
 	return lineStarts[p.Line] + col
+}
+
+// forOpenAt reports whether the innermost block open before tokens[at] is
+// a :FOR, which a `:NEXT` there would end.
+func forOpenAt(tokens []lexer.Token, at int) bool {
+	ends := map[string]string{"ENDIF": "IF", "ENDWHILE": "WHILE", "NEXT": "FOR", "ENDFOR": "FOR", "ENDCASE": "BEGINCASE",
+		"ENDINLINECODE": "BEGININLINECODE", "ENDTRY": "TRY", "ENDPROC": "PROCEDURE", "ENDREGION": "REGION"}
+	starts := map[string]bool{}
+	for _, s := range ends {
+		starts[s] = true
+	}
+	var stack []string
+	for _, t := range tokens[:at] {
+		if t.Type != lexer.TokenKeyword {
+			continue
+		}
+		word := strings.ToUpper(strings.TrimPrefix(t.Text, ":"))
+		if starts[word] {
+			stack = append(stack, word)
+		} else if start, ok := ends[word]; ok && len(stack) > 0 && stack[len(stack)-1] == start {
+			stack = stack[:len(stack)-1]
+		}
+	}
+	return len(stack) > 0 && stack[len(stack)-1] == "FOR"
 }
 
 func rangesOverlap(a, b Range) bool {
@@ -1208,4 +1368,96 @@ func codeBlockSpans(tokens []lexer.Token) blockSpans {
 func (s blockSpans) holds(pos Position) bool {
 	i := sort.Search(len(s), func(i int) bool { return comparePositions(s[i].End, pos) > 0 })
 	return i < len(s) && comparePositions(s[i].Start, pos) < 0
+}
+
+// negatedComparisonEnd returns the last token of a comparison that starts
+// at from, when the operand there is compared (`n == 1`, `a.b <> "x"`): the
+// right side runs to the next AND or OR, `;`, `,` or closing bracket at its
+// own depth.
+func negatedComparisonEnd(tokens []lexer.Token, from int) (int, bool) {
+	depth, compared, last := 0, false, -1
+	for i := from; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
+			continue
+		}
+		upper := strings.ToUpper(t.Text)
+		switch {
+		case t.Text == "(" || t.Text == "[" || t.Text == "{":
+			depth++
+		case t.Text == ")" || t.Text == "]" || t.Text == "}":
+			if depth == 0 {
+				return last, compared && last >= 0
+			}
+			depth--
+		case depth == 0 && (t.Text == ";" || t.Text == "," || t.Type == lexer.TokenEOF || t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":") ||
+			upper == ".AND." || upper == ".OR." || (t.Type == lexer.TokenIdentifier && (upper == "AND" || upper == "OR"))):
+			return last, compared && last >= 0
+		case depth == 0 && t.Type == lexer.TokenOperator && isComparisonOperator(t.Text):
+			compared = true
+		}
+		last = i
+	}
+	return last, compared && last >= 0
+}
+
+// isComparisonOperator reports whether op compares two values.
+func isComparisonOperator(op string) bool {
+	switch op {
+	case "==", "=", "<>", "!=", "#", "<", ">", "<=", ">=", "$":
+		return true
+	}
+	return false
+}
+
+// logicalWordBefore reports whether the token right before the one at i
+// is a bare NOT, AND or OR that no declaration in the file names: the
+// operator written without its dots.
+func logicalWordBefore(tokens []lexer.Token, i int) (string, bool) {
+	if i < 1 || tokens[i-1].Type != lexer.TokenIdentifier {
+		return "", false
+	}
+	op := strings.ToUpper(tokens[i-1].Text)
+	if op != "NOT" && op != "AND" && op != "OR" {
+		return "", false
+	}
+	for _, d := range parser.CollectDeclarations(tokens) {
+		for _, v := range d.Names {
+			if strings.EqualFold(v.Name, op) {
+				return "", false
+			}
+		}
+	}
+	return op, true
+}
+
+// inlineBodyAt reports whether a position stands in an inline-code body:
+// after the `;` that ends its :BEGININLINECODE head and before its
+// :ENDINLINECODE, on their lines too (`:BEGININLINECODE Q; SELECT …`).
+func inlineBodyAt(tokens []lexer.Token) func(Position) bool {
+	var spans [][2]Position
+	from := Position{Line: -1}
+	head := false
+	for _, t := range tokens {
+		switch {
+		case t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":BEGININLINECODE") && from.Line < 0:
+			head = true
+		case head && t.Text == ";" && t.Type == lexer.TokenPunctuation:
+			head, from = false, tokenEnd(t)
+		case !head && from.Line >= 0 && t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":ENDINLINECODE"):
+			spans = append(spans, [2]Position{from, tokenToRange(t).Start})
+			from = Position{Line: -1}
+		}
+	}
+	if from.Line >= 0 {
+		spans = append(spans, [2]Position{from, {Line: 1 << 30}})
+	}
+	return func(p Position) bool {
+		for _, s := range spans {
+			if !positionBefore(p, s[0]) && positionBefore(p, s[1]) {
+				return true
+			}
+		}
+		return false
+	}
 }

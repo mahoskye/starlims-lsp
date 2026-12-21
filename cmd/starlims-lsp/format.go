@@ -25,12 +25,6 @@ type formatCLIOptions struct {
 	files []string
 }
 
-// runFormat handles the --format CLI mode: stdout (default), --write
-// (in place), or --check (exit 1 when files need formatting).
-func runFormat(args []string) {
-	os.Exit(formatMain(args, os.Stdin, os.Stdout, os.Stderr))
-}
-
 // formatMain runs one --format invocation against the given streams and
 // returns the process exit code (feature.cli_contract): 0 success, 1 an
 // I/O failure or --check finding a file to change, 2 a usage error.
@@ -232,8 +226,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 				return opts, err
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 {
-				return opts, fmt.Errorf("--indent-size must be a positive integer")
+			if err != nil || n < 1 || n > 8 {
+				return opts, fmt.Errorf("--indent-size must be an integer from 1 to 8")
 			}
 			opts.fmt.IndentSize = n
 		case "--max-line-length":
@@ -242,8 +236,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 				return opts, err
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
-				return opts, fmt.Errorf("--max-line-length must be a non-negative integer (0 disables wrapping)")
+			if err != nil || n < 0 || n > 200 {
+				return opts, fmt.Errorf("--max-line-length must be an integer from 0 to 200 (0 disables wrapping)")
 			}
 			opts.fmt.MaxLineLength = n
 		case "--no-sql":
@@ -331,6 +325,7 @@ func formatContent(content string, opts providers.FormattingOptions, dataSource 
 	// there. Inside a string or a :REGION body the CR is part of a value
 	// and stays (feature.formatting A10).
 	content = providers.KeepValueLineEnds(content)
+	opts.DataSource = dataSource
 	edits := providers.FormatDocument(content, opts)
 	if len(edits) > 0 {
 		return edits[0].NewText

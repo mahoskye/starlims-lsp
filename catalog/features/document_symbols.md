@@ -63,6 +63,13 @@ history:
       at column 0 of its closing marker, so the ending statement lay outside
       the symbol it ends, and a caret on it was in no symbol. Folding ranges
       count lines and did not change.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A dotted procedure name is written whole (`:PROCEDURE A.B`, which
+      the SSL runner compiles): the outline selected `:PR`, the length of
+      the name from the line's start, and the syntax tree named the
+      procedure `A`. Raised by an independent checker.
 issues: ["#44"]
 ---
 

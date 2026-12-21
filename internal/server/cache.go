@@ -20,6 +20,27 @@ type DocumentCache struct {
 	AST        *parser.Node
 	Procedures []parser.ProcedureInfo
 	Variables  []parser.VariableInfo
+
+	// summary is what other files' requests read of this version
+	// (fileProceduresOf), worked out once: a check of each dispatch site
+	// read it again, and a script calling itself thousands of times
+	// took seconds a keystroke.
+	summaryOnce sync.Once
+	summary     fileProcedures
+
+	unboundOnce sync.Once
+	unbound     map[string]providers.Unbound
+	topNames    map[string]bool
+	buildsText  bool
+	unnamed     []int // providers.UnnamedRuns
+	runsPassed  bool
+	strings     providers.StringNames
+
+	// What the document runs (runSites), worked out once a version.
+	runOnce  sync.Once
+	runCalls []IndexedCallSite
+	runLoose []providers.LooseTarget
+	runClass []providers.ClassSite
 }
 
 // DocumentManager manages documents and their caches.
@@ -39,9 +60,6 @@ type DocumentManager struct {
 	mu  sync.RWMutex
 }
 
-// byteOrderMark is the UTF-8 byte-order mark, U+FEFF.
-const byteOrderMark = "\uFEFF"
-
 // markPlace is what the server holds where the client holds a byte-order
 // mark: a no-break space. Like the mark it is one character and one
 // UTF-16 unit. The lexer reads it as white space, and so does everything
@@ -55,9 +73,9 @@ const markPlace = "\u00a0"
 // second one). places counts characters, which are UTF-16 units too.
 func leadingMarks(content string) (places, bytes int) {
 	places, bytes = 1, len(markPlace)
-	for strings.HasPrefix(content[bytes:], byteOrderMark) {
+	for strings.HasPrefix(content[bytes:], providers.ByteOrderMark) {
 		places++
-		bytes += len(byteOrderMark)
+		bytes += len(providers.ByteOrderMark)
 	}
 	return places, bytes
 }
@@ -100,8 +118,8 @@ func (dm *DocumentManager) SetDocument(uri string, content string, version int) 
 	}
 	content = providers.LineEndsAsLF(content)
 
-	if strings.HasPrefix(content, byteOrderMark) {
-		content = markPlace + content[len(byteOrderMark):]
+	if strings.HasPrefix(content, providers.ByteOrderMark) {
+		content = markPlace + content[len(providers.ByteOrderMark):]
 		dm.marked[uri] = true
 		dm.keepsMarks = true
 	} else {
@@ -155,7 +173,7 @@ func (dm *DocumentManager) ClientText(uri string) (string, bool) {
 		return raw, true
 	}
 	if ok && dm.marked[uri] {
-		content = byteOrderMark + content[len(markPlace):]
+		content = providers.ByteOrderMark + content[len(markPlace):]
 	}
 	return content, ok
 }
@@ -274,6 +292,15 @@ func (dm *DocumentManager) OpenURIs() map[string]struct{} {
 		uris[uri] = struct{}{}
 	}
 	return uris
+}
+
+// IsOpen reports whether the document at uri is open, without the copy
+// OpenURIs makes.
+func (dm *DocumentManager) IsOpen(uri string) bool {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+	_, open := dm.documents[uri]
+	return open
 }
 
 // AllDocuments returns all document URIs.

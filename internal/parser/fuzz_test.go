@@ -79,7 +79,7 @@ func FuzzParse(f *testing.F) {
 		p := NewParser(tokens)
 		root := p.Parse()
 		_ = p.ExtractProcedures(root)
-		_, _ = p.ExtractTopLevelParameters(root)
+		_, _ = p.ExtractTopLevelParameters()
 		_ = p.ExtractVariables()
 		_ = ExtractControlFlowBlocks(tokens)
 		_ = IdentifierRoles(tokens)

@@ -21,6 +21,13 @@ history:
   - date: 2026-04-30
     ref: "PR #3 (v0.4.0), commit d744511"
     note: Stable code invalid_operator_sequence assigned.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A code block whose parameter bars follow a line break or a comment
+      after its `{` (`AScan(a, {` then `|n| n == 1})`) is a code block: it got
+      two invalid_operator_sequence errors, and the SSL runner runs it. Raised
+      by an independent checker.
 issues: []
 ---
 

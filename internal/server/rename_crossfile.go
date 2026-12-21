@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -62,6 +64,15 @@ func (s *SSLServer) crossFileRename(defURI, procName, newName string) (changes m
 	for uri, edits := range siteEdits {
 		changes[uri] = append(changes[uri], edits...)
 	}
+	// A procedure of a script a class includes is a method of the class:
+	// its member calls (`o:Total()`) are not edited, and are named (the
+	// SSL runner: "Method not found: Total" after the rename).
+	for _, at := range s.methodSiteReferences(defURI, procName) {
+		if left == nil {
+			left = map[string]int{}
+		}
+		left[at.URI]++
+	}
 	return changes, left
 }
 
@@ -80,7 +91,7 @@ func (s *SSLServer) callsLeftMessage(procName string, left map[string]int) strin
 	if total > 1 {
 		calls, they = fmt.Sprintf("%d calls", total), "each"
 	}
-	return fmt.Sprintf("Rename left %s of %s as written: %s may also mean a procedure of that name in another script. Check: %s",
+	return fmt.Sprintf("Rename left %s of %s as written: %s may also mean a procedure of that name in another script, names it in more than one string or in text built where it runs, or calls it on an object of a class that includes it. Check: %s",
 		calls, procName, they, strings.Join(files, ", "))
 }
 
@@ -118,6 +129,32 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) (edits m
 	for _, cand := range s.workspaceIndex.CallSitesFor(procName, openURIs) {
 		candidates[cand.URI] = struct{}{}
 	}
+	// A target the procedure's dotted name begins (`t := "App.Lib."; t +=
+	// "Get"`), and code that runs a script by a name this server cannot
+	// read in a file whose strings may name the procedure (`AAdd(t,
+	// "App.Lib.Get")`), may call it.
+	full := ""
+	if fs, ok := s.workspaceIndex.FileSymbolsFor(defURI); ok {
+		full = strings.ToLower(scriptDisplayName(fs) + "." + procName)
+	}
+	begins := func(l providers.LooseTarget) bool {
+		return full != "" && l.Prefix && l.Kind == providers.CallDispatch && strings.HasPrefix(full, strings.ToLower(l.Name))
+	}
+	lower := strings.ToLower(procName)
+	for _, f := range s.workspaceIndex.Files() {
+		if slices.ContainsFunc(f.LooseTargets, func(l providers.LooseTarget) bool { return looseNames(l, procName) || begins(l) }) ||
+			len(f.UnnamedRuns) > 0 && f.StringNames.MayName(lower) {
+			candidates[f.URI] = struct{}{}
+		}
+	}
+	// A 1-part call (`DoProc("Total")`) reaches a procedure of a script
+	// joined to its own by :INCLUDE (the SSL runner: 3 before, "Invalid
+	// method: Total" after a rename that left it).
+	joined := s.runsWith(defURI)
+	for _, u := range joined {
+		candidates[u] = struct{}{}
+	}
+	certain := s.certainIncluders(defURI)
 
 	uris := make([]string, 0, len(candidates))
 	for uri := range candidates {
@@ -148,13 +185,31 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) (edits m
 				continue
 			}
 			parts := strings.Split(site.Raw, ".")
-			if len(parts) < 2 || !strings.EqualFold(parts[len(parts)-1], procName) {
+			if !strings.EqualFold(parts[len(parts)-1], procName) {
 				continue
+			}
+			if len(parts) < 2 {
+				// A one-part ExecFunction name is a script's, never a
+				// procedure's (the SSL runner).
+				if !site.IsDoProc {
+					continue
+				}
+				// In a script that includes the definition's, through
+				// includes that name one file each and with no procedure
+				// of the name of its own, the call is the procedure's;
+				// in another joined script it may be, and is said.
+				if uri == defURI || !slices.Contains(joined, uri) {
+					continue
+				}
+				if !certain[uri] || s.definesProcedure(uri, procName) {
+					left[uri]++
+					continue
+				}
 			}
 			// D1: the write side edits only sites whose resolution is a
 			// single candidate equal to the renamed definition — under
 			// both the live overlay and the disk/index view (F4).
-			if !resolver.siteUnambiguousForWrite(site.Raw, defURI, procName) {
+			if len(parts) > 1 && !resolver.siteUnambiguousForWrite(site.Raw, defURI, procName) {
 				if resolver.siteMayTargetDefinition(site.Raw, defURI, procName) {
 					left[uri]++
 				}
@@ -170,16 +225,82 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) (edits m
 				NewText: newName,
 			})
 		}
+		// A target made of more than one string that names the procedure
+		// is a call no edit can rename (`IIf(b, "Lib.Inner", "Lib.Other")`,
+		// `"Core.Lib." + "Inner"`): left, and said.
+		// Each such call once, by its line.
+		lines := map[int]bool{}
+		if providers.StringsMayName(tokens, lower) {
+			for _, l := range providers.UnnamedRuns(tokens) {
+				lines[l] = true
+			}
+		}
+		for _, l := range providers.ExtractLooseTargets(tokens) {
+			if begins(l) {
+				lines[l.Line] = true
+				continue
+			}
+			if !looseNames(l, procName) {
+				continue
+			}
+			if !strings.Contains(l.Name, ".") && (uri == defURI || slices.Contains(joined, uri)) || strings.Contains(l.Name, ".") && resolver.siteMayTargetDefinition(l.Name, defURI, procName) {
+				left[uri]++
+			}
+		}
+		left[uri] += len(lines)
 	}
+	maps.DeleteFunc(left, func(_ string, n int) bool { return n == 0 })
 	return edits, left
+}
+
+// certainIncluders returns the scripts that include the one at defURI,
+// at any level, through includes each of which names that one file only.
+func (s *SSLServer) certainIncluders(defURI string) map[string]bool {
+	rev := s.includers()
+	out := map[string]bool{}
+	for up := []string{defURI}; len(up) > 0; up = up[1:] {
+		for _, u := range rev[up[0]] {
+			f, ok := s.fileProceduresOf(u)
+			if out[u] || u == defURI || !ok {
+				continue
+			}
+			sure := true
+			for _, target := range f.includes {
+				res := s.workspaceIndex.ResolveIncludeTarget(target)
+				if len(res) > 1 && slices.ContainsFunc(res, func(r IndexResolution) bool { return r.URI == up[0] }) {
+					sure = false
+				}
+			}
+			if sure {
+				out[u] = true
+				up = append(up, u)
+			}
+		}
+	}
+	return out
+}
+
+// definesProcedure reports whether the script at uri has a procedure of
+// the name; one that cannot be read counts as having it.
+func (s *SSLServer) definesProcedure(uri, name string) bool {
+	f, ok := s.fileProceduresOf(uri)
+	return !ok || slices.ContainsFunc(f.procedures, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
+// looseNames reports whether a loose dispatch target names the procedure
+// as its last part. A one-part ExecFunction name is a script's (the SSL
+// runner runs the script `Total` for `ExecFunction(("Total"))`).
+func looseNames(l providers.LooseTarget, procName string) bool {
+	dotted := strings.Contains(l.Name, ".")
+	return l.Kind == providers.CallDispatch && !l.Prefix && (dotted || l.IsDoProc) && strings.EqualFold(l.Name[strings.LastIndex(l.Name, ".")+1:], procName)
 }
 
 // isClassFile reports whether defURI is a :CLASS script — from the live
 // tokens for open documents, the index otherwise.
 func (s *SSLServer) isClassFile(defURI string) bool {
-	if _, open := s.documents.OpenURIs()[defURI]; open {
+	if s.documents.IsOpen(defURI) {
 		cache := s.documents.ParseDocument(defURI, s.documentVersion[defURI])
-		return isClassFileFromTokens(cache.Tokens)
+		return providers.IsClassFile(cache.Tokens)
 	}
 	if s.workspaceIndex != nil {
 		if fs, ok := s.workspaceIndex.FileSymbolsFor(defURI); ok {

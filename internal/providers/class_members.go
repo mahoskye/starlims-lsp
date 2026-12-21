@@ -55,17 +55,8 @@ type ClassMemberSource struct {
 // methods, both in declaration order.
 func ClassMembersFromParse(procedures []parser.ProcedureInfo, variables []parser.VariableInfo) []ClassMember {
 	var members []ClassMember
-	seen := make(map[string]bool)
-	for _, v := range variables {
-		if v.Scope == parser.ScopeParameter || parser.FindProcedureAtLine(procedures, v.Line) != nil {
-			continue
-		}
-		key := strings.ToLower(v.Name)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		members = append(members, ClassMember{Name: v.Name, Line: v.Line})
+	for _, f := range ClassFieldDecls(procedures, variables) {
+		members = append(members, ClassMember{Name: f.Name, Line: f.Range.Start.Line + 1})
 	}
 	for _, proc := range procedures {
 		members = append(members, ClassMember{
@@ -77,19 +68,6 @@ func ClassMembersFromParse(procedures []parser.ProcedureInfo, variables []parser
 		})
 	}
 	return members
-}
-
-// ClassFieldNames returns the names of the fields a class file declares,
-// in declaration order.
-// API (no production caller): the names alone, exercised by the provider tests; the index keeps ClassFieldDecls.
-func ClassFieldNames(procedures []parser.ProcedureInfo, variables []parser.VariableInfo) []string {
-	var names []string
-	for _, m := range ClassMembersFromParse(procedures, variables) {
-		if !m.IsMethod {
-			names = append(names, m.Name)
-		}
-	}
-	return names
 }
 
 // ClassFieldDecl is a field a class file declares and where its name

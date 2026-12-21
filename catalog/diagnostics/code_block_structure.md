@@ -35,6 +35,30 @@ history:
       A block that never closes is not judged: it is `unclosed_delimiter`'s
       finding alone. While `{|` was being typed, the block was called a
       `{|| ...}` before its parameter list was written.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A line break between the pipes is white space too: `{|` then `| 1}`
+      on the next line, which the SSL runner refuses ("Expected IDENT,
+      found |"), was not flagged.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A parameter list that holds only a comment (`{| /* c; | 1}`) passed;
+      the SSL runner refuses it ("Expected IDENT, found |"). A comment now
+      counts as white space there. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      White space or a comment before the first pipe (`{ || 1}`) hid an empty
+      parameter list; the SSL runner refuses it ("Expected IDENT, found |").
+      Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A code block whose parameter list has no closing '|' (`{|a}`, `{|a
+      + 1}`) is reported: the SSL runner refuses it ("Expected |, found
+      }"). Raised by an independent checker.
 issues: []
 ---
 
@@ -42,7 +66,7 @@ issues: []
 
 Flags a code block literal `{|params| expr}` whose parameter list between
 the pipes is empty — `{|| expr}`, including whitespace-only variants such as
-`{| | expr}` or a tab between the pipes. Per the SSL grammar, code blocks
+`{| | expr}`, a tab or a line break between the pipes. Per the SSL grammar, code blocks
 require at least one bound variable, and `{|| expr}` does not compile, so
 the finding is an error. The range covers the whole code block token.
 
@@ -70,6 +94,16 @@ It must NOT flag:
 :PROCEDURE Demo;
 	:DECLARE fnGet;
 	fnGet := {| | 42};
+:ENDPROC;
+```
+
+### Flags
+
+```ssl
+:PROCEDURE Demo;
+	:DECLARE fnGet;
+	fnGet := {|
+	| 42};
 :ENDPROC;
 ```
 

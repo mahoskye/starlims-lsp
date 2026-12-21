@@ -403,43 +403,18 @@ func TestIsValidIdentifier_Invalid(t *testing.T) {
 	}
 }
 
-func TestIsRenameableSymbol_Keywords(t *testing.T) {
-	keywords := []string{"IF", "WHILE", "FOR", "DECLARE", "PROCEDURE", "ENDPROC"}
-
-	for _, kw := range keywords {
-		if isRenameableSymbol(kw, 1, 1, "", nil, nil) {
-			t.Errorf("expected keyword '%s' to not be renameable", kw)
+// A keyword or a built-in function is never a subject; a user's variable
+// or procedure name is.
+func TestIsValidIdentifier_ReservedAndUserNames(t *testing.T) {
+	for _, name := range []string{"IF", "while", "DECLARE", "ENDPROC", "Len", "trim", "SQLExecute", "Email", "NIL", "Me"} {
+		if isValidIdentifier(name) {
+			t.Errorf("'%s' is reserved, want it refused", name)
 		}
 	}
-}
-
-func TestIsRenameableSymbol_BuiltinFunctions(t *testing.T) {
-	functions := []string{"Len", "Trim", "Upper", "Lower", "SQLExecute"}
-
-	for _, fn := range functions {
-		if isRenameableSymbol(fn, 1, 1, "", nil, nil) {
-			t.Errorf("expected built-in function '%s' to not be renameable", fn)
+	for _, name := range []string{"sUserVar", "MyCustomProc", "_n1"} {
+		if !isValidIdentifier(name) {
+			t.Errorf("'%s' is a user name, want it accepted", name)
 		}
-	}
-}
-
-func TestIsRenameableSymbol_UserVariable(t *testing.T) {
-	variables := []parser.VariableInfo{
-		{Name: "sUserVar", Line: 1, Column: 1},
-	}
-
-	if !isRenameableSymbol("sUserVar", 1, 1, "", nil, variables) {
-		t.Error("expected user variable to be renameable")
-	}
-}
-
-func TestIsRenameableSymbol_UserProcedure(t *testing.T) {
-	procedures := []parser.ProcedureInfo{
-		{Name: "MyCustomProc", StartLine: 1, EndLine: 5},
-	}
-
-	if !isRenameableSymbol("MyCustomProc", 1, 1, "", procedures, nil) {
-		t.Error("expected user procedure to be renameable")
 	}
 }
 

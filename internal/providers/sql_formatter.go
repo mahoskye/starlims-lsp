@@ -614,6 +614,18 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 				strings.ToUpper(nonWSTokens[i+1].Text) == "CASE" {
 				projDepth--
 			}
+			// expanded puts each column of a SELECT with several on its own
+			// line, one level in (CONFIGURATION 4.2: multi-column SELECT
+			// wrap "Always"). The first column leaves the SELECT line, or
+			// the DISTINCT or ALL after it. A subquery column keeps its '('
+			// at the end of the line before, as `IN (` does.
+			if style == "expanded" && !needsBreak && prev != nil && inSelectColumns && projDepth == 0 &&
+				(prev.Text == "," || (prevUpper == "SELECT" || prevUpper == "DISTINCT" || prevUpper == "ALL") &&
+					upperText != "DISTINCT" && upperText != "ALL" && upperText != "TOP" &&
+					selectHasSeveralColumns(nonWSTokens, i)) {
+				needsBreak = true
+				extraIndent = f.indentString
+			}
 			if !needsBreak && prev != nil && prev.Text == "," &&
 				inSelectColumns && projDepth == 0 && f.opts.MaxLineLength > 0 &&
 				(style == "canonicalCompact" || style == "expanded" || style == "standard") {
@@ -1760,12 +1772,6 @@ func closingQuoteFor(open byte) byte {
 	return open
 }
 
-// FormatSQLInString formats SQL within an SSL string literal.
-// It handles the quote characters and maintains proper indentation.
-func (f *SQLFormatter) FormatSQLInString(content string, quoteChar byte, baseIndent string) string {
-	return f.formatSQLInString(content, quoteChar, baseIndent, false)
-}
-
 // formatSQLInString is FormatSQLInString for a string that may be continued.
 // openEnded says that more text is joined onto the end of the string at run
 // time, so the closing quote must stay on the last character: in
@@ -2217,4 +2223,27 @@ func hasUnterminatedSQLBlockComment(content string) bool {
 		}
 	}
 	return depth > 0
+}
+
+// selectHasSeveralColumns reports whether the SELECT list that starts at
+// tokens[i] has a comma of its own before its FROM, or before the end of
+// its parenthesis: whether it lists more than one column.
+func selectHasSeveralColumns(tokens []SQLToken, i int) bool {
+	depth := 0
+	for ; i < len(tokens); i++ {
+		switch t := tokens[i]; {
+		case t.Text == "(":
+			depth++
+		case t.Text == ")":
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case depth == 0 && t.Text == ",":
+			return true
+		case depth == 0 && t.Type == SQLTokenKeyword && strings.EqualFold(t.Text, "FROM"):
+			return false
+		}
+	}
+	return false
 }

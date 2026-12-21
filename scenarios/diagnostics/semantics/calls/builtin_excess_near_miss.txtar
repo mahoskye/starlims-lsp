@@ -33,4 +33,4 @@ no argument (trailing_skip_commas, info tier, covers it).
 :ENDPROC;
 -- diagnostics --
 -- diagnostics [--strict --info] --
-10:24-10:25 info trailing_skip_commas: Trailing skipped arguments before ')' are unnecessary - the runtime pads missing trailing arguments with NIL; omit them
+10:24-10:25 info trailing_skip_commas: Trailing skipped arguments before ')' pass nothing the call needs; omit them

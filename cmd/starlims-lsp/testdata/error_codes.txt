@@ -49,6 +49,7 @@ exitfor_outside_loop
 exitwhile_in_finally
 exitwhile_outside_loop
 finally_empty
+glued_logical_operator
 include_quoted_target
 inherit_position
 inherit_qualified_name
@@ -87,3 +88,5 @@ unmatched_block_end
 unmatched_delimiter
 unterminated_string
 zero_based_array_index
+duplicate_procedure
+builder_directive_left_in_sql

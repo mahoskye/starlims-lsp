@@ -81,8 +81,7 @@ func checkCommentRunsIntoCode(tokens []lexer.Token) []Diagnostic {
 					Message: fmt.Sprintf(
 						"This comment has no ';' of its own, so it runs on to the ';' of %s on line %d: that statement is part of the comment and does not run. End the comment text with ';' to let it run, or give the statement its own '/*' to keep it switched off",
 						fragment, token.Line+k),
-					Source: "ssl-lsp",
-					Code:   CodeCommentRunsIntoCode,
+					Code: CodeCommentRunsIntoCode,
 				})
 			}
 			break
@@ -124,6 +123,11 @@ func lineStart(line string) []lexer.Token {
 // with a colon keyword, or with a name, a property or an element that is
 // assigned to (`nCount := 0`, `oRow:Name := sName`, `aRows[1] += 2`).
 func beginsLikeStatement(line string) bool {
+	// Both begin with a ':' or hold an '=': most lines of prose hold
+	// neither, and are not lexed.
+	if !strings.ContainsAny(line, ":=") {
+		return false
+	}
 	toks := lineStart(line)
 	if len(toks) == 0 {
 		return false

@@ -31,6 +31,17 @@ history:
       it, at the place after the `;`. The end of the text is no longer a
       statement. A statement after the `:EXITCASE` is reported as before,
       also when the file ends in it.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :REGION after :EXITCASE was called a statement that does not compile;
+      the SSL runner runs it. A region is text, no statement. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE or :ENDPROC ends every block left open before it
+      (unclosed_block's): a clause in the next procedure is no clause of
+      that block. Raised by an independent checker.
 issues: []
 ---
 

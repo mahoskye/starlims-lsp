@@ -276,3 +276,25 @@ func TestCodeBlock_BraceInACommentIsText(t *testing.T) {
 		}
 	}
 }
+
+// [spec diag.bare_logical_operator] Each bare word is reported at once:
+// the AND before a NOT is no operand, and `o.N` is one. Reported one pass
+// at a time, Fix All left `.AND. NOT bC` and `o:N AND bA`, which the SSL
+// runner refuses.
+func TestBareLogicalOperator_EveryMistakeAtOnce(t *testing.T) {
+	for src, want := range map[string]int{
+		":DECLARE bA, bB, bC;\n:IF bB AND NOT bC;\n:ENDIF;\n":       2,
+		":DECLARE bA, bB, bC;\n:IF bA AND bB OR NOT bC;\n:ENDIF;\n": 3,
+		":DECLARE o, bA;\n:IF \"x\" == o.N AND bA;\n:ENDIF;\n":      1,
+	} {
+		n := 0
+		for _, d := range GetDiagnostics(src, DefaultDiagnosticOptions()) {
+			if d.Code == CodeBareLogicalOperator {
+				n++
+			}
+		}
+		if n != want {
+			t.Errorf("%q: %d bare_logical_operator findings, want %d", src, n, want)
+		}
+	}
+}

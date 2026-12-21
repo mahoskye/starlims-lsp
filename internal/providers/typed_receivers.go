@@ -28,13 +28,9 @@ import (
 // Deliberately deferred: cross-procedure propagation and hover on
 // mid-chain calls that never land in a variable.
 
-// BuildTypedReceivers returns a map from variable name (lowercase) to the
-// canonical PascalCase type name of the class or returns object it holds.
+// buildTypedReceivers returns a map from a variable's key to the canonical
+// PascalCase type name of the class or returns object it holds.
 // endpointFile enables the ambient Request/Response receivers.
-func BuildTypedReceivers(tokens []lexer.Token, endpointFile bool) map[string]string {
-	return buildTypedReceivers(tokens, endpointFile, fileWideKey)
-}
-
 func buildTypedReceivers(tokens []lexer.Token, endpointFile bool, key receiverKey) map[string]string {
 	typed := make(map[string]string)
 	for iter := 0; iter < 8; iter++ {
@@ -128,11 +124,11 @@ func resolveProducerExpr(tokens []lexer.Token, rhsIdx int, typed map[string]stri
 		// Built-in function whose declared return names a class or
 		// returns object (e.g. GetConnectionByName → SQLConnection),
 		// optionally followed by a producer chain.
-		summary, ok := constants.GeneratedFunctionSummaries[strings.ToLower(head)]
+		sig, ok := constants.SSLFunctionSignatures[strings.ToLower(head)]
 		if !ok {
 			return ""
 		}
-		base := CanonicalReceiverTypeName(summary.Returns)
+		base := CanonicalReceiverTypeName(sig.ReturnType)
 		if base == "" {
 			return ""
 		}
@@ -240,22 +236,11 @@ func receiverMethods(typeName string) []constants.ClassMethod {
 // of a built-in class or returns object; "" for anything else (scalar
 // returns like "string"/"object", unknown names).
 func CanonicalReceiverTypeName(name string) string {
-	lower := strings.ToLower(name)
-	if _, ok := constants.GeneratedReturnsObjectDetails[lower]; ok {
-		for _, n := range constants.GeneratedReturnsObjectNames {
-			if strings.ToLower(n) == lower {
-				return n
-			}
-		}
+	if r, ok := constants.GeneratedReturnsObjectDetails[strings.ToLower(name)]; ok {
+		return r.Title
 	}
-	if constants.IsSSLClass(name) {
-		for _, n := range constants.SSLClassNames {
-			if strings.ToLower(n) == lower {
-				return n
-			}
-		}
-	}
-	return ""
+	canonical, _ := constants.CanonicalClassName(name)
+	return canonical
 }
 
 // AmbientReceiverType maps the endpoint ambients to their returns-object

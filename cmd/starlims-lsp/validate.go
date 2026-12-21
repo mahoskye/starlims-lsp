@@ -143,11 +143,6 @@ func parseValidateArgs(args []string) (validateArgs, error) {
 	return out, nil
 }
 
-// runValidate handles the --validate CLI mode.
-func runValidate(args []string) {
-	os.Exit(validateMain(args, os.Stdin, os.Stdout, os.Stderr))
-}
-
 // validateMain runs one --validate invocation against the given streams
 // and returns the process exit code. It validates stdin content and/or
 // SSL files and writes a single JSON array of per-input results.

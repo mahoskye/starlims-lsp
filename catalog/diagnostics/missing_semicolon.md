@@ -32,6 +32,30 @@ history:
       statement, which the data source builder of the sibling project
       refuses ("Incorrect syntax in :PARAMETERS") or drops. Found by an
       independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      In a SQL data source whose header's last statement has no `;`, the
+      message says it is not ended before the SQL, not that it is the
+      file's last. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A SQL data source's directive whose value ends in a dotted
+      name, with no `;` (`:TABLENAME := dbo.T`,
+      `:INVARIANTDATECOLUMNS := dX, T.dY`), got no finding, though
+      `:TABLENAME := T` did; RunDS sent the directive to the
+      database ("near ":TABLENAME": syntax error"). The dotted part
+      is read as the name it is, as in an :INCLUDE path.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-sixth pass (C13): a SQL data source's last directive
+      whose value is empty or goes on (`:TABLENAME :=`, `T,`, `T +`,
+      a comment alone) with no `;` took the SQL below as its value,
+      where no rule looks, and nothing was reported; the builder
+      sends it to the database ("near ":TABLENAME": syntax error").
+      It is flagged on the directive's keyword.
 issues: []
 ---
 
@@ -49,7 +73,13 @@ statement's.
 
 An `:INCLUDE` or `:INHERIT` is a statement like any other: with a dotted
 path and no `;` at the end of the file it is flagged on the last part of
-the path, and the SSL runner refuses it the same way.
+the path, and the SSL runner refuses it the same way. A SQL data
+source's last builder directive with no `;` whose value ends in a dotted
+name (`:TABLENAME := dbo.T` before the SQL), or is empty or goes on
+(`:TABLENAME :=`, `T,`, `T +`), taking the SQL below it as its value,
+goes to the database ("near ":TABLENAME": syntax error"); it is flagged
+on the directive's keyword.
+A `:PARAMETERS` left so is reported where its list stops reading.
 
 At most one finding at the end of a file. While a line is being typed it is the last
 statement and has no `;` yet, so the finding stands at the end of the file

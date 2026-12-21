@@ -69,6 +69,24 @@ history:
       the SSL runner ran `oRule:Fast()` on the class a called `Swap` made,
       while the graph drew the call to the class the caller made, and
       `diag.unknown_procedure` reported it as missing there.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A class typed into a new file is a class before it is saved (A18).
+      Whether a file was a class was read from disk alone, so a call to
+      its method was an unresolved edge, and definition, hover and
+      completion after the object found nothing, until the file was saved.
+      Found by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
 issues: []
 ---
 
@@ -144,8 +162,9 @@ edge, and it takes a step to a class only when exactly one file has the
 name, where the graph draws an edge to each candidate (A19).
 
 **Resolution** is go to definition's (feature.cross_file_resolution): a
-1-part `DoProc` / `ExecFunction` target is a procedure of the same file,
-matched case-insensitively; a dotted target, a `RunDS` target and an
+1-part `DoProc` target is a procedure of the same file, matched
+case-insensitively (a 1-part `ExecFunction` name is a script's, drawn
+unresolved); a dotted target, a `RunDS` target and an
 `:INCLUDE` path resolve through the workspace index. A call that resolves
 to a script's entry point points at the script node. Only a target written
 as one string literal alone is a call (`ExtractCallSites`, #125), those
@@ -184,7 +203,7 @@ each procedure reached, and every edge between two reached nodes.
 - A15: Given `Me:Name()` in a class method, `Base:Name()` in a class that inherits, and `oVar:Name()` on a variable created as a class, when the graph is built, then each is a `Method` edge from the procedure holding the call to the method's `procedure` node, with `target` `receiver:Name` and the location of that text.
 - A16: Given a method call whose receiver's class does not declare the method, when the graph is built, then the edge points at the nearest ancestor that declares it; a method no class in the chain declares gives no edge and no `unresolved` node; and classes that inherit each other in a circle end the search.
 - A17: Given `textDocument`, `procedure` naming a method, depth 1 and direction `incoming`, when the graph is built, then the result holds the procedures that call the method through `Method` edges, with their file nodes.
-- A18: Given an open class document whose buffer differs from the file on disk, when the graph is built, then its `:INHERIT` and its method calls come from the buffer.
+- A18: Given an open class document whose buffer differs from the file on disk, when the graph is built, then its `:INHERIT` and its method calls come from the buffer; a class typed into a file that is still empty on disk is a class, and a call to its method is a resolved edge.
 - A19: Given a class name that names two class files, when the graph is built, then a `CreateUdObject` of it has one edge per file and a method call on the object one edge per method found, each `resolved` and `ambiguous`.
 - A20: Given `oVar:Name()` where the variable is a parameter, is never assigned, is assigned anything but a whole-statement `CreateUdObject` of one class in the procedure holding the call, is assigned in another procedure that does not declare it for itself, is declared `:PUBLIC`, or is a member or an element of something else, when the graph is built, then the call gives no edge.
 - A21: Given an open document whose buffer renames a procedure the file on disk still has under its old name, when the graph is built, then a dotted call to the old name from another file has `resolved` false and points at an `unresolved` node, there is no procedure node for the old name, and a dotted call to the new name is resolved to the buffer's procedure.

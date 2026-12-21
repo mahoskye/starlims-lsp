@@ -8,9 +8,8 @@ sGreeting := "hello";
 :ENDINLINECODE;
 -- format --
 :BEGININLINECODE;
-	:DECLARE sGreeting;
-
-	sGreeting := "hello";
+:DECLARE sGreeting;
+sGreeting := "hello";
 :ENDINLINECODE;
 -- diagnostics --
 1:1-1:17 error inline_code_naming: ':BEGININLINECODE' requires a name (identifier or quoted string)

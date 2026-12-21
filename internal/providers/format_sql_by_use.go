@@ -3,7 +3,6 @@ package providers
 import (
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
 )
@@ -140,22 +139,49 @@ func sqlStringsByUse(tokens []lexer.Token) map[int]bool {
 	}
 	flush()
 
+	// Read once for every candidate: the names a procedure uses without
+	// declaring them, and the words each text holds. Looking through every
+	// procedure and every text again for each variable was quadratic in
+	// the file.
+	borrowed := map[string]bool{}
+	for _, sc := range scopes {
+		for name, o := range sc {
+			if !o.declared && (o.barred || o.assigned > 0 || o.queries > 0) {
+				borrowed[name] = true
+			}
+		}
+	}
+	var named map[string][]int // upper-cased word -> the texts it stands in
+	namedElsewhere := func(name string, literal int) bool {
+		if named == nil {
+			named = map[string][]int{}
+			for _, i := range texts {
+				for _, word := range textWords(tokens[i].Text) {
+					if at := named[word]; len(at) == 0 || at[len(at)-1] != i {
+						named[word] = append(at, i)
+					}
+				}
+			}
+		}
+		for _, i := range named[name] {
+			if i != literal {
+				return true
+			}
+		}
+		return false
+	}
+
 	var found map[int]bool
 	for _, sc := range scopes {
-	next:
 		for name, v := range sc {
-			if !v.declared || v.barred || v.assigned != 1 || v.queries == 0 || public[name] {
+			if !v.declared || v.barred || v.assigned != 1 || v.queries == 0 || public[name] ||
+				borrowed[name] || namedElsewhere(name, v.literal) {
 				continue
 			}
-			for _, other := range scopes {
-				if o := other[name]; o != nil && !o.declared && (o.barred || o.assigned > 0 || o.queries > 0) {
-					continue next
-				}
-			}
-			for _, i := range texts {
-				if i != v.literal && namesWord(tokens[i].Text, name) {
-					continue next
-				}
+			// A name built from pieces (`GetByName("s" + "SQL")`) may be
+			// this one, as rename reads it.
+			if StringsMayName(tokens, strings.ToLower(name)) {
+				continue
 			}
 			if found == nil {
 				found = map[int]bool{}
@@ -166,24 +192,26 @@ func sqlStringsByUse(tokens []lexer.Token) map[int]bool {
 	return found
 }
 
-// namesWord reports whether text holds name as a whole word, in any
-// letter case.
-func namesWord(text, name string) bool {
+// textWords returns the words of text, upper-cased: its longest runs of
+// letters, digits and '_'. A name stands in a text when it is one of them.
+func textWords(text string) []string {
 	upper := strings.ToUpper(text)
 	wordRune := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
-	for from := 0; ; {
-		at := strings.Index(upper[from:], name)
-		if at < 0 {
-			return false
+	var words []string
+	start := -1
+	for at, r := range upper {
+		switch {
+		case wordRune(r) && start < 0:
+			start = at
+		case !wordRune(r) && start >= 0:
+			words = append(words, upper[start:at])
+			start = -1
 		}
-		at += from
-		before, _ := utf8.DecodeLastRuneInString(upper[:at])
-		after, _ := utf8.DecodeRuneInString(upper[at+len(name):])
-		if (at == 0 || !wordRune(before)) && (at+len(name) == len(upper) || !wordRune(after)) {
-			return true
-		}
-		from = at + len(name)
 	}
+	if start >= 0 {
+		words = append(words, upper[start:])
+	}
+	return words
 }
 
 // stringPlace is where a string literal starts: its 0-based line and its

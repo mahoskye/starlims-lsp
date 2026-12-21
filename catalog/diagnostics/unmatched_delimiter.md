@@ -49,8 +49,7 @@ Flags a stray closing `)`, `]`, or `}`:
 
 The range covers the stray closer.
 
-Gated by the `CheckUnmatchedParens` option, which defaults on and has no
-user-facing configuration key; per-rule severity/off is available through
+Always runs; per-rule severity/off is available through
 `ssl.diagnostics.rules`.
 
 It must NOT flag:

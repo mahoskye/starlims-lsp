@@ -91,7 +91,7 @@ res := res + tbls[x] + ",";
 15:1-15:10 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDWHILE'
 17:1-17:5 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':FOR'
 17:13-17:16 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
-20:1-20:8 error endfor_invalid: ':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'
+20:1-20:8 error endfor_invalid: ':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'
 30:13-30:17 warning hungarian_notation: Variable 'done' should use a Hungarian notation prefix (a, b, d, fn, n, o, s, v)
 31:10-31:13 warning hungarian_notation: Variable 'msg' should use a Hungarian notation prefix (a, b, d, fn, n, o, s, v)
 33:5-33:6 error unexpected_token: Unexpected identifier 'k' - expected an operator or ';'
@@ -218,7 +218,7 @@ ErrorMes("purge", "partial: " + msg);
 15:1-15:10 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDWHILE'
 17:1-17:5 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':FOR'
 17:13-17:16 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
-20:1-20:8 error endfor_invalid: ':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'
+20:1-20:8 error endfor_invalid: ':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'
 33:5-33:6 error unexpected_token: Unexpected identifier 'k' - expected an operator or ';'
 33:55-33:60 error unmatched_block_end: Unexpected ':NEXT' without matching block start
 35:1-35:7 warning deprecated_keyword: ':ERROR' is legacy error handling. Prefer ':TRY' / ':CATCH' / ':FINALLY'
@@ -237,7 +237,7 @@ ErrorMes("purge", "partial: " + msg);
 15:1-15:10 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDWHILE'
 17:1-17:5 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':FOR'
 17:13-17:16 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
-20:1-20:8 error endfor_invalid: ':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'
+20:1-20:8 error endfor_invalid: ':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'
 33:5-33:6 error unexpected_token: Unexpected identifier 'k' - expected an operator or ';'
 33:55-33:60 error unmatched_block_end: Unexpected ':NEXT' without matching block start
 35:1-35:7 warning deprecated_keyword: ':ERROR' is legacy error handling. Prefer ':TRY' / ':CATCH' / ':FINALLY'

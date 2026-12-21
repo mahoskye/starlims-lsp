@@ -83,12 +83,15 @@ func TestLexicalTokensQuoteStyles(t *testing.T) {
 		"sB := 'say \"hi\"';\n" +
 		"sC := [WHERE NAME = 'x'];\n" +
 		"sD := aRows[1];\n" +
-		"sE := \"\";\n"
+		"sE := \"\";\n" +
+		"sF := {\"a\", \"b\"}[n];\n"
 	wantTokens(t, lexicalDesc(src, false),
 		`string 1:7-1:13 "it's"`,
 		`string 2:7-2:17 'say "hi"'`,
 		`string 3:7-3:25 [WHERE NAME = 'x']`,
 		`string 5:7-5:9 ""`,
+		`string 6:8-6:11 "a"`,
+		`string 6:13-6:16 "b"`,
 	)
 }
 

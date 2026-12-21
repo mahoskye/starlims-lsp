@@ -2,7 +2,9 @@
 package providers
 
 import (
+	"bytes"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -43,11 +45,196 @@ func checkDataSourceSQLSemicolons(body string, lineOffset int) []Diagnostic {
 				End:   Position{Line: lineOffset + tok.Line - 1, Character: tok.Column},
 			},
 			Message: "Misplaced semicolon in a SQL data-source body. The body runs as a single SQL command, so ';' statement separators are not part of the format - STARLIMS rejects the document with \"Invalid SQL statement: remove any misplaced semicolons(;)\". Delete it.",
-			Source:  "ssl-lsp",
 			Code:    CodeDatasourceSQLSemicolon,
 		})
 	}
 	return diagnostics
+}
+
+// builderSpaces and builderWord are the SQL data source builder's white
+// space and word characters (the SSL runner's builder).
+const (
+	builderSpaces = `[\t-\r \x{85}\x{a0}\x{1680}\x{180e}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*`
+	builderWord   = `[\p{L}\p{N}\p{M}_]+`
+)
+
+// builderLifts are the directives in the order the builder takes them
+// out: the first `:NAME := value;` of each, the value one word (any text
+// up to the `;` for :INVARIANTDATECOLUMNS).
+var builderLifts = []*regexp.Regexp{
+	regexp.MustCompile(`:DSN` + builderSpaces + `:=` + builderSpaces + builderWord + builderSpaces + `;`),
+	regexp.MustCompile(`:TABLENAME` + builderSpaces + `:=` + builderSpaces + builderWord + builderSpaces + `;`),
+	regexp.MustCompile(`:INVARIANTDATECOLUMNS` + builderSpaces + `:=` + builderSpaces + `[^;]*` + builderSpaces + `;`),
+	regexp.MustCompile(`:NULLASBLANK` + builderSpaces + `:=` + builderSpaces + builderWord + builderSpaces + `;`),
+}
+
+// directiveWord finds a directive's name, in any case, after its colon and
+// any spaces or tabs (`: DSN`, which the builder leaves in the SQL).
+var directiveWord = regexp.MustCompile(`(?i)^:[ \t]*(DSN|TABLENAME|NULLASBLANK|INVARIANTDATECOLUMNS)\b`)
+
+// bodyDirectives reads a SQL data source as the builder does: it takes
+// out the comments (`--` to the line's end, `/* */` but not `/*+ */`),
+// then for each directive the first `:NAME := value;` anywhere, strings
+// included, and every copy of it written the same. A directive it leaves
+// in the SQL from the byte offset from on, outside strings, is reported:
+// it goes to the database, which fails (the SSL runner: `near ":DSN":
+// syntax error`). skip holds the (line, character) of every `;` the
+// builder took out with a directive.
+func bodyDirectives(text string, from int) (diagnostics []Diagnostic, skip map[Position]bool) {
+	skip = map[Position]bool{}
+	// The text without its comments, and where each byte of it stands.
+	var kept []byte
+	var at []int
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] == '\'':
+			// A string, `''` inside it a quote: kept whole.
+			j := i + 1
+			for j < len(text) && (text[j] != '\'' || j+1 < len(text) && text[j+1] == '\'') {
+				if text[j] == '\'' {
+					j++ // the second quote of `''`
+				}
+				j++
+			}
+			for k := i; k <= j && k < len(text); k++ {
+				kept, at = append(kept, text[k]), append(at, k)
+			}
+			i = j
+			continue
+		case strings.HasPrefix(text[i:], "--"):
+			end := strings.IndexByte(text[i:], '\n')
+			if end < 0 {
+				i = len(text)
+			} else {
+				i += end
+			}
+			continue
+		case strings.HasPrefix(text[i:], "/*") && i+2 < len(text) && text[i+2] != '+':
+			if end := strings.Index(text[i+3:], "*/"); end >= 0 {
+				i += end + 4
+				continue
+			}
+		}
+		kept, at = append(kept, text[i]), append(at, i)
+	}
+	removed := make([]bool, len(kept))
+	body := from
+	for n, lift := range builderLifts {
+		// Each takes its directive out of what those before it left
+		// (`:INVARIANTDATECOLUMNS := a⏎:DSN := DATABASE;` keeps no `;`).
+		var left []byte
+		var leftAt, index []int
+		for j, b := range kept {
+			if !removed[j] {
+				left, leftAt, index = append(left, b), append(leftAt, at[j]), append(index, j)
+			}
+		}
+		m := lift.FindIndex(left)
+		if m == nil {
+			continue
+		}
+		taken := string(left[m[0]:m[1]])
+		for from := 0; ; {
+			k := strings.Index(string(left[from:]), taken)
+			if k < 0 {
+				break
+			}
+			for j := from + k; j < from+k+len(taken); j++ {
+				removed[index[j]] = true
+			}
+			if n == 2 && leftAt[from+k] >= body {
+				diagnostics = append(diagnostics, quotedDateColumns(text, left[from+k:from+k+len(taken)], leftAt[from+k:from+k+len(taken)])...)
+			}
+			skip[builderPosition(text, leftAt[from+k+len(taken)-1])] = true
+			from += k + len(taken)
+		}
+	}
+	quoted := false
+	for i := 0; i < len(kept); i++ {
+		if kept[i] == '\'' {
+			quoted = !quoted
+			continue
+		}
+		// A `/*+ */` comment the builder keeps is a comment to the
+		// database too.
+		if !quoted && strings.HasPrefix(string(kept[i:min(i+2, len(kept))]), "/*") {
+			if end := strings.Index(string(kept[i+2:]), "*/"); end >= 0 {
+				i += end + 3
+				continue
+			}
+		}
+		if quoted || kept[i] != ':' || removed[i] || at[i] < from {
+			continue
+		}
+		m := directiveWord.FindSubmatchIndex(kept[i:])
+		if m == nil {
+			continue
+		}
+		name := string(kept[i+m[2] : i+m[3]])
+		message := fmt.Sprintf("The data source builder takes ':%s' out of the SQL only when it is the first written ':%s := value;', with a value of one word and its ';'; this one goes to the database with the SQL, which fails", strings.ToUpper(name), strings.ToUpper(name))
+		if name != strings.ToUpper(name) {
+			message = fmt.Sprintf("The data source builder reads ':%s' only in capitals; written ':%s', it goes to the database with the SQL, which fails", strings.ToUpper(name), name)
+		}
+		if m[2] > 1 {
+			message = fmt.Sprintf("The data source builder reads ':%s' only with its name against the colon; written with a space between, it goes to the database with the SQL, which fails", strings.ToUpper(name))
+		}
+		// Its `;`, on its line or a later one (`:DSN := a b⏎;`), is this
+		// finding's, not a misplaced one's.
+		if semi := bytes.IndexByte(kept[i:], ';'); semi >= 0 {
+			skip[builderPosition(text, at[i+semi])] = true
+		}
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range:    Range{Start: builderPosition(text, at[i]), End: builderPosition(text, at[i+m[1]-1]+1)},
+			Message:  message,
+			Code:     CodeBuilderDirectiveLeftInSQL,
+		})
+	}
+	return diagnostics, skip
+}
+
+// directiveLine reports whether line (0-based) of text starts with a
+// builder directive's name.
+func directiveLine(text string, line int) bool {
+	for k := 0; k < line; k++ {
+		nl := strings.IndexByte(text, '\n')
+		if nl < 0 {
+			return false
+		}
+		text = text[nl+1:]
+	}
+	return directiveWord.MatchString(strings.TrimLeft(text, " \t"))
+}
+
+// quotedDateColumns reports the quoted names of an :INVARIANTDATECOLUMNS
+// the builder lifts from the SQL (invariant_date_columns_quoted, as the
+// header's rule does): kept is its text, at where each byte stands in text.
+func quotedDateColumns(text string, kept []byte, at []int) []Diagnostic {
+	var out []Diagnostic
+	value := bytes.Index(kept, []byte(":=")) + 2
+	for i := value; i < len(kept); i++ {
+		q := kept[i]
+		if q != '\'' && q != '"' {
+			continue
+		}
+		end := bytes.IndexByte(kept[i+1:], q)
+		if end < 0 {
+			break
+		}
+		d := Diagnostic{
+			Severity: SeverityWarning,
+			Range:    Range{Start: builderPosition(text, at[i]), End: builderPosition(text, at[i+1+end]+1)},
+			Message:  "':INVARIANTDATECOLUMNS' takes bare column names; the quotes are kept as part of the name, so it matches no column",
+			Code:     CodeInvariantDateColumnsQuoted,
+		}
+		if q == '\'' {
+			d.Severity = SeverityError
+			d.Message = "':INVARIANTDATECOLUMNS' takes bare column names; a single quote breaks the code the builder writes from them, and the data source fails when it runs"
+		}
+		out = append(out, d)
+		i += end + 1
+	}
+	return out
 }
 
 // dataSourceParameterNames extracts the declared parameter names from the
@@ -140,7 +327,6 @@ func checkDataSourceRepeatedParameters(header string) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(tokens[span[0]]),
 			Message:  "A second ':PARAMETERS' statement in a SQL data source. Only the first is read; this one declares nothing and is sent to the database as SQL. Put every parameter in the first statement.",
-			Source:   "ssl-lsp",
 			Code:     CodeDatasourceRepeatedParameters,
 		})
 	}
@@ -231,7 +417,6 @@ func checkDataSourceUndeclaredPlaceholders(body string, declared []string, lineO
 				End:   Position{Line: lineOffset + name.Line - 1, Character: name.Column - 1 + utf8.RuneCountInString(name.Text)},
 			},
 			Message: fmt.Sprintf("SQL data-source placeholder '@%s' has no matching :PARAMETERS declaration — it is not substituted and fails when the query executes.", name.Text),
-			Source:  "ssl-lsp",
 			Code:    CodeDatasourceUndeclaredPlaceholder,
 		})
 	}
@@ -547,6 +732,11 @@ func checkDataSourceQuestionPlaceholders(body string, lineOffset int) []Diagnost
 		if t.Type != SQLTokenPlaceholder || len(t.Text) < 3 || !strings.HasPrefix(t.Text, "?") || !strings.HasSuffix(t.Text, "?") {
 			continue
 		}
+		// A directive's line is the builder's: lifted, or left in the SQL
+		// and reported as such (bodyDirectives).
+		if directiveLine(body, t.Line-1) {
+			continue
+		}
 		name := t.Text[1 : len(t.Text)-1]
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
@@ -555,7 +745,6 @@ func checkDataSourceQuestionPlaceholders(body string, lineOffset int) []Diagnost
 				End:   Position{Line: lineOffset + t.Line - 1, Character: t.Column - 1 + utf8.RuneCountInString(t.Text)},
 			},
 			Message: fmt.Sprintf("A SQL data source references parameters as '@%s'; the '?%s?' marker is SQLExecute's and is not substituted here", name, name),
-			Source:  "ssl-lsp",
 			Code:    CodeDatasourceSQLQuestionPlaceholder,
 		})
 	}
@@ -587,7 +776,6 @@ func checkDataSourceBodySQLContent(body string, lineOffset int) []Diagnostic {
 			Severity: SeverityInfo,
 			Range:    tokenToRange(tok),
 			Message:  strings.Replace(message, "embedded SQL", "this SQL data source", 1),
-			Source:   "ssl-lsp",
 			Code:     code,
 		})
 	}

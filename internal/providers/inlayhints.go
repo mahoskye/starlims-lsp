@@ -382,7 +382,7 @@ func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []p
 		// Try to find the procedure name from the first argument
 		// This requires looking at the tokens to extract the string literal
 		procName := extractProcedureNameFromFirstArg(tokens, call)
-		if procName != "" {
+		if procName != "" && strings.EqualFold(call.Name, "DoProc") {
 			// Find matching procedure
 			for _, proc := range procedures {
 				if strings.EqualFold(proc.Name, procName) {

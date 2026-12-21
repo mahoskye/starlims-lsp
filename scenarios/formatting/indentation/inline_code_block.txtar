@@ -17,11 +17,10 @@ sCode := GetInlineCode("HelperBody");
 	:DECLARE sCode;
 
 	:BEGININLINECODE HelperBody;
-		:DECLARE nTotal;
-
-		nTotal := 1 + 2;
-		:RETURN nTotal;
-	:ENDINLINECODE;
+:DECLARE nTotal;
+nTotal := 1 + 2;
+:RETURN nTotal;
+:ENDINLINECODE;
 	sCode := GetInlineCode("HelperBody");
 
 	:RETURN sCode;

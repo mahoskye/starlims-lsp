@@ -158,7 +158,7 @@ sent := mail:Send();
 20:1-20:4 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':IF'
 22:1-22:7 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDIF'
 23:1-23:4 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':IF'
-24:24-24:31 error createudobject_builtin_misuse: Built-in SSL class 'Email' must use curly-brace construction ('Email{}'), not CreateUdObject("Email")
+24:24-24:31 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'Email' it looks for a script of that name and fails when it runs; construct it with curly braces, 'Email{}'
 28:1-28:7 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDIF'
 29:1-29:8 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':RETURN'
 31:1-31:11 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':PROCEDURE'
@@ -202,7 +202,7 @@ sent := mail:Send();
 20:1-20:4 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':IF'
 22:1-22:7 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDIF'
 23:1-23:4 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':IF'
-24:24-24:31 error createudobject_builtin_misuse: Built-in SSL class 'Email' must use curly-brace construction ('Email{}'), not CreateUdObject("Email")
+24:24-24:31 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'Email' it looks for a script of that name and fails when it runs; construct it with curly braces, 'Email{}'
 28:1-28:7 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDIF'
 29:1-29:8 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':RETURN'
 31:1-31:11 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':PROCEDURE'

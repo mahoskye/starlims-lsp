@@ -64,8 +64,7 @@ Two paths emit this code:
   an `:IF` missing its `:ENDIF` inside a procedure is caught at the
   `:ENDPROC`, on the `:IF` line, without cascading.
 
-Gated by the `CheckUnclosedBlocks` option, which defaults on and has no
-user-facing configuration key; per-rule severity/off is available through
+Always runs; per-rule severity/off is available through
 `ssl.diagnostics.rules`.
 
 It must NOT flag:

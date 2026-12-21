@@ -119,11 +119,11 @@ var builtinReturnTypes = map[string]sslType{
 // more than one type. A wording that names a built-in class
 // (`SSLDataset`, `SQLConnection`) is an object.
 func builtinReturnType(name string) sslType {
-	meta, ok := constants.GeneratedFunctionSummaries[strings.ToLower(name)]
+	sig, ok := constants.SSLFunctionSignatures[strings.ToLower(name)]
 	if !ok {
 		return typeUnknown
 	}
-	returns := strings.ToLower(strings.Trim(strings.TrimSpace(meta.Returns), "`"))
+	returns := strings.ToLower(strings.TrimSpace(sig.ReturnType))
 	if t, ok := builtinReturnTypes[returns]; ok {
 		return t
 	}
@@ -183,7 +183,7 @@ func inferType(e *parser.Expr, useNames bool, depth int) sslType {
 		return typeNumber
 	case parser.ExprUnary:
 		switch strings.ToUpper(e.Op) {
-		case "-":
+		case "-", "+":
 			return typeNumber
 		case "!", ".NOT.":
 			return typeBoolean

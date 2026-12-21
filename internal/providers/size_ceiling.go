@@ -38,7 +38,6 @@ func checkScriptSizeCeiling(size, width, maxBytes int) []Diagnostic {
 		Severity: SeverityWarning,
 		Range:    Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: width}},
 		Message:  fmt.Sprintf("This file is %s; the limit is %s. Split it by responsibility until each part fits", formatFileSize(size, maxBytes), formatFileSize(maxBytes, maxBytes)),
-		Source:   "ssl-lsp",
 		Code:     CodeScriptSizeCeiling,
 	}}
 }

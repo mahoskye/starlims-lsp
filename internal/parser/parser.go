@@ -4,6 +4,7 @@ package parser
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
@@ -194,7 +195,7 @@ func (p *Parser) ExtractProcedures(root *Node) []ProcedureInfo {
 }
 
 func (p *Parser) findProcedures(node *Node, procedures *[]ProcedureInfo) {
-	for _, child := range node.Children {
+	for i, child := range node.Children {
 		firstToken := p.getFirstSignificantToken(child)
 		if firstToken != nil && p.getNormalizedText(firstToken) == "PROCEDURE" {
 			name := p.extractProcedureName(child)
@@ -204,7 +205,7 @@ func (p *Parser) findProcedures(node *Node, procedures *[]ProcedureInfo) {
 					Name:       name,
 					Parameters: p.procedureParameters(idx),
 					StartLine:  child.StartLine,
-					EndLine:    p.findProcedureEndLine(node, child),
+					EndLine:    p.findProcedureEndLine(node, i),
 					Node:       child,
 					Doc:        p.extractProcedureDoc(idx),
 					IsPrivate:  p.isPrivateProcedure(idx),
@@ -372,9 +373,8 @@ func (p *Parser) isPrivateProcedure(idx int) bool {
 // leading :PROCEDURE ... :ENDPROC blocks are allowed before it (issue
 // #258: the walk used to give up at the first :PROCEDURE). Comments,
 // :INCLUDE directives, and :BEGININLINECODE blocks are transparent, as
-// they are to that rule. The root argument is retained for API
-// compatibility; the walk reads the token stream.
-func (p *Parser) ExtractTopLevelParameters(root *Node) ([]string, int) {
+// they are to that rule. The walk reads the token stream.
+func (p *Parser) ExtractTopLevelParameters() ([]string, int) {
 	depth := 0 // nesting inside :PROCEDURE / :BEGININLINECODE scopes
 	for i := 0; i < len(p.tokens); {
 		t := &p.tokens[i]
@@ -494,9 +494,25 @@ func addParamDoc(doc *ProcedureDoc, line string) {
 	doc.ParameterDocs[name] = desc
 }
 
+// WrittenName is the name a :PROCEDURE gives, from its first token at j:
+// the compiler reads letters, digits, '_' and '.' as one name (the SSL
+// runner: `:PROCEDURE A.B;` is "a.b", no clash with `A`, and a clash with
+// an included `A.B`).
+func WrittenName(tokens []lexer.Token, j int) string {
+	var b strings.Builder
+	b.WriteString(tokens[j].Text)
+	end := tokens[j].Offset + tokens[j].RuneLen()
+	for k := j + 1; k < len(tokens) && tokens[k].Offset == end && tokens[k].Text != "" &&
+		strings.IndexFunc(tokens[k].Text, func(r rune) bool { return r != '.' && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) < 0; k++ {
+		b.WriteString(tokens[k].Text)
+		end += tokens[k].RuneLen()
+	}
+	return b.String()
+}
+
 func (p *Parser) extractProcedureName(stmt *Node) string {
 	foundProcedure := false
-	for _, token := range stmt.Tokens {
+	for k, token := range stmt.Tokens {
 		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
 			continue
 		}
@@ -505,7 +521,7 @@ func (p *Parser) extractProcedureName(stmt *Node) string {
 			continue
 		}
 		if foundProcedure && token.Type == lexer.TokenIdentifier {
-			return token.Text
+			return WrittenName(stmt.Tokens, k)
 		}
 	}
 	// A statement node is one line; the name may be on the next. Only a name
@@ -516,7 +532,7 @@ func (p *Parser) extractProcedureName(stmt *Node) string {
 			name := p.nextSignificant(i + 1)
 			if name < len(p.tokens) && p.tokens[name].Type == lexer.TokenIdentifier {
 				if end := p.nextSignificant(name + 1); end < len(p.tokens) && p.tokens[end].Text == ";" {
-					return p.tokens[name].Text
+					return WrittenName(p.tokens, name)
 				}
 			}
 		}
@@ -533,20 +549,9 @@ func (p *Parser) nextSignificant(i int) int {
 	return i
 }
 
-func (p *Parser) findProcedureEndLine(parent *Node, procedureStmt *Node) int {
-	startIdx := -1
-
-	for i, child := range parent.Children {
-		if child == procedureStmt {
-			startIdx = i
-			break
-		}
-	}
-
-	if startIdx == -1 {
-		return procedureStmt.EndLine
-	}
-
+// findProcedureEndLine returns the line of the :ENDPROC after the
+// :PROCEDURE statement parent.Children[startIdx].
+func (p *Parser) findProcedureEndLine(parent *Node, startIdx int) int {
 	for i := startIdx + 1; i < len(parent.Children); i++ {
 		child := parent.Children[i]
 		firstToken := p.getFirstSignificantToken(child)
@@ -558,11 +563,11 @@ func (p *Parser) findProcedureEndLine(parent *Node, procedureStmt *Node) int {
 	// No :ENDPROC — the unclosed procedure extends to the end of the file,
 	// like other unclosed blocks (the mistake is reported by unclosed_block).
 	if len(p.tokens) > 0 {
-		if lastLine := p.tokens[len(p.tokens)-1].Line; lastLine > procedureStmt.EndLine {
+		if lastLine := p.tokens[len(p.tokens)-1].Line; lastLine > parent.Children[startIdx].EndLine {
 			return lastLine
 		}
 	}
-	return procedureStmt.EndLine
+	return parent.Children[startIdx].EndLine
 }
 
 // ExtractVariables extracts all declared variables. Declarations are
@@ -786,9 +791,43 @@ func (p *Parser) isStatementContinuation(tokens []lexer.Token, currentIndex int,
 		(next.Type == lexer.TokenPunctuation && next.Text == ":")
 	isFunctionCall := next.Text == "(" &&
 		(last.Type == lexer.TokenIdentifier || last.Type == lexer.TokenKeyword)
+	// A keyword that takes an operand and ends its line has it on the next
+	// (`:IF⏎nA > 0;`, `:RETURN⏎nA;`): the compiler reads on. One that
+	// names something does when the next line starts with a bare name
+	// (`:PROCEDURE⏎Total;`); above a statement (`:PROCEDURE⏎nA := 1;`) it
+	// is a header still being typed. So does a :FOR header across its :TO
+	// and :STEP.
+	nextColonKeyword := next.Type == lexer.TokenKeyword && strings.HasPrefix(next.Text, ":")
+	awaitsOperand := false
+	if last.Type == lexer.TokenKeyword && !nextColonKeyword {
+		switch kw := p.getNormalizedText(&last); {
+		case expressionAtLineEnd[kw]:
+			awaitsOperand = true
+		case nameAtLineEnd[kw] && next.Type == lexer.TokenIdentifier:
+			after := j + 1
+			for after < len(tokens) && (tokens[after].Type == lexer.TokenWhitespace || tokens[after].Type == lexer.TokenComment) {
+				after++
+			}
+			// A dotted path (`Lab.Base;`) lexes its `.Base` as one token.
+			awaitsOperand = after < len(tokens) && (tokens[after].Text == ";" || tokens[after].Text == "," || strings.HasPrefix(tokens[after].Text, "."))
+		}
+	}
+	forHeader := nextColonKeyword && (strings.EqualFold(next.Text, ":TO") || strings.EqualFold(next.Text, ":STEP"))
 
-	return lastIsContinuation || nextIsContinuation || isFunctionCall
+	return lastIsContinuation || nextIsContinuation || isFunctionCall || awaitsOperand || forHeader
 }
+
+// expressionAtLineEnd and nameAtLineEnd are the keywords whose operand,
+// an expression or a name (list), may start on the next line.
+var (
+	expressionAtLineEnd = map[string]bool{
+		"IF": true, "WHILE": true, "CASE": true, "FOR": true, "TO": true, "STEP": true, "RETURN": true,
+	}
+	nameAtLineEnd = map[string]bool{
+		"PROCEDURE": true, "CLASS": true, "LABEL": true, "REGION": true, "BEGININLINECODE": true,
+		"PARAMETERS": true, "DECLARE": true, "PUBLIC": true, "DEFAULT": true, "INCLUDE": true, "INHERIT": true,
+	}
+)
 
 func (p *Parser) createNode(tokens []lexer.Token) *Node {
 	if len(tokens) == 0 {

@@ -194,3 +194,147 @@ func TestHandleRename_WhatTheFolderDoesNotSettleIsLeft(t *testing.T) {
 		}
 	}
 }
+
+// [spec feature.rename/A42]
+// A script in the canonical layout is in one
+// category only. `Reports.Helpers.Total` is not `Core/Helpers.srvscr`'s
+// Total, though navigation finds that one by its name when there is no
+// `Reports/Helpers` (cross_file_resolution A6): the SSL runner answers
+// "Script not found" for the call. Rename leaves it and says so.
+func TestHandleRename_ACallNamingAnotherCategoryIsLeft(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	texts := map[string]string{}
+	write := func(rel, text string) string {
+		uri := writeAndIndex(t, wi, dir, rel, text)
+		texts[uri] = text
+		return uri
+	}
+	coreURI := write("Server Scripts/Core/Helpers.srvscr", totalScript)
+	const callers = ":PROCEDURE Run;\n" +
+		"nA := ExecFunction(\"Core.Helpers.Total\", {1});\n" +
+		"nB := ExecFunction(\"Reports.Helpers.Total\", {1});\n" +
+		":ENDPROC;\n"
+	write("Server Scripts/Reports/Monthly.srvscr", callers)
+	openDocument(s, coreURI, totalScript)
+
+	var told messages
+	edit, err := s.handleRename(told.context(), &protocol.RenameParams{TextDocumentPositionParams: placeOf(coreURI, totalScript, len(":PROCEDURE T")), NewName: "Sum"})
+	if err != nil || edit == nil {
+		t.Fatalf("rename: got %+v, err %v", edit, err)
+	}
+	want := []string{
+		"Server%20Scripts/Core/Helpers.srvscr: " + fmt.Sprintf("%q", strings.Replace(totalScript, "Total", "Sum", 1)),
+		"Server%20Scripts/Reports/Monthly.srvscr: " + fmt.Sprintf("%q", strings.Replace(callers, "Core.Helpers.Total", "Core.Helpers.Sum", 1)),
+	}
+	if got := editedFiles(t, dir, texts, edit); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rename edits:\n got %s\nwant %s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(told.shown) != 1 || !strings.Contains(told.shown[0].Message, "Server Scripts/Reports/Monthly.srvscr (1)") {
+		t.Errorf("want one message naming the call left, got %+v", told.shown)
+	}
+}
+
+// A call naming a script no category has was found by its procedure's
+// name alone: the SSL runner answers "Script not found! Name: Core.Lib"
+// before and after a rename, and rename leaves it.
+func TestHandleRename_ACallNamingNoScriptIsLeft(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	texts := map[string]string{}
+	const main = ":DECLARE r;\nr := ExecFunction(\"Core.Lib.Total\", {4});\nr := r + ExecFunction(\"Lib.Total\", {4});\n:RETURN r;\n" + totalScript
+	uri := writeAndIndex(t, wi, dir, "Server Scripts/Core/Helpers.srvscr", main)
+	texts[uri] = main
+	openDocument(s, uri, main)
+	var told messages
+	edit, err := s.handleRename(told.context(), &protocol.RenameParams{TextDocumentPositionParams: placeOf(uri, main, strings.Index(main, ":PROCEDURE T")+len(":PROCEDURE T")), NewName: "Sum"})
+	if err != nil || edit == nil {
+		t.Fatalf("rename: got %+v, err %v", edit, err)
+	}
+	if got := editedFiles(t, dir, texts, edit); len(got) != 1 || strings.Contains(got[0], "Lib.Sum") || !strings.Contains(got[0], ":PROCEDURE Sum") {
+		t.Errorf("rename edits: %v", got)
+	}
+}
+
+// Without the canonical layout a folder may not be the category, but a
+// call naming a script no file is named for is still found by its
+// procedure's name alone, and left (the SSL runner: "Script not found").
+func TestHandleRename_AFlatCallNamingNoScriptIsLeft(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	texts := map[string]string{}
+	uri := writeAndIndex(t, wi, dir, "App/Main.ssl", totalScript)
+	texts[uri] = totalScript
+	const caller = ":DECLARE r;\nr := ExecFunction(\"App.Missing.Total\", {4});\nr := r + ExecFunction(\"Missing.Total\", {4});\nr := r + ExecFunction(\"Nope.Main.Total\", {4});\n:RETURN r;\n"
+	callerURI := writeAndIndex(t, wi, dir, "App/Caller.ssl", caller)
+	texts[callerURI] = caller
+	openDocument(s, uri, totalScript)
+	var told messages
+	edit, err := s.handleRename(told.context(), &protocol.RenameParams{TextDocumentPositionParams: placeOf(uri, totalScript, strings.Index(totalScript, ":PROCEDURE T")+len(":PROCEDURE T")), NewName: "Sum"})
+	if err != nil || edit == nil {
+		t.Fatalf("rename: got %+v, err %v", edit, err)
+	}
+	got := strings.Join(editedFiles(t, dir, texts, edit), "\n")
+	if strings.Contains(got, "Missing.Sum") || !strings.Contains(got, "Nope.Main.Sum") {
+		t.Errorf("rename edits: %v", got)
+	}
+}
+
+// [spec feature.rename/A44] A rename from a dispatch target that names no
+// procedure, or more than one, edits nothing and says why. The SSL runner
+// calls the first "Script name 'Helpers' is ambiguous" and the second
+// "Script not found".
+func TestHandleRename_FromATargetThatNamesNoOneProcedure(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	writeAndIndex(t, wi, dir, "Orders/Helpers.ssl", totalScript)
+	writeAndIndex(t, wi, dir, "Lab/Helpers.ssl", totalScript)
+	const callers = "nA := ExecFunction(\"Helpers.Total\", {1});\nnB := ExecFunction(\"Reports.Helpers.Total\", {1});\n"
+	mainURI := writeAndIndex(t, wi, dir, "Main.ssl", callers)
+	openDocument(s, mainURI, callers)
+	for target, says := range map[string]string{"Helpers.Total": "may be any of 2 procedures", "Reports.Helpers.Total": "no procedure in the workspace"} {
+		at := placeOf(mainURI, callers, strings.Index(callers, target+"\"")+len(target)-2)
+		edit, err := s.handleRename(nopContext, &protocol.RenameParams{TextDocumentPositionParams: at, NewName: "Sum"})
+		if edit != nil || err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: want no edit and an error that says %q, got %v, %v", target, says, edit, err)
+		}
+	}
+}
+
+// [spec feature.rename] — a call whose target is more than one string
+// that names the procedure (`IIf(b, "Core.Lib.Inner", …)`, `("…")`,
+// `"Core.Lib." + "Inner"`, ExecUdf's code) is no call an edit can rename:
+// it is counted among the calls left, and said (the SSL runner: "Procedure
+// 'Inner' was not found" after the rename).
+func TestHandleRename_TargetsOfSeveralStringsAreReported(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	const lib = ":PROCEDURE Inner;\n:RETURN 11;\n:ENDPROC;\n:PROCEDURE Other;\n:RETURN 12;\n:ENDPROC;\n:RETURN DoProc((\"Inner\"));\n"
+	libURI := writeAndIndex(t, wi, dir, "Server Scripts/Core/Lib.srvscr", lib)
+	writeAndIndex(t, wi, dir, "Server Scripts/Reports/Caller.srvscr", "nA := ExecFunction(\"Core.Lib.Inner\", {1});\n"+
+		"nB := ExecFunction(IIf(bRush, \"Core.Lib.Inner\", \"Core.Lib.Other\"), {1});\n"+
+		"nC := ExecFunction((\"Core.Lib.Inner\"), {1});\n"+
+		"nD := ExecFunction(\"Core.Lib.\" + \"Inner\", {1});\n"+
+		"nE := ExecUdf(\"ExecFunction('Core.Lib.Inner', {1})\");\n"+
+		"nF := ExecFunction(\"Core.Lib.\" + sAny, {1});\n"+
+		"nG := ExecFunction(Lower(\"Core.Lib.Inner\"), {1});\n"+
+		"nH := ExecFunction(AllTrim(\" Core.Lib.Inner \"), {1});\n"+
+		"nI := ExecFunction({\"Core.Lib.Inner\"}[1], {1});\n"+
+		"nJ := ExecFunction(IIf(bRush, \"Core.Lib.\" + \"Inner\", \"Core.Lib.Other\"), {1});\n")
+	writeAndIndex(t, wi, dir, "Server Scripts/Reports/Other.srvscr", "nX := ExecFunction((\"Core.Lib.Inner\"), {1});\n")
+	openDocument(s, libURI, lib)
+	var m messages
+	if _, err := s.handleRename(m.context(), &protocol.RenameParams{TextDocumentPositionParams: placeOf(libURI, lib, len(":PROCEDURE I")), NewName: "Inside"}); err != nil {
+		t.Fatal(err)
+	}
+	// nF's "Core.Lib." begins the procedure's name, so it may call it too.
+	if len(m.shown) != 1 || !strings.Contains(m.shown[0].Message, "Rename left 11 calls of Inner") || !strings.Contains(m.shown[0].Message, "Reports/Other.srvscr (1)") ||
+		!strings.Contains(m.shown[0].Message, "Reports/Caller.srvscr (9)") || !strings.Contains(m.shown[0].Message, "Core/Lib.srvscr (1)") {
+		t.Errorf("shown %+v, want 11 calls left: 9 in Caller, 1 in Other, 1 in Lib", m.shown)
+	}
+}

@@ -6,7 +6,6 @@ import (
 
 	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
-	"starlims-lsp/internal/parser"
 )
 
 // SignatureHelp represents signature help information.
@@ -119,16 +118,10 @@ func buildConstructorSignatureHelp(className string, activeParam int) *Signature
 	}
 }
 
+// GetSignatureHelpFromTokens returns signature help for built-in SSL
+// functions. A procedure of the file is called through DoProc or
+// ExecFunction, never directly, so it has none.
 func GetSignatureHelpFromTokens(tokens []lexer.Token, line, column int) *SignatureHelp {
-	return GetSignatureHelpWithProcedures(tokens, nil, line, column)
-}
-
-// GetSignatureHelpWithProcedures returns signature help for built-in SSL functions.
-// The procedures parameter is accepted for API compatibility, but user-defined
-// procedures are intentionally excluded because SSL runtime dispatch uses
-// DoProc/ExecFunction rather than direct custom procedure calls.
-func GetSignatureHelpWithProcedures(tokens []lexer.Token, procedures []parser.ProcedureInfo, line, column int) *SignatureHelp {
-	_ = procedures
 
 	// Find the call context from tokens: a function call `Foo(...)` or a
 	// built-in class instantiation `Email{...}` (issue #40).
@@ -220,6 +213,10 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) callC
 
 		if token.Type == lexer.TokenPunctuation {
 			switch token.Text {
+			case ";":
+				// The statement before the cursor's ended here: a call it
+				// left open is no call around the cursor.
+				return callContext{}
 			case ")":
 				parenDepth++
 			case "]":

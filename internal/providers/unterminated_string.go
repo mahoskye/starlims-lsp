@@ -30,7 +30,6 @@ func checkUnterminatedStrings(tokens []lexer.Token) []Diagnostic {
 				End:   Position{Line: tok.Line - 1, Character: tok.Column},
 			},
 			Message: fmt.Sprintf("Unterminated string literal - expected a closing '%s' before end of file", closer),
-			Source:  "ssl-lsp",
 			Code:    CodeUnterminatedString,
 		})
 	}

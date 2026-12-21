@@ -36,6 +36,12 @@ history:
       body before a non-empty :FINALLY, once when the :CATCH held a
       statement. Removed. Authority corrected to authoritative to mirror
       the style-guide rule try_and_finally_bodies_not_empty.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An empty :TRY body followed by two :CATCH or two :FINALLY clauses was
+      reported twice; once now, as the catalog says. Raised by an independent
+      checker.
 issues: []
 ---
 

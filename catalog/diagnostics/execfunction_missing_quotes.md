@@ -37,6 +37,13 @@ history:
     note: >-
       A method of an object that shares the built-in's name
       (`oX:Name(...)`) is no longer read as the built-in.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A variable whose declared name has a dot in it (`:DECLARE
+      s.Target;`) is no unquoted path: `ExecFunction(s.Target, {3})` runs
+      the script it holds (the SSL runner: 6), and quoting it would call a
+      script named s.Target. Raised by an independent checker.
 issues: []
 ---
 
@@ -53,7 +60,8 @@ It must NOT flag when:
 - the first argument is a quoted string (`ExecFunction("Module.Proc", ...)`)
   — the correct form;
 - the first argument is a plain identifier with no dotted fragment after it
-  (e.g. a variable holding the path);
+  (e.g. a variable holding the path), or a name with a dot in it that the
+  file declares (`:DECLARE s.Target;`), which is one variable;
 - the dotted path appears in a later argument — only the first argument is
   inspected;
 - the identifier is neither `ExecFunction` nor `DoProc`;

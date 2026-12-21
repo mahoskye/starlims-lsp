@@ -28,9 +28,18 @@ func normalizeCodeBlockLiteral(text string, opts FormattingOptions) string {
 		return text
 	}
 
+	// A comment, or an empty item (`{|a,| a}`), is left as written: the
+	// list does not compile, and dropping the comma would make it run.
+	if strings.Contains(params, "/*") {
+		return text
+	}
 	var normParams []string
-	for _, p := range strings.Split(params, ",") {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
+	if strings.TrimSpace(params) != "" {
+		for _, p := range strings.Split(params, ",") {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				return text
+			}
 			normParams = append(normParams, trimmed)
 		}
 	}
@@ -65,15 +74,13 @@ func containsCodeBlock(body string) bool {
 // casing (fmt.builtin_function_case).
 func normalizeExpression(expr string, opts FormattingOptions) string {
 	tokens := lexer.NewLexer(expr).Tokenize()
-	var canonical map[string]string
-	if opts.BuiltinFunctionCase == "PascalCase" {
-		canonical = constants.CanonicalFunctionNames()
-	}
+	pascalCase := opts.BuiltinFunctionCase == "PascalCase"
 	var b strings.Builder
 	var prev lexer.Token
 	havePrev := false
 	prevWasUnarySign := false
 	sawWS := false // source whitespace between prev and the current token
+	prevGlued := false
 
 	for i, t := range tokens {
 		if t.Type == lexer.TokenEOF {
@@ -83,9 +90,23 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 			sawWS = true
 			continue
 		}
+		// A number and the word written into it (`1e`, `7e2`), and the
+		// sign of its exponent, are one literal to SSL.
+		glued := havePrev && !sawWS && (gluedLogicalOperator([]lexer.Token{prev, t}, 1) || exponentSign(tokens, i) ||
+			prev.Type == lexer.TokenNumber && (t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenUnknown))
 		if havePrev {
 			space := true
 			switch {
+			case !sawWS && (t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") &&
+				(prev.Type == lexer.TokenIdentifier || prev.Type == lexer.TokenUnknown) ||
+				prev.Type == lexer.TokenUnknown && strings.HasSuffix(prev.Text, ".") && t.Type == lexer.TokenIdentifier):
+				// A dotted name (`n.val`) is one name to SSL, which the
+				// lexer reads as a name and `.val`.
+				space = false
+			case glued || prevGlued:
+				// SSL reads no operator here (diag.glued_logical_operator):
+				// the text is kept as written.
+				space = sawWS
 			case !opts.CommaSpacing && (t.Text == "," || prev.Text == ","):
 				space = sawWS // comma spacing off: keep the author's spacing
 			case isOpenParen(prev) || isCloseParen(t) || t.Text == ";" || t.Text == ",":
@@ -112,7 +133,10 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 			case prevWasUnarySign:
 				space = false // operand glues to its unary sign
 			case !opts.OperatorSpacing && (isOperator(t) || isOperator(prev)):
-				space = false
+				// Operator spacing off: keep the author's spacing, as a
+				// statement does. Taking it out glued `.AND.` to the names
+				// beside it, and `x.AND.a` is one name.
+				space = sawWS
 			}
 			if space {
 				b.WriteString(" ")
@@ -120,16 +144,16 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 		}
 		text := t.Text
 		switch {
-		case t.Type == lexer.TokenOperator:
+		case t.Type == lexer.TokenOperator && !glued:
 			text = canonicalDotOperator(text)
 		case t.Type == lexer.TokenKeyword:
 			text = strings.ToUpper(text)
 		case t.Type == lexer.TokenIdentifier:
 			if recv, ok := canonicalReceiver(t, tokens, i); ok {
 				text = recv
-			} else if canonical != nil && isCallSite(tokens, i) && !isMemberName(tokens, i) {
-				if pascal, ok := canonical[strings.ToLower(text)]; ok {
-					text = pascal
+			} else if pascalCase && isCallSite(tokens, i) && !isMemberName(tokens, i) {
+				if sig, ok := constants.GetFunctionSignature(text); ok {
+					text = sig.Name
 				}
 			}
 		}
@@ -137,6 +161,7 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 
 		prevWasUnarySign = (t.Text == "-" || t.Text == "+") && isUnaryContext(prev, !havePrev)
 		prev = t
+		prevGlued = glued
 		havePrev = true
 		sawWS = false
 	}

@@ -40,6 +40,18 @@ history:
       runner's data source builder, built from the compiler's source,
       reads the default as the expression it is.
       Found by an independent checker; the same in v0.35.0.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A parameter named twice in one :PARAMETERS list was said to be ignored;
+      the SSL runner binds it to the later argument ([2, 3] for `a, a, b`
+      given {1, 2, 3}). The message now says so. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A declaration list no longer ends at a `.T.`, `.F.` or NIL
+      default: a name repeated after one gets its hint. Raised by an
+      independent checker.
 issues: []
 ---
 
@@ -51,7 +63,9 @@ Flags an identifier in a `:DECLARE` or `:PARAMETERS` statement whose name
 the first declaration's line in the message. Scopes are the file's
 top-level script body plus one scope per `:PROCEDURE`...`:ENDPROC`;
 `:PARAMETERS` names count as declarations, so `:DECLARE`-ing a parameter
-again in the same procedure also fires.
+again in the same procedure also fires. A name repeated within one
+`:PARAMETERS` list is not ignored: it takes the later argument, and the
+message says so.
 
 It must NOT flag:
 

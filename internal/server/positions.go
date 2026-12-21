@@ -115,9 +115,9 @@ func (s *SSLServer) markOnDisk(uri string) bool {
 		return false
 	}
 	defer f.Close()
-	head := make([]byte, len(byteOrderMark))
+	head := make([]byte, len(providers.ByteOrderMark))
 	n, _ := io.ReadFull(f, head)
-	return string(head[:n]) == byteOrderMark
+	return string(head[:n]) == providers.ByteOrderMark
 }
 
 // positionIn converts an LSP position in the open document uri, whose
@@ -323,12 +323,14 @@ func (s *SSLServer) documentText(uri string) string {
 }
 
 // readSource returns the text of a file on disk as an editor would show it:
-// without a UTF-8 byte-order mark. The mark takes no column in the client's
-// positions, so leaving it in shifts the ones computed on line 1.
+// without a UTF-8 byte-order mark, and with LF where a line ends in CR
+// alone. The mark takes no column in the client's positions, so leaving
+// it in shifts the ones computed on line 1; a CR alone ends a line for the
+// client, as in an open document (SetDocument), and in the same offsets.
 func readSource(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimPrefix(string(data), "\uFEFF"), nil
+	return providers.LineEndsAsLF(strings.TrimPrefix(string(data), "\uFEFF")), nil
 }

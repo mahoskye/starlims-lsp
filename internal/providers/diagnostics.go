@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -58,8 +59,6 @@ type Diagnostic struct {
 
 // DiagnosticOptions configures diagnostic checking.
 type DiagnosticOptions struct {
-	CheckUnclosedBlocks    bool
-	CheckUnmatchedParens   bool
 	CheckUndeclaredVars    bool
 	CheckUnusedVars        bool
 	CheckSQLParams         bool
@@ -124,6 +123,12 @@ type DiagnosticOptions struct {
 	// workspace-less consumers like --validate — disables the check.
 	ClassFileDispatchTargets []string
 
+	// IncludedProcedures holds the procedures of the scripts this one
+	// brings in with :INCLUDE, by lower-case name, each with the script
+	// that has it (diag.duplicate_procedure). Nil, as in workspace-less
+	// consumers like --validate, checks the file alone.
+	IncludedProcedures map[string]string
+
 	// ReachedProcedures is what this document reaches through its
 	// `:INCLUDE` and `:INHERIT` statements, read from the workspace
 	// (diag.unknown_method, diag.unknown_procedure). nil, as in
@@ -149,13 +154,19 @@ type DiagnosticOptions struct {
 	// reads only part of it (a data source's SSL header); 0 means the
 	// tokens hold the whole document.
 	documentBytes int
+	// sqlHeader marks a SQL data source's header, which is checked alone:
+	// a second :PARAMETERS there is datasource_repeated_parameters'.
+	sqlHeader bool
+	// writtenHeader is that header as written: the tokens are read from
+	// the header with its comments put in SSL form, positions kept.
+	writtenHeader string
+	// sqlFollows: SQL text follows that header.
+	sqlFollows bool
 }
 
 // DefaultDiagnosticOptions returns default diagnostic options.
 func DefaultDiagnosticOptions() DiagnosticOptions {
 	return DiagnosticOptions{
-		CheckUnclosedBlocks:    true,
-		CheckUnmatchedParens:   true,
 		CheckUndeclaredVars:    false,
 		CheckUnusedVars:        false,
 		CheckSQLParams:         false,
@@ -170,7 +181,6 @@ func DefaultDiagnosticOptions() DiagnosticOptions {
 	}
 }
 
-// GetDiagnostics returns all diagnostics for a document.
 // concatDiagnostics joins diagnostic slices without the append-spread
 // idiom, which mutates its first argument's backing array.
 func concatDiagnostics(groups ...[]Diagnostic) []Diagnostic {
@@ -181,7 +191,17 @@ func concatDiagnostics(groups ...[]Diagnostic) []Diagnostic {
 	return out
 }
 
+// stampSource names the server as every finding's source, once, where the
+// findings leave the providers.
+func stampSource(result *[]Diagnostic) {
+	for i := range *result {
+		(*result)[i].Source = "ssl-lsp"
+	}
+}
+
+// GetDiagnostics returns all diagnostics for a document.
 func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
+	defer stampSource(&result)
 	opts.RuleOverrides = normalizeRuleOverrides(opts.RuleOverrides)
 	// collectDiagnostics contains its own panics; this covers the rest of
 	// the text path — data-source SQL-mode classification and its SQL-body
@@ -200,7 +220,7 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 	// in the file without it (feature.cli_contract A20); one that follows
 	// it is blanked (blankLeadingMarks, A46). The server holds a no-break
 	// space where its client keeps a mark, and never sends one here.
-	text = strings.TrimPrefix(text, byteOrderMark)
+	text = strings.TrimPrefix(text, ByteOrderMark)
 
 	// A data-source document whose content is plain SQL gets no SSL
 	// diagnostics at all — every SSL check would false-flag SQL syntax
@@ -246,8 +266,11 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 				// The header is a position-preserving prefix, so ranges line
 				// up unchanged (issues #104, #148).
 				offset := strings.Count(header, "\n")
+				directives, ends := bodyDirectives(text, len(header))
+				semicolons := slices.DeleteFunc(checkDataSourceSQLSemicolons(body, offset), func(d Diagnostic) bool { return ends[d.Range.Start] })
 				sqlBodyDiagnostics = applyInfoGate(applyRuleOverrides(concatDiagnostics(
-					checkDataSourceSQLSemicolons(body, offset),
+					semicolons,
+					directives,
 					checkDataSourceBodySQLContent(body, offset),
 					checkDataSourceUndeclaredPlaceholders(body, dataSourceParameterNames(header), offset),
 					checkDataSourceQuestionPlaceholders(body, offset),
@@ -260,13 +283,18 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 				), opts.RuleOverrides), opts)
 				// The size ceiling measures the whole file, not the header.
 				opts.documentBytes = len(text)
+				opts.sqlHeader = true
+				opts.writtenHeader = text[:len(header)]
+				opts.sqlFollows = strings.TrimSpace(body) != ""
 				text = header
 			} else {
 				// Whole-document SQL body (or a comment-only stub): no SSL
 				// diagnostics, only the SQL-body checks. With no header, no
 				// @name placeholders are declared.
+				directives, ends := bodyDirectives(text, 0)
 				return applyInfoGate(applyRuleOverrides(concatDiagnostics(
-					checkDataSourceSQLSemicolons(text, 0),
+					slices.DeleteFunc(checkDataSourceSQLSemicolons(text, 0), func(d Diagnostic) bool { return ends[d.Range.Start] }),
+					directives,
 					checkDataSourceBodySQLContent(text, 0),
 					checkDataSourceUndeclaredPlaceholders(text, nil, 0),
 					checkDataSourceQuestionPlaceholders(text, 0),
@@ -280,7 +308,54 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 	tokens := lex.Tokenize()
 	p := parser.NewParser(tokens)
 	ast := p.Parse()
-	return append(collectDiagnostics(tokens, ast, p, opts), sqlBodyDiagnostics...)
+	diagnostics := append(collectDiagnostics(tokens, ast, p, opts), sqlBodyDiagnostics...)
+	if opts.sqlHeader {
+		// A value left in the SQL is SQL text, not an SSL expression: the
+		// error says what fails, and no SSL rule speaks of its words.
+		var left []Diagnostic
+		for _, d := range diagnostics {
+			if d.Code == CodeBuilderDirectiveLeftInSQL {
+				left = append(left, d)
+			}
+		}
+		diagnostics = slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+			return d.Code != CodeBuilderDirectiveLeftInSQL && slices.ContainsFunc(left, func(l Diagnostic) bool { return rangesOverlap(l.Range, d.Range) })
+		})
+		// So is a builder directive's value in the header, which the
+		// builder takes out (the SSL runner: [[1]] for `:TABLENAME :=
+		// dbo.T;`): only the data source's own rules, and what breaks the
+		// statement, speak of it.
+		values := directiveValues(tokens)
+		diagnostics = slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+			return !keptOnDirectiveValue[d.Code] && slices.ContainsFunc(values, func(v Range) bool {
+				return comparePositions(v.Start, d.Range.Start) <= 0 && comparePositions(d.Range.End, v.End) <= 0
+			})
+		})
+		// The header's last statement is not the file's when SQL follows.
+		for i, d := range diagnostics {
+			if d.Code == CodeMissingSemicolon && opts.sqlFollows && d.Message == missingLastSemicolon {
+				diagnostics[i].Message = "Missing ';' - the header's last statement is not ended before the SQL, and the data source builder does not read it"
+			}
+		}
+		// A directive whose value is empty or goes on (`:TABLENAME :=`,
+		// `T,`) and has no `;` takes the SQL below it as its value, where
+		// no rule above looks; the builder sends it to the database (the
+		// SSL runner: "near ":TABLENAME": syntax error").
+		if !slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Code == CodeMissingSemicolon }) {
+			if at := openLastDirective(tokens); at >= 0 {
+				diagnostics = append(diagnostics, applyInfoGate(applyRuleOverrides([]Diagnostic{{
+					Severity: SeverityError,
+					Range:    tokenToRange(tokens[at]),
+					Message:  "Missing ';' - the header's last directive is not ended, and the data source builder does not read it as one",
+					Code:     CodeMissingSemicolon,
+				}}, opts.RuleOverrides), opts)...)
+			}
+		}
+		// The split blanked the header's comments, so its suppression
+		// comments are read from the header as written.
+		diagnostics = applySuppressionComments(lexer.NewLexer(opts.writtenHeader).Tokenize(), diagnostics)
+	}
+	return diagnostics
 }
 
 // GetDiagnosticsFromTokens returns diagnostics using cached tokens/AST.
@@ -291,6 +366,7 @@ func GetDiagnosticsFromTokens(tokens []lexer.Token, ast *parser.Node, opts Diagn
 	if len(tokens) == 0 {
 		return nil
 	}
+	defer stampSource(&result)
 	opts.RuleOverrides = normalizeRuleOverrides(opts.RuleOverrides)
 	defer func() {
 		if r := recover(); r != nil {
@@ -322,6 +398,15 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 		}
 	}()
 
+	// A name with a dot in it that the file declares is one name to every
+	// rule (`:DECLARE a.b; a.b[0]`, `V.W:Foo`, `ExecFunction(s.Target)`
+	// run in the SSL runner), where the lexer gives the name and a member.
+	if joined := joinDeclaredDottedNames(tokens); joined != nil {
+		tokens = joined
+		p = parser.NewParser(tokens)
+		ast = p.Parse()
+	}
+
 	// Check for lexer-level issues
 	// Expression-AST consumers (issue #184): the statement trees and the
 	// call-site index derived from them are built once here and shared by
@@ -336,15 +421,8 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkCommentRunsIntoCode(tokens)...)
 	diagnostics = append(diagnostics, checkUnterminatedStrings(tokens)...)
 
-	// Check for unmatched parentheses/brackets
-	if opts.CheckUnmatchedParens {
-		diagnostics = append(diagnostics, checkUnmatchedDelimiters(tokens)...)
-	}
-
-	// Check for unclosed blocks
-	if opts.CheckUnclosedBlocks {
-		diagnostics = append(diagnostics, checkUnclosedBlocks(tokens)...)
-	}
+	diagnostics = append(diagnostics, checkUnmatchedDelimiters(tokens)...)
+	diagnostics = append(diagnostics, checkUnclosedBlocks(tokens)...)
 
 	// Check block depth
 	if opts.MaxBlockDepth > 0 {
@@ -364,7 +442,6 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	}
 
 	variables := p.ExtractVariables()
-	typeInfo := buildSimpleTypeInfo(tokens, variables)
 
 	// Check for Hungarian notation (opt-in)
 	if opts.CheckHungarianNotation {
@@ -379,7 +456,17 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	if opts.IsDataSourceFile {
 		diagnostics = append(diagnostics, checkKeywordFormsDataSource(tokens)...)
 		diagnostics = append(diagnostics, checkDataSourceDefaultUsage(tokens)...)
-		diagnostics = append(diagnostics, checkDataSourceParameterDefaults(tokens)...)
+		diagnostics = append(diagnostics, checkDataSourceParameterDefaults(tokens, !opts.sqlHeader, opts.writtenHeader)...)
+		if !opts.sqlHeader {
+			diagnostics = append(diagnostics, plainDefaultsInDataSource(tokens, diagnostics)...)
+			// In capitals the builder would take it and refuse its list.
+			text := tokensText(tokens)
+			for i, d := range diagnostics {
+				if d.Code == CodeKeywordUppercase && takesTheBuilder(text, tokens, d.Range.Start) {
+					diagnostics[i].Message = "SSL keywords are case-sensitive: written ':PARAMETERS', this would be the one the data source builder takes, which reads the first in capitals, and the data source would fail when it runs; keep this procedure out of the data source, or give the list inline defaults"
+				}
+			}
+		}
 	} else {
 		diagnostics = append(diagnostics, checkKeywordForms(tokens)...)
 		diagnostics = append(diagnostics, checkInlineDefaultOutsideDataSource(tokens)...)
@@ -409,13 +496,16 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkMixedErrorHandlingFamilies(tokens)...)
 	diagnostics = append(diagnostics, checkExitCaseAfterReturn(tokens)...)
 	diagnostics = append(diagnostics, checkExecFunctionClassTargets(tokens, opts.ClassFileDispatchTargets)...)
-	diagnostics = append(diagnostics, checkUnknownMethods(tokens)...)
-	diagnostics = append(diagnostics, checkUnknownProcedures(tokens, opts.ReachedProcedures, opts.WorkspaceCalls)...)
+	classSites := ExtractClassSites(tokens)
+	diagnostics = append(diagnostics, checkUnknownMethods(tokens, classSites)...)
+	diagnostics = append(diagnostics, checkUnknownProcedures(tokens, classSites, opts.ReachedProcedures, opts.WorkspaceCalls)...)
 	diagnostics = append(diagnostics, checkForNumericValues(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkLoopAndFinallyControl(tokens)...)
 	diagnostics = append(diagnostics, checkDeprecatedKeywords(tokens)...)
 	diagnostics = append(diagnostics, checkNotPreferredOperators(tokens)...)
-	diagnostics = append(diagnostics, checkLiteralTypeSafety(tokens, typeInfo)...)
+	diagnostics = append(diagnostics, checkGluedLogicalOperators(tokens)...)
+	diagnostics = append(diagnostics, checkDuplicateProcedures(tokens, opts.IncludedProcedures)...)
+	diagnostics = append(diagnostics, checkLiteralTypeSafety(tokens)...)
 	diagnostics = append(diagnostics, checkNilInOperations(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkMixedTypePlus(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkOperatorOperandTypes(tokens, stmtExprs)...)
@@ -430,7 +520,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkBuiltinExcessArguments(tokens, calls)...)
 	diagnostics = append(diagnostics, checkPublicVariables(tokens)...)
 	procedures := p.ExtractProcedures(ast)
-	diagnostics = append(diagnostics, checkProcedureParameterCounts(procedures)...)
+	diagnostics = append(diagnostics, checkProcedureParameterCounts(tokens, procedures)...)
 	diagnostics = append(diagnostics, checkNameLengths(variables, procedures, opts.HungarianPrefixes)...)
 	diagnostics = append(diagnostics, checkRedeclaredVariables(tokens)...)
 	diagnostics = append(diagnostics, checkNestedIIF(tokens)...)
@@ -438,6 +528,9 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkVisibilityAnnotations(tokens, calls)...)
 	diagnostics = append(diagnostics, checkNilMethodCalls(tokens)...)
 	diagnostics = append(diagnostics, checkParameterListAndDirectives(tokens, opts.IsDataSourceFile)...)
+	if opts.sqlHeader {
+		diagnostics = append(diagnostics, checkDirectivesLeftInSQL(tokens)...)
+	}
 
 	// Check for assignment to global variables.
 	// Always runs to catch writes to built-in predefined globals (e.g. MYUSERNAME).
@@ -463,19 +556,29 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 
 	// SSL gotcha detection (always enabled)
 	diagnostics = append(diagnostics, checkAssignmentInCondition(tokens, stmtExprs)...)
-	diagnostics = append(diagnostics, checkDotPropertyAccess(tokens)...)
+	// A dotted procedure name is a method a member call may name whole
+	// (the SSL runner: `Me:B.X()` runs `:PROCEDURE B.X`).
+	dotted := declaredNamesOf(tokens)
+	for _, proc := range procedures {
+		if strings.Contains(proc.Name, ".") {
+			dotted[strings.ToLower(proc.Name)] = true
+		}
+	}
+	diagnostics = append(diagnostics, checkDotPropertyAccess(tokens, dotted)...)
 	diagnostics = append(diagnostics, checkClassInstantiationSyntax(tokens)...)
 	diagnostics = append(diagnostics, checkCreateUdObjectBuiltinClassMisuse(tokens)...)
-	diagnostics = append(diagnostics, checkZeroBasedArrayIndex(tokens, stmtExprs)...)
+	diagnostics = append(diagnostics, checkZeroBasedArrayIndex(tokens, stmtExprs, nil)...)
 	diagnostics = append(diagnostics, checkNamedSQLParamsWithWrongFunction(tokens)...)
 	diagnostics = append(diagnostics, checkComplexSQLPlaceholders(tokens)...)
 	diagnostics = append(diagnostics, checkUDObjectArrayInClause(tokens)...)
 	diagnostics = append(diagnostics, checkRunSQLNonDML(tokens, calls)...)
-	diagnostics = append(diagnostics, checkSQLAdvisories(tokens, opts)...)
-	diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(tokens)...)
-	diagnostics = append(diagnostics, checkCollateJustification(tokens)...)
+	sqlPieces := sqlCallFirstArgPieces(tokens)
+	diagnostics = append(diagnostics, checkSQLAdvisories(tokens, sqlPieces, opts)...)
+	diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(tokens, sqlPieces)...)
+	diagnostics = append(diagnostics, checkCollateJustification(tokens, sqlPieces)...)
 	diagnostics = append(diagnostics, checkProcedureDeclarationSyntax(tokens)...)
-	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, procedures)...)
+	procIndex := indexProcsByName(procedures)
+	diagnostics = append(diagnostics, checkDirectProcedureCalls(tokens, procIndex)...)
 	diagnostics = append(diagnostics, checkMissingQuotesInExecFunction(tokens)...)
 	diagnostics = append(diagnostics, checkBranchTargetLabels(tokens)...)
 	diagnostics = append(diagnostics, checkBranchLiteralTarget(tokens, calls)...)
@@ -486,7 +589,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkMixedLogical(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkEmbeddedAssignment(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkStringMinus(tokens, stmtExprs, opts.CheckHungarianTypes)...)
-	diagnostics = append(diagnostics, checkClassContextRules(tokens, ast, p)...)
+	diagnostics = append(diagnostics, checkClassContextRules(tokens, procedures)...)
 	diagnostics = append(diagnostics, checkClassNameCollision(tokens)...)
 	diagnostics = append(diagnostics, checkClassReferenceForms(tokens)...)
 	diagnostics = append(diagnostics, checkScientificNotation(tokens)...)
@@ -495,7 +598,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkInvalidLimsTypeExComparison(tokens)...)
 	diagnostics = append(diagnostics, checkRegionEndMismatch(tokens)...)
 	diagnostics = append(diagnostics, checkCodeBlockStructure(tokens)...)
-	inBlocks := checkCodeBlockBodies(tokens, procedures, typeInfo, opts)
+	inBlocks := checkCodeBlockBodies(tokens, procedures, opts)
 	diagnostics = append(diagnostics, inBlocks...)
 	// A finding both readings of a body make is made once.
 	for _, d := range checkCodeBlockBodiesInContext(tokens, opts) {
@@ -509,6 +612,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkMissingSemicolon(tokens, diagnostics)...)
 
 	diagnostics = dropStrandedTextFindings(tokens, stranded, unparsedLineSpans(tokens, stmtExprs), diagnostics)
+	diagnostics = dropStatementNameFindings(tokens, diagnostics)
 
 	diagnostics = applySuppressionComments(tokens, diagnostics)
 	diagnostics = applyRuleOverrides(diagnostics, opts.RuleOverrides)
@@ -573,7 +677,6 @@ func internalErrorDiagnostic(where string, r any) Diagnostic {
 			End:   Position{Line: 0, Character: 1},
 		},
 		Message: fmt.Sprintf("ssl-lsp internal error: %v. Other diagnostics for this file may be missing. Please file an issue with the file contents — full stack trace is in the LSP output channel.", r),
-		Source:  "ssl-lsp",
 		Code:    CodeInternalError,
 	}
 }
@@ -716,13 +819,28 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 		lineScope[line][slug] = true
 	}
 
+	inInlineCode := false
 	for i, t := range tokens {
-		if t.Type != lexer.TokenComment {
+		if t.Type == lexer.TokenKeyword {
+			switch strings.ToUpper(t.Text) {
+			case ":BEGININLINECODE":
+				inInlineCode = true
+			case ":ENDINLINECODE":
+				inInlineCode = false
+			}
+		}
+		// A directive opens its comment (D3): `/* note: x@ssl-disable *;`
+		// is prose. An inline-code body is text the script reads, no
+		// comment of this file.
+		if t.Type != lexer.TokenComment || inInlineCode {
 			continue
 		}
-		body := t.Text
-		if idx := strings.Index(body, "@ssl-disable-next-line"); idx >= 0 {
-			tail := body[idx+len("@ssl-disable-next-line"):]
+		body := strings.TrimLeft(strings.TrimPrefix(t.Text, "/*"), " \t")
+		if !strings.HasPrefix(body, "@ssl-disable") {
+			continue
+		}
+		if strings.HasPrefix(body, "@ssl-disable-next-line") {
+			tail := body[len("@ssl-disable-next-line"):]
 			// Comments may span lines, so suppress on the line immediately
 			// after the comment ends (not after it starts). Token.Line is
 			// 1-based; Diagnostic.Range.Start.Line is 0-based; the line
@@ -739,11 +857,9 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 			}
 			continue
 		}
-		if idx := strings.Index(body, "@ssl-disable"); idx >= 0 {
-			tail := body[idx+len("@ssl-disable"):]
-			for _, s := range parseRuleList(tail) {
-				fileScope[s] = true
-			}
+		tail := body[len("@ssl-disable"):]
+		for _, s := range parseRuleList(tail) {
+			fileScope[s] = true
 		}
 	}
 
@@ -837,7 +953,6 @@ func knownInvalidKeyword(token lexer.Token, normalized string, isDataSource bool
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  "':ENDCLASS' is not valid — a class extends to the end of its file and has no closing keyword",
-			Source:   "ssl-lsp",
 			Code:     CodeEndClassInvalid,
 		}, true
 	case !isDataSource && constants.IsBuilderDirective(normalized):
@@ -845,7 +960,6 @@ func knownInvalidKeyword(token lexer.Token, normalized string, isDataSource bool
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  fmt.Sprintf("'%s' is a data source builder directive and is valid only in a data source file", token.Text),
-			Source:   "ssl-lsp",
 			Code:     CodeBuilderDirectiveOutsideDatasource,
 		}, true
 	}
@@ -871,7 +985,6 @@ func checkKeywordForms(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  "SSL label keyword forms are case-sensitive: use ':LABEL Name;' or ':LABELName;'",
-						Source:   "ssl-lsp",
 						Code:     CodeLabelKeywordForm,
 					})
 				}
@@ -884,8 +997,7 @@ func checkKeywordForms(tokens []lexer.Token) []Diagnostic {
 					diagnostics = append(diagnostics, Diagnostic{
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
-						Message:  "':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'",
-						Source:   "ssl-lsp",
+						Message:  "':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'",
 						Code:     CodeEndForInvalid,
 					})
 				} else if d, ok := knownInvalidKeyword(token, normalized, false); ok {
@@ -895,7 +1007,6 @@ func checkKeywordForms(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityWarning,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("Unknown SSL keyword: '%s'", text),
-						Source:   "ssl-lsp",
 						Code:     CodeUnknownKeyword,
 					})
 				}
@@ -908,7 +1019,6 @@ func checkKeywordForms(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  fmt.Sprintf("SSL keywords are case-sensitive and must be uppercase: use '%s'", canonical),
-					Source:   "ssl-lsp",
 					Code:     CodeKeywordUppercase,
 				})
 			}
@@ -927,12 +1037,28 @@ func isLegacyLabelKeywordForm(text string) bool {
 	return strings.HasPrefix(strings.ToUpper(trimmed), "LABEL") && len(trimmed) > len("LABEL")
 }
 
+// wellFormedNumber is a number SSL reads whole: digits with at most one
+// decimal point, and an exponent after it.
+var wellFormedNumber = regexp.MustCompile(`^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
+
 // checkTokenErrors checks for token-level errors.
 // Skips TokenUnknown that look like dot property access (handled by checkDotPropertyAccess).
 func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	for i, token := range tokens {
+		// `1.2.3`, `10.0.1`, `2.5e1e1`: the lexer keeps the digits and
+		// dots together, and SSL reads one number and stops at the rest
+		// (the SSL runner: "Expected ;, found .3").
+		if token.Type == lexer.TokenNumber && !wellFormedNumber.MatchString(token.Text) {
+			diagnostics = append(diagnostics, Diagnostic{
+				Severity: SeverityError,
+				Range:    tokenToRange(token),
+				Message:  fmt.Sprintf("'%s' is not a number: SSL reads a number up to its second '.' or 'e' and cannot go on; a version or a code goes in quotes", token.Text),
+				Code:     CodeUnknownToken,
+			})
+			continue
+		}
 		if token.Type == lexer.TokenUnknown {
 			// Skip dot property access patterns - they have their own diagnostic
 			if strings.HasPrefix(token.Text, ".") && len(token.Text) > 1 {
@@ -953,7 +1079,6 @@ func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "Unknown token: " + unknownTokenName(token.Text),
-				Source:   "ssl-lsp",
 				Code:     CodeUnknownToken,
 			})
 		}
@@ -1002,7 +1127,6 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "SSL comments must end with a semicolon ';'",
-				Source:   "ssl-lsp",
 				Code:     CodeCommentTermination,
 			})
 			continue
@@ -1018,6 +1142,12 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 		if strings.HasPrefix(lower, "region") || strings.HasPrefix(lower, "endregion") {
 			continue
 		}
+		// A suppression comment ends at its `;` by design, and the line
+		// below it is the code it speaks of: the server's own Suppress
+		// fix writes one above a line it cannot parse.
+		if strings.HasPrefix(lower, "@ssl-disable") {
+			continue
+		}
 
 		nextIdx := nextSignificantTokenIndex(tokens, i+1)
 		if nextIdx < 0 {
@@ -1030,7 +1160,7 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 			continue
 		}
 		nextToken := tokens[nextIdx]
-		if nextToken.Type == lexer.TokenKeyword {
+		if nextToken.Type == lexer.TokenKeyword && !isValueKeyword(nextToken) {
 			// A colon keyword starts real code, never stranded prose.
 			continue
 		}
@@ -1044,7 +1174,6 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 				Severity: SeverityError,
 				Range:    semi,
 				Message:  "The comment ends at this ';', and the text after it is not SSL. The first ';' ends a comment, so the rest is parsed as code; remove the ';' from the comment text",
-				Source:   "ssl-lsp",
 				Code:     CodeCommentTextAfterTerminator,
 			})
 			stranded = append(stranded, strandedSpan{start: se.Start, end: se.End})
@@ -1056,13 +1185,13 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 		}
 		docLine := strandedDocLine(tokens, nextIdx)
 		keywordLine := strings.Contains(token.Text, "\n") &&
-			constants.IsKeyword(strings.ToUpper(nextToken.Text)) && !startsAssignment(tokens, nextIdx)
+			constants.IsKeyword(strings.ToUpper(nextToken.Text)) && !startsAssignment(tokens, nextIdx) &&
+			!parsesAsCode(tokens, se)
 		if docLine || keywordLine {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    semi,
 				Message:  fmt.Sprintf("The comment ends at this ';', so the next line, starting '%s', is parsed as code. It reads as a stranded comment line; remove the ';' from the comment text", nextToken.Text),
-				Source:   "ssl-lsp",
 				Code:     CodeCommentTextAfterTerminator,
 			})
 			if se != nil {
@@ -1079,14 +1208,48 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 // a `*****` banner line). Real code that is merely malformed (an unclosed
 // call, a stray token mid-expression) fails further along and is
 // unexpected_token's to report, not the comment's.
+// gluedExponent reports whether the token at i is an exponent glued to
+// the number before it (the `e2` of `1e2`), which scientific_notation
+// reports.
+func gluedExponent(tokens []lexer.Token, i int) bool {
+	if i <= 0 || i >= len(tokens) {
+		return false
+	}
+	u, n := tokens[i], tokens[i-1]
+	return n.Type == lexer.TokenNumber && u.Type == lexer.TokenIdentifier && u.Offset == n.Offset+n.RuneLen() &&
+		(u.Text[0] == 'e' || u.Text[0] == 'E')
+}
+
 func strandedProse(tokens []lexer.Token, se *parser.StatementExprs) bool {
 	if se.Unexpected < 0 || se.Unexpected >= len(tokens) {
+		return false
+	}
+	// A number glued to its exponent (`1e2`) is scientific_notation's:
+	// one cause, one finding (the SSL runner compiles `/* c;` then
+	// `1e2;`).
+	if gluedExponent(tokens, se.Unexpected) {
 		return false
 	}
 	if se.Unexpected == se.Start {
 		return true
 	}
 	return se.Unexpected == nextSignificantTokenIndex(tokens, se.Start+1)
+}
+
+// parsesAsCode reports whether a statement parses whole and holds more
+// than one name: `Step++;`, `Case:AddProperty(...)` or `Label[1] := 5;`
+// after a comment are code that runs, where a lone `Loop;` is a word.
+func parsesAsCode(tokens []lexer.Token, se *parser.StatementExprs) bool {
+	if se == nil || se.Unexpected >= 0 {
+		return false
+	}
+	n := 0
+	for j := se.Start; j <= se.End && j < len(tokens); j++ {
+		if t := tokens[j]; t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment && t.Text != ";" {
+			n++
+		}
+	}
+	return n > 1
 }
 
 // strandedSpan is the inclusive token span of a statement made of comment
@@ -1266,7 +1429,6 @@ func checkAssignmentInCondition(tokens []lexer.Token, stmts []parser.StatementEx
 				Severity: SeverityWarning,
 				Range:    tokenToRange(*token),
 				Message:  fmt.Sprintf("Assignment ':=' used in %s condition - did you mean '=' or '=='?", keywordName),
-				Source:   "ssl-lsp",
 				Code:     CodeAssignmentInCondition,
 			})
 		}
@@ -1284,8 +1446,10 @@ func dotAccessReceiverBefore(tokens []lexer.Token, i int) bool {
 		return false
 	}
 	t := tokens[prev]
+	// A member written with a dot is a receiver too: `o.p⏎.q`.
 	return t.Type == lexer.TokenIdentifier ||
-		(t.Type == lexer.TokenPunctuation && (t.Text == ")" || t.Text == "]"))
+		(t.Type == lexer.TokenPunctuation && (t.Text == ")" || t.Text == "]")) ||
+		t.Type == lexer.TokenUnknown && dotMemberAt(tokens, prev)
 }
 
 // isUnquotedDispatchPath reports whether the `.name` fragment at i follows
@@ -1312,20 +1476,28 @@ func isUnquotedDispatchPath(tokens []lexer.Token, i int) bool {
 // property access using dot notation (common in other languages).
 // SSL uses colon notation: object:property instead of object.property.
 // Gotcha #8 in gotchas.md.
-func checkDotPropertyAccess(tokens []lexer.Token) []Diagnostic {
+//
+// A name with a dot in it that the file declares or takes as a code
+// block's parameter is a name: SSL keeps the dot in it (`:DECLARE x.y;
+// x.y := 5;` runs in the SSL runner, and `x:y` fails), so its uses are not
+// reported. names is the declared half of namesBoundIn the whole file.
+func checkDotPropertyAccess(tokens []lexer.Token, names map[string]bool) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	// Issue #56: skip dots inside :INCLUDE module paths. These can be deep
 	// (e.g. :INCLUDE A.B.C.D;) and the lexer breaks them into Unknown
 	// chunks like ".B.", so a single-token lookback is insufficient. Track
 	// :INCLUDE statement scope explicitly. :INHERIT qualified base names
-	// (:INHERIT Category.ScriptName;) get the same exemption (issue #149).
+	// (:INHERIT Category.ScriptName;) get the same exemption (issue #149),
+	// and so does a dotted :CLASS name, which the class is run under (the
+	// SSL runner: `:CLASS T.Kid;` runs, and its method gives 42). A dotted
+	// :PROCEDURE name is among names, as a call of it is.
 	inInclude := false
 
 	for i, token := range tokens {
 		if token.Type == lexer.TokenKeyword {
 			normalized := strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
-			if normalized == "INCLUDE" || normalized == "INHERIT" {
+			if normalized == "INCLUDE" || normalized == "INHERIT" || normalized == "CLASS" {
 				inInclude = true
 				continue
 			}
@@ -1368,12 +1540,56 @@ func checkDotPropertyAccess(tokens []lexer.Token) []Diagnostic {
 		// (`GetObj().Name`, `aRows[1].Name`, issue #255). An unquoted
 		// ExecFunction/DoProc path is execfunction_missing_quotes' finding,
 		// with the fix-it message, so it is not reported twice.
-		if dotAccessReceiverBefore(tokens, i) && !isUnquotedDispatchPath(tokens, i) {
+		// `.AND` with no closing dot is the operator misspelt, no member
+		// (the SSL runner: "Unexpected character '.'"): `object:AND` would
+		// be wrong advice, and its fix another error.
+		switch strings.ToUpper(rest) {
+		case "AND", "OR", "NOT":
+			// A sign or a `[` may open an operand too (`b .AND-1 < 0`,
+			// `b .AND [x] == "x"`): the colon would give a member AND
+			// nobody has ("Invalid property: AND").
+			// So may `++` or `--` (`b .AND ++n`); and a comment straight
+			// after the word (`b .AND /* k; */ c`) leaves no member a
+			// colon could mend.
+			next := nextSignificantTokenIndex(tokens, i+1)
+			opens := next >= 0 && (operandStart(tokens[next]) || slices.Contains([]string{"-", "+", "[", "++", "--"}, tokens[next].Text))
+			if after := i + 1; after < len(tokens) && tokens[after].Type == lexer.TokenWhitespace {
+				opens = opens || after+1 < len(tokens) && tokens[after+1].Type == lexer.TokenComment
+			} else if after < len(tokens) {
+				opens = opens || tokens[after].Type == lexer.TokenComment
+			}
+			if !opens {
+				break // `o.and;`: a member written with a dot
+			}
+			if dotAccessReceiverBefore(tokens, i) {
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    tokenToRange(token),
+					Message:  fmt.Sprintf("Unexpected '%s' - the operator is written '%s.', with a closing dot", token.Text, strings.ToUpper(token.Text)),
+					Code:     CodeUnexpectedToken,
+				})
+			}
+			continue
+		}
+		// A name of a declaration list split at its dot (`:DECLARE a .b;`)
+		// is no member: no colon makes it SSL (the SSL runner: "Expected ;,
+		// found :" for `:DECLARE a :b;`).
+		if head, ok := declaredNameBefore(tokens, i); ok {
+			if previousSignificantTokenIndex(tokens, i-1) != i-1 {
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    tokenToRange(token),
+					Message:  fmt.Sprintf("Unexpected '%s' - a dotted name in '%s' is written with no space before its dot", token.Text, strings.ToUpper(head)),
+					Code:     CodeUnexpectedToken,
+				})
+			}
+			continue
+		}
+		if dotAccessReceiverBefore(tokens, i) && !isUnquotedDispatchPath(tokens, i) && !names[dottedNameAround(tokens, i)] {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  fmt.Sprintf("SSL uses colon ':' for property access, not dot '.'. Use 'object:%s' instead of 'object.%s'", propName, propName),
-				Source:   "ssl-lsp",
 				Code:     CodeDotPropertyAccess,
 			})
 		}
@@ -1382,25 +1598,55 @@ func checkDotPropertyAccess(tokens []lexer.Token) []Diagnostic {
 	return diagnostics
 }
 
-// extractIdentifier extracts the identifier portion from the start of a string.
-func extractIdentifier(s string) string {
-	var result strings.Builder
-	for i, ch := range s {
-		if i == 0 {
-			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
-				result.WriteRune(ch)
-			} else {
-				break
-			}
-		} else {
-			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
-				result.WriteRune(ch)
-			} else {
-				break
-			}
+// declaredNameBefore reports whether tokens[i] follows a name a
+// declaration list declares (`:DECLARE a, b`, `:PUBLIC`, `:PARAMETERS`,
+// :DEFAULT's first, :FOR's variable), and the list's keyword.
+func declaredNameBefore(tokens []lexer.Token, i int) (string, bool) {
+	name := previousSignificantTokenIndex(tokens, i-1)
+	if name < 0 || tokens[name].Type != lexer.TokenIdentifier {
+		return "", false
+	}
+	before := previousSignificantTokenIndex(tokens, name-1)
+	for before >= 0 && tokens[before].Text == "," {
+		// Back to the statement's keyword, past the names and defaults.
+		for before--; before >= 0 && tokens[before].Text != ";" && tokens[before].Type != lexer.TokenKeyword; before-- {
+		}
+		if before < 0 || tokens[before].Type != lexer.TokenKeyword {
+			return "", false
+		}
+		if word := strings.ToUpper(tokens[before].Text); word != ":DECLARE" && word != ":PUBLIC" && word != ":PARAMETERS" {
+			return "", false
 		}
 	}
-	return result.String()
+	if before < 0 || tokens[before].Type != lexer.TokenKeyword {
+		return "", false
+	}
+	switch word := strings.ToUpper(tokens[before].Text); word {
+	case ":DECLARE", ":PUBLIC", ":PARAMETERS", ":DEFAULT", ":FOR":
+		return word, true
+	}
+	return "", false
+}
+
+// dotMemberAt reports whether tokens[i] is a `.Name` written after a
+// receiver (`o.Name`), the shape dot_property_access reports.
+func dotMemberAt(tokens []lexer.Token, i int) bool {
+	t := tokens[i]
+	return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") &&
+		extractIdentifier(t.Text[1:]) == t.Text[1:] && len(t.Text) > 1 &&
+		dotAccessReceiverBefore(tokens, i)
+}
+
+// extractIdentifier extracts the identifier portion from the start of a string.
+func extractIdentifier(s string) string {
+	if s == "" || !isASCIILetter(s[0]) && s[0] != '_' {
+		return ""
+	}
+	end := 1
+	for end < len(s) && isIdentifierChar(s[end]) {
+		end++
+	}
+	return s[:end]
 }
 
 // checkClassInstantiationSyntax detects ClassName() patterns for SSL built-in classes.
@@ -1409,19 +1655,13 @@ func extractIdentifier(s string) string {
 func checkClassInstantiationSyntax(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	// Build a case-insensitive set of class names
-	classNames := make(map[string]string) // uppercase -> original
-	for _, cls := range constants.SSLClassNames {
-		classNames[strings.ToUpper(cls)] = cls
-	}
-
 	for i, token := range tokens {
 		if token.Type != lexer.TokenIdentifier {
 			continue
 		}
 
 		// Check if this identifier is a class name
-		originalName, isClass := classNames[strings.ToUpper(token.Text)]
+		originalName, isClass := constants.CanonicalClassName(token.Text)
 		if !isClass {
 			continue
 		}
@@ -1445,7 +1685,6 @@ func checkClassInstantiationSyntax(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  fmt.Sprintf("SSL built-in class '%s' uses curly braces for instantiation: '%s{}' not '%s()'", originalName, originalName, originalName),
-					Source:   "ssl-lsp",
 					Code:     CodeClassInstantiationCurly,
 				})
 			}
@@ -1495,11 +1734,22 @@ func checkCreateUdObjectBuiltinClassMisuse(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 
+		// CreateUdObject makes an instance of a script's :CLASS; a built-in
+		// class's name sends it looking for a script of that name, which
+		// fails when it runs (the SSL runner: "There is no script with
+		// name"). The message says what makes one instead.
+		className, _ = constants.CanonicalClassName(className)
+		message := fmt.Sprintf("CreateUdObject makes an instance of a script's class: with the built-in class '%s' it looks for a script of that name and fails when it runs; construct it with curly braces, '%s{…}'", className, className)
+		switch {
+		case strings.EqualFold(className, "SSLExpando"):
+			message = "CreateUdObject() with no argument makes an SSLExpando; with the name 'SSLExpando' it looks for a script of that name and fails when it runs"
+		case constants.ConstructorTakes(className, 0):
+			message = fmt.Sprintf("CreateUdObject makes an instance of a script's class: with the built-in class '%s' it looks for a script of that name and fails when it runs; construct it with curly braces, '%s{}'", className, className)
+		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
 			Range:    tokenToRange(tokens[argStart]),
-			Message:  fmt.Sprintf("Built-in SSL class '%s' must use curly-brace construction ('%s{}'), not CreateUdObject(\"%s\")", className, className, className),
-			Source:   "ssl-lsp",
+			Message:  message,
 			Code:     CodeCreateUdObjectBuiltinMisuse,
 		})
 	}
@@ -1594,14 +1844,18 @@ func collectZeroSubscripts(tokens []lexer.Token, stmts []parser.StatementExprs) 
 			case parser.ExprMember:
 				site.member = true
 				site.dataTables = throughTablesMember(recv)
+			case parser.ExprArrayLiteral:
+				// `{1, 2}[0]`: an SSL array, whatever it holds.
+			case parser.ExprLiteral:
+				// `"abc"[0]`, `[abc][0]`: a string position, 1-based.
+				ok = recv.Start >= 0 && recv.Start < len(tokens) && tokens[recv.Start].Type == lexer.TokenString
 			default:
 				ok = false
 			}
 			if ok {
 				for _, sub := range e.Children[1:] {
-					if sub.Kind == parser.ExprLiteral && sub.Name == "0" &&
-						sub.Start >= 0 && sub.Start < len(tokens) && tokens[sub.Start].Type == lexer.TokenNumber {
-						found[sub.Start] = site
+					if at := zeroNumber(tokens, sub); at >= 0 {
+						found[at] = site
 					}
 				}
 			}
@@ -1618,6 +1872,22 @@ func collectZeroSubscripts(tokens []lexer.Token, stmts []parser.StatementExprs) 
 	return found
 }
 
+// zeroNumber gives the token of a number literal that is zero, in
+// brackets or after a sign too (`0.0`, `00`, `-0`, `(0)`: the SSL runner
+// fails each as an index), or -1.
+func zeroNumber(tokens []lexer.Token, e *parser.Expr) int {
+	for len(e.Children) > 0 && (e.Kind == parser.ExprGroup || e.Kind == parser.ExprUnary && (e.Op == "-" || e.Op == "+")) {
+		e = e.Children[0]
+	}
+	if e.Kind != parser.ExprLiteral || e.Start < 0 || e.Start >= len(tokens) || tokens[e.Start].Type != lexer.TokenNumber {
+		return -1
+	}
+	if v, err := strconv.ParseFloat(tokens[e.Start].Text, 64); err != nil || v != 0 {
+		return -1
+	}
+	return e.Start
+}
+
 // checkZeroBasedArrayIndex detects a literal `0` subscript. SSL arrays are
 // 1-based, so index 0 on a native array is invalid (gotcha #5). The
 // subscripts come from the expression tree, so every dimension of a
@@ -1625,21 +1895,55 @@ func collectZeroSubscripts(tokens []lexer.Token, stmts []parser.StatementExprs) 
 // `:` member access, or a variable whose most recent assignment was
 // .NET-derived, may be a 0-based .NET collection — `dataSet:Tables[0]` is
 // the prescribed form there — so those sites get an info-tier advisory
-// instead of the error (issues #152/#166/#255).
-func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExprs) []Diagnostic {
+// instead of the error (issues #152/#166/#255). A code block's body is
+// checked where the block stands, so a variable it names is what it is
+// there (feature.diagnostics_pipeline A39); outer answers for a name the
+// tokens do not assign, nil at the top of a file.
+func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExprs, outer func(string) bool) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	sites := collectZeroSubscripts(tokens, stmts)
-	if len(sites) == 0 {
+	hasBlock := slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenCodeBlock && strings.Contains(t.Text, "0") })
+	if len(sites) == 0 && !hasBlock {
 		return diagnostics
 	}
 
 	// Most recent assignment per variable (file order): true when the RHS
 	// was .NET-derived, making a later [0] on that variable plausibly valid
-	// (issue #166: aBytes := oInt:ToByteArray(); aBytes[0]).
-	netDerived := make(map[string]bool)
+	// (issue #166: aBytes := oInt:ToByteArray(); aBytes[0]). A procedure's
+	// assignments are its own; another procedure's variable of the name
+	// is not this one (the SSL runner: "Index was out of range").
+	script, netDerived := map[string]bool{}, map[string]bool{}
+	inProc := false
+	derived := func(name string) bool {
+		if v, ok := netDerived[name]; ok {
+			return v
+		}
+		if inProc {
+			return script[name]
+		}
+		return outer != nil && outer(name)
+	}
 
 	for i, token := range tokens {
+		if token.Type == lexer.TokenKeyword {
+			switch strings.ToUpper(token.Text) {
+			case ":PROCEDURE":
+				if !inProc {
+					script = netDerived
+				}
+				inProc, netDerived = true, map[string]bool{}
+			case ":ENDPROC":
+				inProc, netDerived = false, script
+			}
+		}
+		// A procedure's :PARAMETERS or :DECLARE makes the name its own,
+		// a new variable the script's assignment does not reach.
+		if inProc && token.Type == lexer.TokenIdentifier {
+			if k := previousSignificantTokenIndex(tokens, i-1); k >= 0 && (tokens[k].Text == "," || tokens[k].Type == lexer.TokenKeyword) && declaresHere(tokens, k) {
+				netDerived[strings.ToUpper(token.Text)] = false
+			}
+		}
 		// Track `ident := RHS;` assignments (property assignments
 		// obj:Prop := ... track the object's member, not a variable — skip).
 		if token.Type == lexer.TokenIdentifier {
@@ -1652,16 +1956,31 @@ func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExpr
 			}
 		}
 
+		if token.Type == lexer.TokenCodeBlock && strings.Contains(token.Text, "0") {
+			if bodies := codeBlockBodies(tokens[i : i+1]); len(bodies) > 0 {
+				// A block's parameter is a variable of its own, whatever
+				// the script assigned to its name (the SSL runner: "Index
+				// was out of range" for `{|aB| aB[0]}` where aB held a
+				// member call's value).
+				var params []parser.VariableInfo
+				if block := readCodeBlock(token); block != nil {
+					params = block.Parameters
+				}
+				inBlock := func(name string) bool {
+					return !slices.ContainsFunc(params, func(v parser.VariableInfo) bool { return strings.EqualFold(v.Name, name) }) && derived(name)
+				}
+				diagnostics = append(diagnostics, checkZeroBasedArrayIndex(bodies[0], parser.ExtractValueExpressions(bodies[0]), inBlock)...)
+			}
+		}
 		site, ok := sites[i]
 		if !ok || site.dataTables {
 			continue
 		}
-		if site.member || netDerived[site.base] {
+		if site.member || derived(site.base) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  "Index 0 on a .NET-derived value may be valid — .NET collections are 0-based. Native SSL arrays are 1-based; verify which one this is.",
-				Source:   "ssl-lsp",
 				Code:     CodeZeroBasedArrayIndex,
 			})
 			continue
@@ -1670,7 +1989,6 @@ func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExpr
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  "SSL arrays are 1-based; index 0 is invalid. Use index 1 for the first element.",
-			Source:   "ssl-lsp",
 			Code:     CodeZeroBasedArrayIndex,
 		})
 	}
@@ -1702,7 +2020,7 @@ func checkNamedSQLParamsWithWrongFunction(tokens []lexer.Token) []Diagnostic {
 		}
 		// A member call (oDb:RunSQL(...)) is the object's own method, not
 		// the built-in (DECISIONS.md D10).
-		if prev := prevSignificantTokenIndex(tokens, i-1); prev >= 0 &&
+		if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
 			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 			continue
 		}
@@ -1743,13 +2061,16 @@ func checkNamedSQLParamsWithWrongFunction(tokens []lexer.Token) []Diagnostic {
 					content = content[1 : len(content)-1] // Remove quotes
 				}
 				placeholders := ParseSQLPlaceholders(content)
+				// A literal that is the whole argument is the SQL that runs,
+				// and a `?name?` in a quoted value of it is text (InSQLQuote);
+				// in a piece of joined text the quotes may pair otherwise.
+				whole := builtinArgument(tokens, j)
 				for _, ph := range placeholders {
-					if ph.IsNamed {
+					if ph.IsNamed && !(whole && InSQLQuote(content, ph.Start)) {
 						diagnostics = append(diagnostics, Diagnostic{
 							Severity: SeverityError,
 							Range:    tokenToRange(t),
 							Message:  fmt.Sprintf("Named SQL parameter '?%s?' not supported by '%s'. Use positional '?' with value array, or use 'SQLExecute' for named parameters.", ph.Name, funcName),
-							Source:   "ssl-lsp",
 							Code:     CodeNamedSqlParamUnsupported,
 						})
 						break // One warning per string is enough
@@ -1818,7 +2139,6 @@ func checkComplexSQLPlaceholders(tokens []lexer.Token) []Diagnostic {
 							Severity: SeverityInfo,
 							Range:    stringContentRange(t, ph.Start, len(ph.Name)+2),
 							Message:  fmt.Sprintf("Complex expression '?%s?' in SQLExecute placeholder is evaluated on every execution. Pre-compute into a variable for better performance.", ph.Name),
-							Source:   "ssl-lsp",
 							Code:     CodeComplexSqlPlaceholder,
 						})
 					}
@@ -1938,8 +2258,7 @@ func checkUDObjectArrayInClause(tokens []lexer.Token) []Diagnostic {
 						"copy the array to a local variable first.",
 					ph.Name,
 				),
-				Source: "ssl-lsp",
-				Code:   CodeUdObjectArrayInClause,
+				Code: CodeUdObjectArrayInClause,
 			})
 		}
 	}
@@ -1990,7 +2309,6 @@ func checkProcedureDeclarationSyntax(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(tok),
 				Message:  `Procedure declarations require a leading colon. Use ":PROCEDURE Name;" (no parentheses; declare arguments via ":PARAMETERS").`,
-				Source:   "ssl-lsp",
 				Code:     CodeProcedureDeclarationSyntax,
 			})
 		} else {
@@ -1998,13 +2316,24 @@ func checkProcedureDeclarationSyntax(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(paren),
 				Message:  `Procedure declarations don't take parentheses. Use ":PROCEDURE Name;" and declare arguments via ":PARAMETERS".`,
-				Source:   "ssl-lsp",
 				Code:     CodeProcedureDeclarationSyntax,
 			})
 		}
 	}
 
 	return diagnostics
+}
+
+// procsByName holds a file's procedures by upper-case name.
+type procsByName map[string][]parser.ProcedureInfo
+
+func indexProcsByName(procs []parser.ProcedureInfo) procsByName {
+	byName := make(procsByName, len(procs))
+	for _, proc := range procs {
+		upper := strings.ToUpper(proc.Name)
+		byName[upper] = append(byName[upper], proc)
+	}
+	return byName
 }
 
 // checkDirectProcedureCalls detects attempts to call procedures directly.
@@ -2015,21 +2344,16 @@ func checkProcedureDeclarationSyntax(tokens []lexer.Token) []Diagnostic {
 // distinguished from a vendor built-in missing from the published inventory
 // (SetLocationSQLServer, LimsCleanUp, SetAMPM in SYSTEMINIT-era stock
 // scripts), so it warns instead.
-func checkDirectProcedureCalls(tokens []lexer.Token, procs []parser.ProcedureInfo) []Diagnostic {
+func checkDirectProcedureCalls(tokens []lexer.Token, inFileProcs procsByName) []Diagnostic {
 	var diagnostics []Diagnostic
-
-	inFileProcs := make(map[string]bool)
-	for _, proc := range procs {
-		inFileProcs[strings.ToUpper(proc.Name)] = true
-	}
 	// insideOwnProcedure reports whether a call on line `line` sits in the
 	// body of the procedure it names. That is the shape of a procedure
 	// wrapping a same-named built-in the published inventory does not
 	// list, so the error tier's proof (the target is this file's
 	// procedure) does not hold there (issue #304).
 	insideOwnProcedure := func(upperName string, line int) bool {
-		for _, proc := range procs {
-			if strings.ToUpper(proc.Name) == upperName && line > proc.StartLine && line <= proc.EndLine {
+		for _, proc := range inFileProcs[upperName] {
+			if line > proc.StartLine && line <= proc.EndLine {
 				return true
 			}
 		}
@@ -2099,7 +2423,7 @@ func checkDirectProcedureCalls(tokens []lexer.Token, procs []parser.ProcedureInf
 					severity := SeverityError
 					message := fmt.Sprintf("Custom procedures cannot be called directly. Use DoProc(\"%s\", {args}) for same-file script procedures, ExecFunction(...) for external script procedures, or Me:/Base: inside classes.", token.Text)
 					switch {
-					case !inFileProcs[upperName]:
+					case len(inFileProcs[upperName]) == 0:
 						// Unknown callable: possibly an uncataloged vendor
 						// built-in rather than a custom procedure (issue #167).
 						severity = SeverityWarning
@@ -2115,7 +2439,6 @@ func checkDirectProcedureCalls(tokens []lexer.Token, procs []parser.ProcedureInf
 						Severity: severity,
 						Range:    tokenToRange(token),
 						Message:  message,
-						Source:   "ssl-lsp",
 						Code:     CodeDirectProcedureCall,
 					})
 				}
@@ -2236,7 +2559,6 @@ func checkMissingQuotesInExecFunction(tokens []lexer.Token) []Diagnostic {
 									End:   Position{Line: tokens[last].Line - 1, Character: tokens[last].Column - 1 + tokens[last].RuneLen()},
 								},
 								Message: fmt.Sprintf("Namespace path must be quoted: %s(\"Module.Procedure\", ...) not %s(Module.Procedure, ...)", funcName, funcName),
-								Source:  "ssl-lsp",
 								Code:    CodeExecFunctionMissingQuotes,
 							})
 						}
@@ -2252,19 +2574,19 @@ func checkMissingQuotesInExecFunction(tokens []lexer.Token) []Diagnostic {
 }
 
 // checkClassContextRules validates class-specific constraints from the updated style guide.
-func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Parser) []Diagnostic {
+func checkClassContextRules(tokens []lexer.Token, procedures []parser.ProcedureInfo) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	var classTokens []lexer.Token
+	inline := InlineCodeLines(tokens) // text, not code (the SSL runner)
 	for _, token := range tokens {
-		if token.Type == lexer.TokenKeyword &&
+		if token.Type == lexer.TokenKeyword && !inline(token.Line) &&
 			strings.ToUpper(strings.TrimPrefix(token.Text, ":")) == "CLASS" {
 			classTokens = append(classTokens, token)
 		}
 	}
 
 	if len(classTokens) == 0 {
-		procedures := p.ExtractProcedures(ast)
 		for _, proc := range procedures {
 			if strings.EqualFold(proc.Name, "Constructor") {
 				diagnostics = append(diagnostics, Diagnostic{
@@ -2274,7 +2596,6 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 						End:   Position{Line: proc.StartLine - 1, Character: len(proc.Name)},
 					},
 					Message: "'Constructor' is only meaningful inside a ':CLASS' definition",
-					Source:  "ssl-lsp",
 					Code:    CodeConstructorOutsideClass,
 				})
 			}
@@ -2288,26 +2609,23 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "Only one ':CLASS' definition is allowed per file",
-				Source:   "ssl-lsp",
 				Code:     CodeOneClassPerFile,
 			})
 		}
 	}
 
 	classStartLine := classTokens[0].Line
-	if !isFirstSignificantStatementKeyword(tokens, "CLASS") {
+	if !IsClassFile(tokens) {
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
 			Range:    tokenToRange(classTokens[0]),
 			Message:  "A file is either a ':CLASS' definition or a script; ':CLASS' must be the first significant statement",
-			Source:   "ssl-lsp",
 			Code:     CodeClassOrScript,
 		})
 	}
 
 	diagnostics = append(diagnostics, checkClassMemberOrder(tokens, classTokens[0])...)
 
-	procedures := p.ExtractProcedures(ast)
 	for _, proc := range procedures {
 		isClassMethod := proc.StartLine > classStartLine
 		if strings.EqualFold(proc.Name, "Constructor") && !isClassMethod {
@@ -2318,7 +2636,6 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 					End:   Position{Line: proc.StartLine - 1, Character: len(proc.Name)},
 				},
 				Message: "'Constructor' is only meaningful inside a ':CLASS' definition",
-				Source:  "ssl-lsp",
 				Code:    CodeConstructorOutsideClass,
 			})
 		}
@@ -2341,7 +2658,7 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 			continue
 		}
 
-		if !tokenInProcedureRange(token, classMethodRanges) {
+		if parser.FindProcedureAtLine(classMethodRanges, token.Line) == nil {
 			continue
 		}
 
@@ -2361,7 +2678,6 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  "Unqualified DoProc targets are a compile-time error inside class methods. Use Me:MethodName() / Base:MethodName(), or a fully qualified \"Category.Script.Procedure\" reference for a deployed procedure.",
-						Source:   "ssl-lsp",
 						Code:     CodeDoProcInClass,
 					})
 				}
@@ -2408,7 +2724,6 @@ func checkClassContextRules(tokens []lexer.Token, ast *parser.Node, p *parser.Pa
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':RETURN' inside a Constructor cannot return a value",
-					Source:   "ssl-lsp",
 					Code:     CodeConstructorReturnValue,
 				})
 			}
@@ -2477,14 +2792,19 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 	stmts := parser.ExtractStatementExpressions(tokens)
 
 	for _, proc := range classMethodRanges {
+		// The method's tokens and statements, found by line: the tokens
+		// are in line order and the statements in token order, so a
+		// method costs its own length and not the file's.
+		lo := sort.Search(len(tokens), func(i int) bool { return tokens[i].Line >= proc.StartLine })
+		hi := sort.Search(len(tokens), func(i int) bool { return tokens[i].Line > proc.EndLine })
+		firstStmt := sort.Search(len(stmts), func(si int) bool { return stmts[si].Start >= lo })
+
 		// Method-local names (:DECLARE / :PARAMETERS / :PUBLIC inside the
 		// method) shadow the field: the bare name is then evidently the
 		// author's own variable.
 		locals := make(map[string]bool)
-		for i, tok := range tokens {
-			if tok.Line < proc.StartLine || tok.Line > proc.EndLine {
-				continue
-			}
+		for i := lo; i < hi; i++ {
+			tok := tokens[i]
 			if tok.Type != lexer.TokenKeyword {
 				continue
 			}
@@ -2521,15 +2841,8 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 		// then on, so later reads of it are the local's — not reported.
 		written := make(map[string]bool)
 
-		for si := range stmts {
+		for si := firstStmt; si < len(stmts) && stmts[si].Start < hi; si++ {
 			st := &stmts[si]
-			if st.Start < 0 || st.Start >= len(tokens) {
-				continue
-			}
-			line := tokens[st.Start].Line
-			if line < proc.StartLine || line > proc.EndLine {
-				continue
-			}
 
 			var writes, reads []*parser.Expr
 			// writeKind records how each written identifier is written,
@@ -2570,7 +2883,7 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 					}
 					return
 				case parser.ExprBinary:
-					if len(e.Children) == 2 && isFieldAssignmentOp(e.Op) {
+					if len(e.Children) == 2 && isAssignmentOp(e.Op) {
 						outer := kind
 						kind = ""
 						if e.Op != ":=" {
@@ -2617,9 +2930,10 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 				}
 				kind = ""
 			case parser.StmtDefault:
-				// The target is a parameter name, already a local.
-				for _, e := range st.Exprs[min(1, len(st.Exprs)):] {
-					visit(e, false)
+				// Each target is a parameter name, already a local; the
+				// values are read.
+				for k := 1; k < len(st.Exprs); k += 2 {
+					visit(st.Exprs[k], false)
 				}
 			default:
 				for _, e := range st.Exprs {
@@ -2647,7 +2961,6 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 					Severity: SeverityWarning,
 					Range:    tokenToRange(tok),
 					Message:  msg,
-					Source:   "ssl-lsp",
 					Code:     CodeUnqualifiedFieldAssignment,
 				})
 				flaggedHere[name] = true
@@ -2662,7 +2975,6 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 					Severity: SeverityWarning,
 					Range:    tokenToRange(tok),
 					Message:  fmt.Sprintf("Bare '%s' inside a class method does not read the class field — it resolves to a local, a caller's variable, or a public, and raises 'Variable [%s] is undefined!' when none exists. Use 'Me:%s'", tok.Text, tok.Text, tok.Text),
-					Source:   "ssl-lsp",
 					Code:     CodeUnqualifiedFieldRead,
 				})
 			}
@@ -2678,16 +2990,6 @@ func checkUnqualifiedFieldAssignment(tokens []lexer.Token, classStartLine int, c
 	}
 
 	return diagnostics
-}
-
-// isFieldAssignmentOp reports whether an operator assigns: `:=` or one of
-// the compound forms.
-func isFieldAssignmentOp(op string) bool {
-	switch op {
-	case ":=", "+=", "-=", "*=", "/=", "^=", "%=":
-		return true
-	}
-	return false
 }
 
 // isProcedureLibraryFile reports whether the file consists solely of
@@ -2746,9 +3048,11 @@ type classReferenceContext struct {
 
 func classReferenceContextOf(tokens []lexer.Token) classReferenceContext {
 	var ctx classReferenceContext
+	// An inline-code body is text the class reads, not code it compiles.
+	inline := InlineCodeLines(tokens)
 	for i := range tokens {
 		token := &tokens[i]
-		if token.Type != lexer.TokenKeyword {
+		if token.Type != lexer.TokenKeyword || inline(token.Line) {
 			continue
 		}
 
@@ -2788,6 +3092,11 @@ func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext)
 		if token.Type != lexer.TokenIdentifier || isDeclarationIdentifier(tokens, i) {
 			continue
 		}
+		// The first word of an :INCLUDE path names a category or a
+		// script (`:INCLUDE Base.Lib;`), which the SSL runner runs.
+		if p := previousSignificantTokenIndex(tokens, i-1); p >= 0 && tokens[p].Type == lexer.TokenKeyword && strings.EqualFold(strings.TrimPrefix(tokens[p].Text, ":"), "INCLUDE") {
+			continue
+		}
 		// The lexer splits a dotted name at a digit or an underscore, so
 		// `Rules.Level2Base` ends in an identifier token `Base`. A word
 		// written against a number or a `.Part` is the rest of that name,
@@ -2824,7 +3133,6 @@ func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext)
 				Severity: severity,
 				Range:    tokenToRange(token),
 				Message:  message,
-				Source:   "ssl-lsp",
 				Code:     CodeMeOutsideClass,
 			})
 
@@ -2844,7 +3152,6 @@ func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext)
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "'Base' must be used as 'Base:MemberName' and cannot stand alone",
-					Source:   "ssl-lsp",
 					Code:     CodeBaseStandalone,
 				})
 				continue
@@ -2865,7 +3172,6 @@ func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext)
 					Severity: severity,
 					Range:    tokenToRange(token),
 					Message:  message,
-					Source:   "ssl-lsp",
 					Code:     CodeBaseOutsideClass,
 				})
 				continue
@@ -2876,7 +3182,6 @@ func checkClassReferenceFormsIn(tokens []lexer.Token, ctx classReferenceContext)
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "'Base:MemberName' requires ':INHERIT' in the current ':CLASS' definition",
-					Source:   "ssl-lsp",
 					Code:     CodeBaseRequiresInherit,
 				})
 			}
@@ -2912,7 +3217,8 @@ func checkClassMemberOrder(tokens []lexer.Token, classToken lexer.Token) []Diagn
 			continue
 		}
 		if token.Type == lexer.TokenComment {
-			startOfStatement = true
+			// A comment is no statement and ends none: `:CLASS /* c; Kid;`
+			// is one :CLASS statement (the SSL runner builds the class).
 			continue
 		}
 
@@ -2949,6 +3255,13 @@ func checkClassMemberOrder(tokens []lexer.Token, classToken lexer.Token) []Diagn
 			continue
 		}
 
+		if isRegionKeyword(token) || (token.Type == lexer.TokenKeyword && strings.EqualFold(token.Text, ":BEGININLINECODE")) {
+			i = regionEnd(tokens, i) // text, no statement
+			continue
+		}
+		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
+			continue // an empty statement is none
+		}
 		startOfStatement = false
 		statementIndex++
 		if token.Type != lexer.TokenKeyword {
@@ -2969,7 +3282,6 @@ func checkClassMemberOrder(tokens []lexer.Token, classToken lexer.Token) []Diagn
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':INHERIT' must directly follow the ':CLASS' statement",
-					Source:   "ssl-lsp",
 					Code:     CodeInheritPosition,
 				})
 			}
@@ -2991,7 +3303,6 @@ func checkClassMemberOrder(tokens []lexer.Token, classToken lexer.Token) []Diagn
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  orderMessage,
-				Source:   "ssl-lsp",
 				Code:     CodeClassMemberOrder,
 			})
 		}
@@ -3030,13 +3341,31 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  fmt.Sprintf("Unmatched '%s'", token.Text),
-			Source:   "ssl-lsp",
 			Code:     CodeUnmatchedDelimiter,
 		})
 	}
 
+	// A ';' ends the statement and every bracket open in it: the SSL
+	// runner refuses `Max(a; 2)` ("Expected ,, found ;"). The openers are
+	// reported there, and the closers written after the ';' for them are
+	// taken as theirs, so one mistake is one finding.
+	var absorb []string
 	for i, token := range tokens {
 		if token.Type != lexer.TokenPunctuation {
+			continue
+		}
+		if token.Text == ";" {
+			absorb = nil
+			for j := len(stack) - 1; j >= 0; j-- {
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    tokenToRange(stack[j].token),
+					Message:  fmt.Sprintf("Unclosed '%s'", stack[j].char),
+					Code:     CodeUnclosedDelimiter,
+				})
+				absorb = append(absorb, pairs[stack[j].char])
+			}
+			stack = stack[:0]
 			continue
 		}
 		if _, isOpener := pairs[token.Text]; isOpener {
@@ -3048,6 +3377,10 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 		if len(stack) == 0 {
+			if len(absorb) > 0 && absorb[0] == token.Text {
+				absorb = absorb[1:]
+				continue
+			}
 			unmatched(token)
 			continue
 		}
@@ -3082,7 +3415,6 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(stack[j].token),
 					Message:  fmt.Sprintf("Unclosed '%s'", stack[j].char),
-					Source:   "ssl-lsp",
 					Code:     CodeUnclosedDelimiter,
 				})
 			}
@@ -3098,7 +3430,6 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  fmt.Sprintf("Expected '%s' but found '%s'", pairs[top.char], token.Text),
-			Source:   "ssl-lsp",
 			Code:     CodeMismatchedDelimiter,
 		})
 		stack = stack[:len(stack)-1]
@@ -3117,7 +3448,6 @@ func checkUnmatchedDelimiters(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(item.token),
 			Message:  fmt.Sprintf("Unclosed '%s'", item.char),
-			Source:   "ssl-lsp",
 			Code:     CodeUnclosedDelimiter,
 		})
 	}
@@ -3168,8 +3498,28 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 	type stackItem struct {
 		keyword string
 		token   lexer.Token
+		last    bool // an :IF whose :ELSE, or a :BEGINCASE whose :OTHERWISE, has come
 	}
 	var stack []stackItem
+	stray := func(token lexer.Token, msg string) {
+		diagnostics = append(diagnostics, Diagnostic{Severity: SeverityError, Range: tokenToRange(token), Message: msg, Code: CodeStrayBlockKeyword})
+	}
+	type nestedProc struct {
+		token, around lexer.Token
+		kind          string
+	}
+	var nested []nestedProc
+	// A middle clause whose block is open under another: stray when that
+	// one closes as it should, so the clause stands inside it (the SSL
+	// runner: "Unsupported directive :ELSE"); a crossed pair otherwise,
+	// which the end-keyword recovery reports.
+	type inside struct {
+		token   lexer.Token
+		keyword string
+		inner   stackItem
+	}
+	var insides []inside
+	closed := map[int]bool{} // blocks closed by their own end, by offset
 
 	for _, token := range tokens {
 		if token.Type == lexer.TokenKeyword {
@@ -3187,8 +3537,31 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 			}
 
 			if _, isStart := blockPairs[normalized]; isStart {
+				// Procedures do not nest, in a procedure or in a block (the
+				// SSL runner: "Unsupported directive :PROCEDURE"); in an
+				// inline-code body one is text.
+				// When the block around it is never closed, that is the
+				// finding (unclosed_block), and this one is not reported.
+				if normalized == "PROCEDURE" && !slices.ContainsFunc(stack, func(s stackItem) bool { return s.keyword == "BEGININLINECODE" }) {
+					if i := slices.IndexFunc(stack, func(s stackItem) bool { return s.keyword != "REGION" }); i >= 0 {
+						nested = append(nested, nestedProc{token, stack[len(stack)-1].token, stack[len(stack)-1].keyword})
+					}
+				}
 				stack = append(stack, stackItem{keyword: normalized, token: token})
 			} else if owner, isMiddle := middleKeywordOwner[normalized]; isMiddle {
+				// :OTHERWISE is a :BEGINCASE's last clause (the SSL runner:
+				// "Unexpected :OTHERWISE after :EXITCASE", and so for :CASE),
+				// and :ELSE an :IF's ("Unsupported directive :ELSE" for a
+				// second).
+				if (owner == "BEGINCASE" || owner == "IF") && len(stack) > 0 && stack[len(stack)-1].keyword == owner {
+					top := &stack[len(stack)-1]
+					if top.last {
+						lastClause := map[string]string{"BEGINCASE": "OTHERWISE", "IF": "ELSE"}[owner]
+						stray(token, fmt.Sprintf("':%s' follows this block's ':%s', which must be its last clause", normalized, lastClause))
+						continue
+					}
+					top.last = normalized == "OTHERWISE" || normalized == "ELSE"
+				}
 				// A middle clause keyword needs its block open somewhere
 				// in the current procedure (or inline-code unit). An
 				// owner deeper in the stack is a pairing problem the
@@ -3199,6 +3572,9 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 					k := stack[i].keyword
 					if k == owner {
 						inBlock = true
+						if j := slices.IndexFunc(stack[i+1:], func(s stackItem) bool { return s.keyword != "REGION" }); j >= 0 {
+							insides = append(insides, inside{token, normalized, stack[i+1+j]})
+						}
 						break
 					}
 					if k == "PROCEDURE" || k == "BEGININLINECODE" {
@@ -3206,13 +3582,7 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 					}
 				}
 				if !inBlock {
-					diagnostics = append(diagnostics, Diagnostic{
-						Severity: SeverityError,
-						Range:    tokenToRange(token),
-						Message:  fmt.Sprintf("':%s' is outside any ':%s' block", normalized, owner),
-						Source:   "ssl-lsp",
-						Code:     CodeStrayBlockKeyword,
-					})
+					stray(token, fmt.Sprintf("':%s' is outside any ':%s' block", normalized, owner))
 				}
 			} else if validStarts, isEnd := endToStart[normalized]; isEnd {
 				silent := normalized == "ENDFOR"
@@ -3224,18 +3594,18 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("Unexpected ':%s' without matching block start", normalized),
-						Source:   "ssl-lsp",
 						Code:     CodeUnmatchedBlockEnd,
 					})
 				} else {
 					top := stack[len(stack)-1]
-					if contains(validStarts, top.keyword) {
+					if slices.Contains(validStarts, top.keyword) {
+						closed[top.token.Offset] = true
 						stack = stack[:len(stack)-1]
 					} else {
 						// Try to find a matching opener further down the stack
 						found := false
 						for i := len(stack) - 1; i >= 0; i-- {
-							if contains(validStarts, stack[i].keyword) {
+							if slices.Contains(validStarts, stack[i].keyword) {
 								// Report missing closers for items above
 								for j := len(stack) - 1; j > i; j-- {
 									unclosed := stack[j]
@@ -3244,7 +3614,6 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 										Severity: SeverityError,
 										Range:    tokenToRange(unclosed.token),
 										Message:  fmt.Sprintf("Unclosed ':%s' - expected ':%s'", unclosed.keyword, expectedEnd),
-										Source:   "ssl-lsp",
 										Code:     CodeUnclosedBlock,
 									})
 								}
@@ -3265,7 +3634,6 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 								Severity: SeverityError,
 								Range:    tokenToRange(token),
 								Message:  fmt.Sprintf("Unexpected ':%s' without matching block start", normalized),
-								Source:   "ssl-lsp",
 								Code:     CodeUnmatchedBlockEnd,
 							})
 						default:
@@ -3273,7 +3641,6 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 								Severity: SeverityError,
 								Range:    tokenToRange(token),
 								Message:  fmt.Sprintf("':%s' does not match ':%s'", normalized, top.keyword),
-								Source:   "ssl-lsp",
 								Code:     CodeMismatchedBlockEnd,
 							})
 						}
@@ -3289,6 +3656,17 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 		return diagnostics
 	}
 
+	for _, in := range insides {
+		if closed[in.inner.token.Offset] {
+			stray(in.token, fmt.Sprintf("':%s' stands inside ':%s', which closes before the block it belongs to: move it out of that block", in.keyword, in.inner.keyword))
+		}
+	}
+	for _, n := range nested {
+		if !slices.ContainsFunc(stack, func(s stackItem) bool { return s.token.Offset == n.around.Offset }) {
+			stray(n.token, fmt.Sprintf("':PROCEDURE' stands inside ':%s', and procedures do not nest: close it first", n.kind))
+		}
+	}
+
 	// Report any remaining unclosed blocks
 	for _, item := range stack {
 		expectedEnd := blockPairs[item.keyword][0]
@@ -3296,7 +3674,6 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(item.token),
 			Message:  fmt.Sprintf("Unclosed ':%s' - expected ':%s'", item.keyword, expectedEnd),
-			Source:   "ssl-lsp",
 			Code:     CodeUnclosedBlock,
 		})
 	}
@@ -3356,7 +3733,6 @@ func checkBlockDepth(ast *parser.Node, maxDepth int) []Diagnostic {
 						End:   Position{Line: line, Character: 0},
 					},
 					Message: fmt.Sprintf("Block nesting depth (%d) exceeds maximum (%d)", childDepth, maxDepth),
-					Source:  "ssl-lsp",
 					Code:    CodeMaxBlockDepth,
 				})
 			}
@@ -3408,7 +3784,6 @@ func checkHungarianNotation(variables []parser.VariableInfo, prefixes []string) 
 				End:   Position{Line: variable.Line - 1, Character: variable.Column - 1 + len(variable.Name)},
 			},
 			Message: fmt.Sprintf("Variable '%s' should use a Hungarian notation prefix (%s)", variable.Name, validPrefixes),
-			Source:  "ssl-lsp",
 			Code:    CodeHungarianNotation,
 		})
 	}
@@ -3473,15 +3848,6 @@ func isUnqualifiedStringTarget(tokens []lexer.Token, idx int) bool {
 	return !strings.Contains(tokens[arg].Text, ".")
 }
 
-func tokenInProcedureRange(token lexer.Token, procedures []parser.ProcedureInfo) bool {
-	for _, proc := range procedures {
-		if token.Line >= proc.StartLine && token.Line <= proc.EndLine {
-			return true
-		}
-	}
-	return false
-}
-
 func tokenInClassRange(token lexer.Token, classToken *lexer.Token) bool {
 	if classToken == nil {
 		return false
@@ -3507,36 +3873,47 @@ func isDeclarationIdentifier(tokens []lexer.Token, idx int) bool {
 	}
 }
 
-func isFirstSignificantStatementKeyword(tokens []lexer.Token, keyword string) bool {
-	startOfStatement := true
+// keptOnDirectiveValue are the codes that may speak of a builder
+// directive's value: the data source's own rules and what breaks the
+// statement.
+var keptOnDirectiveValue = map[string]bool{
+	CodeInvariantDateColumnsQuoted: true, CodeNullAsBlankValue: true, CodeBuilderDirectiveLeftInSQL: true,
+	CodeMissingSemicolon: true, CodeUnterminatedString: true, CodeUnclosedDelimiter: true,
+}
 
-	for _, token := range tokens {
-		if token.Type == lexer.TokenWhitespace {
+// directiveValues lists the ranges of the values of the builder
+// directives (`:DSN`, `:TABLENAME`, `:NULLASBLANK`,
+// `:INVARIANTDATECOLUMNS`) in a header's tokens: from after `:=` to the
+// statement's `;`, or the next header statement.
+func directiveValues(tokens []lexer.Token) []Range {
+	var out []Range
+	for i := range tokens {
+		if !headerKeywordAt(tokens, i) || strings.EqualFold(strings.TrimPrefix(tokens[i].Text, ":"), "PARAMETERS") || tokens[i].Text == ":" && strings.EqualFold(tokens[i+1].Text, "PARAMETERS") {
 			continue
 		}
-
-		if token.Type == lexer.TokenComment {
-			if startOfStatement {
+		var first, last *lexer.Token
+		for j := i + 1; j < len(tokens); j++ {
+			t := &tokens[j]
+			if t.Text == ";" || t.Type == lexer.TokenEOF || j > i+1 && headerKeywordAt(tokens, j) {
+				break
+			}
+			if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
 				continue
 			}
-			startOfStatement = true
-			continue
-		}
-
-		if startOfStatement {
-			if token.Type == lexer.TokenKeyword &&
-				strings.ToUpper(strings.TrimPrefix(token.Text, ":")) == keyword {
-				return true
+			if first == nil {
+				if t.Text == ":=" {
+					first = &tokens[j] // marks the value's start, after it
+					last = nil
+				}
+				continue
 			}
-			return false
+			last = t
 		}
-
-		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
-			startOfStatement = true
+		if first != nil && last != nil {
+			out = append(out, Range{Start: tokenToRange(*first).End, End: tokenToRange(*last).End})
 		}
 	}
-
-	return false
+	return out
 }
 
 // tokenToRange converts a token to a range, its end in runes like its
@@ -3563,16 +3940,6 @@ func tokenToRange(token lexer.Token) Range {
 	}
 }
 
-// contains checks if a string slice contains a value.
-func contains(slice []string, val string) bool {
-	for _, s := range slice {
-		if s == val {
-			return true
-		}
-	}
-	return false
-}
-
 // checkMissingExitCase checks that every :CASE and :OTHERWISE block ends with :EXITCASE.
 // The source guide recommends this unless multi-match CASE behavior is intentional.
 func checkMissingExitCase(tokens []lexer.Token) []Diagnostic {
@@ -3592,7 +3959,6 @@ func checkMissingExitCase(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityWarning,
 				Range:    tokenToRange(*caseToken),
 				Message:  fmt.Sprintf("':%s' block should end with ':EXITCASE;'", strings.ToUpper(strings.TrimPrefix(caseToken.Text, ":"))),
-				Source:   "ssl-lsp",
 				Code:     CodePreferExitCase,
 			})
 		}
@@ -3700,13 +4066,12 @@ func checkExitCaseLastInBranch(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     CodeExitCaseLastInBranch,
 		})
 	}
 
 	statementStart := true
-	for i := range tokens {
+	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		switch token.Type {
 		case lexer.TokenWhitespace, lexer.TokenComment:
@@ -3714,6 +4079,10 @@ func checkExitCaseLastInBranch(tokens []lexer.Token) []Diagnostic {
 		case lexer.TokenEOF:
 			// The end of the text is not a statement: while the block is
 			// being typed the file ends directly after `:EXITCASE;`.
+			continue
+		}
+		if isRegionKeyword(token) && statementStart {
+			i = regionEnd(tokens, i) // text, no statement
 			continue
 		}
 		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
@@ -3734,7 +4103,7 @@ func checkExitCaseLastInBranch(tokens []lexer.Token) []Diagnostic {
 		// A statement after a direct :EXITCASE, before the branch ends.
 		if n := len(stack); n > 0 && stack[n-1].isCase && stack[n-1].exited {
 			switch normalized {
-			case "CASE", "OTHERWISE", "ENDCASE":
+			case "CASE", "OTHERWISE", "ENDCASE", "PROCEDURE", "ENDPROC":
 			default:
 				if !stack[n-1].reportedTail {
 					stack[n-1].reportedTail = true
@@ -3744,6 +4113,9 @@ func checkExitCaseLastInBranch(tokens []lexer.Token) []Diagnostic {
 		}
 
 		switch normalized {
+		case "PROCEDURE", "ENDPROC":
+			// Ends every block left open before it (unclosed_block's).
+			stack = stack[:0]
 		case "BEGINCASE":
 			stack = append(stack, frame{isCase: true})
 		case "IF", "WHILE", "FOR", "TRY":
@@ -3807,7 +4179,6 @@ func checkMissingOtherwise(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityHint,
 					Range:    tokenToRange(*beginCaseToken),
 					Message:  "':BEGINCASE' has no ':OTHERWISE' clause; consider adding one for default handling",
-					Source:   "ssl-lsp",
 					Code:     CodeMissingOtherwise,
 				})
 			}
@@ -3836,8 +4207,19 @@ func operandEnd(t lexer.Token) bool {
 		return strings.HasPrefix(t.Text, ".") || strings.EqualFold(t.Text, "NIL")
 	case lexer.TokenPunctuation:
 		return t.Text == ")" || t.Text == "]" || t.Text == "}"
+	case lexer.TokenOperator:
+		return t.Text == "++" || t.Text == "--" // `n++ AND b`
+	case lexer.TokenUnknown:
+		// A member written with a dot (`o.p AND b`), dot_property_access's.
+		return len(t.Text) > 1 && t.Text[0] == '.' && extractIdentifier(t.Text[1:]) == t.Text[1:]
 	}
 	return false
+}
+
+// isValueKeyword reports whether a keyword token is a value: .T., .F. or
+// NIL, which the lexer gives as keywords.
+func isValueKeyword(t lexer.Token) bool {
+	return t.Type == lexer.TokenKeyword && (strings.HasPrefix(t.Text, ".") || strings.EqualFold(t.Text, "NIL"))
 }
 
 // operandStart reports whether a token can begin an operand expression —
@@ -3847,7 +4229,7 @@ func operandStart(t lexer.Token) bool {
 	case lexer.TokenIdentifier, lexer.TokenNumber, lexer.TokenString, lexer.TokenCodeBlock:
 		return true
 	case lexer.TokenKeyword:
-		return strings.HasPrefix(t.Text, ".") || strings.EqualFold(t.Text, "NIL")
+		return isValueKeyword(t)
 	case lexer.TokenPunctuation:
 		return t.Text == "(" || t.Text == "{"
 	case lexer.TokenOperator:
@@ -3874,6 +4256,9 @@ func checkBareLogicalOperators(tokens []lexer.Token) []Diagnostic {
 		"NOT": ".NOT.",
 	}
 
+	// The bare words already taken for operators, by index: `bB AND NOT
+	// bC` has two mistakes, and the AND before the NOT is no operand.
+	flagged := map[int]bool{}
 	for i, token := range tokens {
 		// Only check identifiers - the lexer tokenizes bare AND/OR/NOT as identifiers
 		if token.Type != lexer.TokenIdentifier {
@@ -3906,21 +4291,25 @@ func checkBareLogicalOperators(tokens []lexer.Token) []Diagnostic {
 		if upper == "NOT" {
 			// Prefix position: an operand follows and no operand precedes
 			// (`x Not y` is not a NOT expression; `Not := 1` has no operand).
-			operatorPosition = nextIdx >= 0 && operandStart(next) && !(prevIdx >= 0 && operandEnd(prev))
+			operatorPosition = nextIdx >= 0 && notOperandStart(tokens, next) && !(prevIdx >= 0 && operandEnd(prev) && !flagged[prevIdx])
 		} else {
-			// Infix position: operands on both sides.
+			// Infix position: operands on both sides. `o.N`, which
+			// dot_property_access reports, is an operand too (operandEnd):
+			// the bare word after it is the next mistake, not a name. A `[` after
+			// the word lexes as a subscript, but between two operands it
+			// opens the right one (`s AND [b]`, a bracket string).
 			operatorPosition = prevIdx >= 0 && operandEnd(prev) &&
 				nextIdx >= 0 && operandStart(next)
 		}
 		if !operatorPosition {
 			continue
 		}
+		flagged[i] = true
 
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityError,
 			Range:    tokenToRange(token),
 			Message:  fmt.Sprintf("Use '%s' instead of '%s' for logical operations in SSL", correct, token.Text),
-			Source:   "ssl-lsp",
 			Code:     CodeBareLogicalOperator,
 		})
 	}
@@ -3962,7 +4351,6 @@ func checkInvalidOperatorSequences(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  fmt.Sprintf("SSL uses '%s' instead of '%s'", suggestion, token.Text),
-					Source:   "ssl-lsp",
 					Code:     CodeInvalidOperatorSequence,
 				})
 				continue
@@ -3972,7 +4360,6 @@ func checkInvalidOperatorSequences(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  fmt.Sprintf("'%s' is not a valid SSL operator", token.Text),
-					Source:   "ssl-lsp",
 					Code:     CodeInvalidOperatorSequence,
 				})
 				continue
@@ -3997,7 +4384,6 @@ func checkInvalidOperatorSequences(tokens []lexer.Token) []Diagnostic {
 								End:   Position{Line: next.Line - 1, Character: next.Column - 1 + next.RuneLen()},
 							},
 							Message: fmt.Sprintf("%s. Use '%s' instead", fix.description, fix.suggestion),
-							Source:  "ssl-lsp",
 							Code:    CodeInvalidOperatorSequence,
 						})
 						break
@@ -4037,7 +4423,6 @@ func checkIncludeQuotedTarget(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(tokens[j]),
 			Message:  fmt.Sprintf("':INCLUDE' target must be an identifier, not a string: write ':INCLUDE %s;'", target),
-			Source:   "ssl-lsp",
 			Code:     CodeIncludeQuotedTarget,
 		})
 	}
@@ -4082,6 +4467,9 @@ func checkIncludePlacement(tokens []lexer.Token) []Diagnostic {
 			}
 			continue
 		}
+		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
+			continue // an empty statement is none
+		}
 
 		startOfStatement = false
 
@@ -4094,7 +4482,6 @@ func checkIncludePlacement(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityWarning,
 						Range:    tokenToRange(token),
 						Message:  "':INCLUDE' inside a procedure body is not supported",
-						Source:   "ssl-lsp",
 						Code:     CodeIncludeInProcedure,
 					})
 				} else if seenNonPreambleStatement {
@@ -4102,7 +4489,6 @@ func checkIncludePlacement(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityInfo,
 						Range:    tokenToRange(token),
 						Message:  "':INCLUDE' should appear early in the file. Recommended order: :PARAMETERS, :DEFAULT, :INCLUDE, :PUBLIC, :DECLARE",
-						Source:   "ssl-lsp",
 						Code:     CodeIncludeEarly,
 					})
 				}
@@ -4183,7 +4569,9 @@ func checkDefaultOnDeclareLine(tokens []lexer.Token) []Diagnostic {
 					continue
 				}
 			}
-			if tok.Type == lexer.TokenKeyword {
+			// A statement keyword ends the list; `.T.`, `.F.` and NIL
+			// are values.
+			if tok.Type == lexer.TokenKeyword && strings.HasPrefix(tok.Text, ":") {
 				break
 			}
 			if expectName && tok.Type == lexer.TokenIdentifier {
@@ -4207,28 +4595,59 @@ func checkDefaultOnDeclareLine(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(t),
 				Message:  "':DEFAULT' cannot initialize a ':DECLARE' list - ':DECLARE' takes only names, so this does not compile; give the variable its value with an assignment on the next line",
-				Source:   "ssl-lsp",
 				Code:     CodeDefaultOnDeclareLine,
 			})
 			continue
 		}
-		targetIdx := nextSignificantTokenIndex(tokens, i+1)
-		if targetIdx < 0 || tokens[targetIdx].Type != lexer.TokenIdentifier {
-			continue
+		for _, targetIdx := range defaultTargets(tokens, i) {
+			if params[scopeOf[i]][strings.ToUpper(tokens[targetIdx].Text)] {
+				continue
+			}
+			diagnostics = append(diagnostics, Diagnostic{
+				Severity: SeverityError,
+				Range:    tokenToRange(tokens[targetIdx]),
+				Message:  fmt.Sprintf("':DEFAULT' target '%s' is not a ':PARAMETERS' name here - ':DEFAULT' only supplies a fallback for a parameter; give a ':DECLARE'd variable its value with an assignment", tokens[targetIdx].Text),
+				Code:     CodeDefaultOnDeclareLine,
+			})
 		}
-		if params[scopeOf[i]][strings.ToUpper(tokens[targetIdx].Text)] {
-			continue
-		}
-		diagnostics = append(diagnostics, Diagnostic{
-			Severity: SeverityError,
-			Range:    tokenToRange(tokens[targetIdx]),
-			Message:  fmt.Sprintf("':DEFAULT' target '%s' is not a ':PARAMETERS' name here - ':DEFAULT' only supplies a fallback for a parameter; give a ':DECLARE'd variable its value with an assignment", tokens[targetIdx].Text),
-			Source:   "ssl-lsp",
-			Code:     CodeDefaultOnDeclareLine,
-		})
 	}
 
 	return diagnostics
+}
+
+// defaultTargets returns the token index of each name a :DEFAULT at
+// tokens[kw] defaults: the first name, and the one after every second
+// comma outside brackets (`:DEFAULT nA, 1, nB, 2;`).
+func defaultTargets(tokens []lexer.Token, kw int) []int {
+	var targets []int
+	expectName, commas, depth := true, 0, 0
+	for j := kw + 1; j < len(tokens); j++ {
+		t := tokens[j]
+		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
+			continue
+		}
+		if t.Type == lexer.TokenEOF || t.Type == lexer.TokenKeyword && !isValueKeyword(t) || depth == 0 && t.Type == lexer.TokenPunctuation && t.Text == ";" {
+			break
+		}
+		if expectName {
+			if t.Type != lexer.TokenIdentifier {
+				break
+			}
+			targets = append(targets, j)
+			expectName = false
+			continue
+		}
+		switch {
+		case isOpenParen(t):
+			depth++
+		case isCloseParen(t) && depth > 0:
+			depth--
+		case depth == 0 && t.Type == lexer.TokenPunctuation && t.Text == ",":
+			commas++
+			expectName = commas%2 == 0
+		}
+	}
+	return targets
 }
 
 // unterminatedDeclareBefore returns the index of the :DECLARE keyword whose
@@ -4278,7 +4697,6 @@ func checkDeclareInitializer(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "':" + keyword + "' accepts only a comma-separated list of variable names - assign the value in a separate statement",
-				Source:   "ssl-lsp",
 				Code:     CodeDeclareInitializer,
 			})
 		}
@@ -4344,7 +4762,6 @@ func checkRaiseErrorInCatch(tokens []lexer.Token, calls []parser.CallSite) []Dia
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[idx]),
 			Message:  "'RaiseError' inside ':CATCH' - the error handler should not raise; move the raise into the ':TRY' block it belongs to",
-			Source:   "ssl-lsp",
 			Code:     CodeRaiseErrorInCatch,
 		})
 	}
@@ -4380,8 +4797,7 @@ func checkExecFunctionClassTargets(tokens []lexer.Token, classTargets []string) 
 			Range:    site.Range,
 			Message: fmt.Sprintf("'ExecFunction' cannot run '%s' - the target is a class file, which has no script entry point (and class methods are not invokable this way). Instantiate with CreateUdObject and call the method on the instance.",
 				site.Raw),
-			Source: "ssl-lsp",
-			Code:   CodeExecFunctionClassTarget,
+			Code: CodeExecFunctionClassTarget,
 		})
 	}
 	return diagnostics
@@ -4417,7 +4833,8 @@ func checkParameterPlacement(tokens []lexer.Token) []Diagnostic {
 		}
 	}
 
-	for _, token := range tokens {
+	for i := 0; i < len(tokens); i++ {
+		token := tokens[i]
 		if token.Type == lexer.TokenWhitespace {
 			continue
 		}
@@ -4439,6 +4856,15 @@ func checkParameterPlacement(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 
+		if isRegionKeyword(token) {
+			i = regionEnd(tokens, i) // text, no statement
+			continue
+		}
+		// An empty statement (`:ENDPROC;;`) is none: the SSL runner runs
+		// the procedure after it, :PARAMETERS first.
+		if token.Type == lexer.TokenPunctuation && token.Text == ";" {
+			continue
+		}
 		startOfStatement = false
 
 		if token.Type != lexer.TokenKeyword {
@@ -4468,7 +4894,6 @@ func checkParameterPlacement(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("':PARAMETERS' must appear immediately after ':%s'", top.kind),
-						Source:   "ssl-lsp",
 						Code:     CodeParametersFirst,
 					})
 				}
@@ -4478,7 +4903,6 @@ func checkParameterPlacement(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "Script-level ':PARAMETERS' must appear before top-level statements (leading ':PROCEDURE' blocks are allowed)",
-					Source:   "ssl-lsp",
 					Code:     CodeParametersFirst,
 				})
 			} else {
@@ -4522,6 +4946,10 @@ func checkDefaultPlacement(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 
+		if startOfStatement && isRegionKeyword(token) {
+			i = regionEnd(tokens, i) // text, no statement
+			continue
+		}
 		if startOfStatement {
 			startOfStatement = false
 
@@ -4536,7 +4964,6 @@ func checkDefaultPlacement(tokens []lexer.Token) []Diagnostic {
 							Severity: SeverityError,
 							Range:    tokenToRange(token),
 							Message:  "':DEFAULT' must appear immediately after ':PARAMETERS'",
-							Source:   "ssl-lsp",
 							Code:     CodeDefaultAfterParameters,
 						})
 					}
@@ -4585,7 +5012,6 @@ func checkInheritQualifiedName(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(*t),
 					Message:  quotedInheritMessage(t.Text),
-					Source:   "ssl-lsp",
 					Code:     CodeInheritQualifiedName,
 				})
 				break
@@ -4622,7 +5048,6 @@ func checkInheritQualifiedName(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    r,
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     CodeInheritQualifiedName,
 		})
 	}
@@ -4686,7 +5111,6 @@ func checkInlineCodeNaming(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "':BEGININLINECODE' requires a name (identifier or quoted string)",
-				Source:   "ssl-lsp",
 				Code:     CodeInlineCodeNaming,
 			})
 			continue
@@ -4698,18 +5122,26 @@ func checkInlineCodeNaming(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "':BEGININLINECODE' requires a name (identifier or quoted string)",
-				Source:   "ssl-lsp",
 				Code:     CodeInlineCodeNaming,
 			})
 			continue
 		}
 
-		if next.Type != lexer.TokenIdentifier && next.Type != lexer.TokenString {
+		// The compiler takes a name in double or single quotes, not in
+		// brackets, and not an empty one (the SSL runner: no inline code).
+		switch {
+		case next.Type != lexer.TokenIdentifier && (next.Type != lexer.TokenString || strings.HasPrefix(next.Text, "[")):
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(next),
 				Message:  "':BEGININLINECODE' name must be an identifier or quoted string",
-				Source:   "ssl-lsp",
+				Code:     CodeInlineCodeNaming,
+			})
+		case next.Type == lexer.TokenString && literalContent(next) == "":
+			diagnostics = append(diagnostics, Diagnostic{
+				Severity: SeverityError,
+				Range:    tokenToRange(next),
+				Message:  "':BEGININLINECODE' name must not be empty",
 				Code:     CodeInlineCodeNaming,
 			})
 		}
@@ -4752,7 +5184,6 @@ func checkBeginCaseHasCase(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(state.token),
 					Message:  "':BEGINCASE' requires at least one ':CASE' block",
-					Source:   "ssl-lsp",
 					Code:     CodeBeginCaseRequiresCase,
 				})
 			}
@@ -4812,6 +5243,10 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 
 		normalized := strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
 		switch normalized {
+		case "PROCEDURE", "ENDPROC":
+			// Ends every :TRY left open before it (unclosed_block's),
+			// so a clause after it is no clause of that one.
+			stack = stack[:0]
 		case "TRY":
 			markStatement()
 			stack = append(stack, tryState{token: token})
@@ -4819,12 +5254,12 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 			if len(stack) == 0 {
 				continue
 			}
-			if !stack[len(stack)-1].bodyHasStatements {
+			// Once per :TRY, at its first handler clause.
+			if top := stack[len(stack)-1]; !top.bodyHasStatements && !top.hasCatch && !top.hasFinally {
 				diagnostics = append(diagnostics, Diagnostic{
 					Severity: SeverityError,
 					Range:    tokenToRange(stack[len(stack)-1].token),
 					Message:  "':TRY' requires at least one statement before ':CATCH' or ':FINALLY'",
-					Source:   "ssl-lsp",
 					Code:     CodeTryStructure,
 				})
 			}
@@ -4833,7 +5268,6 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':CATCH' must appear before ':FINALLY' in a ':TRY' block",
-					Source:   "ssl-lsp",
 					Code:     CodeCatchOrderBeforeFinally,
 				})
 				continue
@@ -4843,7 +5277,6 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "Only one ':CATCH' block is allowed per ':TRY'",
-					Source:   "ssl-lsp",
 					Code:     CodeSingleCatch,
 				})
 				continue
@@ -4854,12 +5287,12 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 			if len(stack) == 0 {
 				continue
 			}
-			if !stack[len(stack)-1].bodyHasStatements {
+			// Once per :TRY, at its first handler clause.
+			if top := stack[len(stack)-1]; !top.bodyHasStatements && !top.hasCatch && !top.hasFinally {
 				diagnostics = append(diagnostics, Diagnostic{
 					Severity: SeverityError,
 					Range:    tokenToRange(stack[len(stack)-1].token),
 					Message:  "':TRY' requires at least one statement before ':CATCH' or ':FINALLY'",
-					Source:   "ssl-lsp",
 					Code:     CodeTryStructure,
 				})
 			}
@@ -4868,7 +5301,6 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "Only one ':FINALLY' block is allowed per ':TRY'",
-					Source:   "ssl-lsp",
 					Code:     CodeSingleFinally,
 				})
 				stack[len(stack)-1].inExtraFinally = true
@@ -4888,7 +5320,6 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(state.token),
 					Message:  "':TRY' requires at least one ':CATCH' or ':FINALLY' block",
-					Source:   "ssl-lsp",
 					Code:     CodeTryRequiresHandler,
 				})
 			}
@@ -4901,7 +5332,6 @@ func checkTryStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(state.finallyToken),
 					Message:  "':FINALLY' must contain at least one statement",
-					Source:   "ssl-lsp",
 					Code:     CodeFinallyEmpty,
 				})
 			}
@@ -4941,7 +5371,6 @@ func checkErrorHandlerStructure(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "':ERROR' must contain at least one statement before ':RESUME' or the end of the current scope",
-				Source:   "ssl-lsp",
 				Code:     CodeErrorHandlerStructure,
 			})
 			continue
@@ -4961,7 +5390,6 @@ func checkErrorHandlerStructure(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "':ERROR' must contain at least one statement before ':RESUME' or the end of the current scope",
-				Source:   "ssl-lsp",
 				Code:     CodeErrorHandlerStructure,
 			})
 		}
@@ -5002,7 +5430,6 @@ func checkErrorHandlerPlacement(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(tokens[idx]),
 					Message:  "':RESUME' without an ':ERROR' handler in the same procedure does not compile",
-					Source:   "ssl-lsp",
 					Code:     CodeErrorHandlerStructure,
 				})
 			}
@@ -5054,7 +5481,6 @@ func checkErrorHandlerPlacement(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(t),
 					Message:  "':ERROR' protects only the statements before it in the procedure; placed first it protects nothing. Move it to the end of the procedure",
-					Source:   "ssl-lsp",
 					Code:     CodeErrorHandlerStructure,
 				})
 			}
@@ -5111,7 +5537,6 @@ func checkCatchClauseForm(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    rng,
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     CodeCatchClauseForm,
 		})
 	}
@@ -5163,6 +5588,10 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 
 		normalized := strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
 		switch normalized {
+		case "PROCEDURE", "ENDPROC":
+			// A block left open ends with its procedure: unclosed_block
+			// says so once, and what follows is in none of it.
+			tryStack, loopStack = tryStack[:0], loopStack[:0]
 		case "TRY":
 			tryStack = append(tryStack, tryState{})
 		case "CATCH":
@@ -5193,7 +5622,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':EXITFOR' inside a ':FINALLY' block is a compile-time error",
-					Source:   "ssl-lsp",
 					Code:     CodeExitForInFinally,
 				})
 			}
@@ -5202,7 +5630,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':EXITFOR' must be inside a ':FOR' loop",
-					Source:   "ssl-lsp",
 					Code:     CodeExitForOutsideLoop,
 				})
 			}
@@ -5212,7 +5639,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':EXITWHILE' inside a ':FINALLY' block is a compile-time error",
-					Source:   "ssl-lsp",
 					Code:     CodeExitWhileInFinally,
 				})
 			}
@@ -5221,7 +5647,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':EXITWHILE' must be inside a ':WHILE' loop",
-					Source:   "ssl-lsp",
 					Code:     CodeExitWhileOutsideLoop,
 				})
 			}
@@ -5231,7 +5656,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':LOOP' inside a ':FINALLY' block is a compile-time error",
-					Source:   "ssl-lsp",
 					Code:     CodeLoopInFinally,
 				})
 			}
@@ -5240,7 +5664,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':LOOP' must be inside a ':WHILE' or ':FOR' loop",
-					Source:   "ssl-lsp",
 					Code:     CodeLoopOutsideLoop,
 				})
 			}
@@ -5250,7 +5673,6 @@ func checkLoopAndFinallyControl(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "':RETURN' inside a ':FINALLY' block is a compile-time error",
-					Source:   "ssl-lsp",
 					Code:     CodeReturnInFinally,
 				})
 			}
@@ -5285,7 +5707,6 @@ func checkDeprecatedKeywords(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityWarning,
 				Range:    tokenToRange(token),
 				Message:  message,
-				Source:   "ssl-lsp",
 				Code:     CodeDeprecatedKeyword,
 			})
 		}
@@ -5309,7 +5730,6 @@ func checkNotPreferredOperators(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  "Use '!=' instead of '#' for inequality",
-				Source:   "ssl-lsp",
 				Code:     CodeNotPreferredOperator,
 			})
 		case "<>":
@@ -5317,7 +5737,6 @@ func checkNotPreferredOperators(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  "Use '!=' instead of '<>' for inequality",
-				Source:   "ssl-lsp",
 				Code:     CodeNotPreferredOperator,
 			})
 		}
@@ -5355,7 +5774,6 @@ func checkScientificNotation(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(tokens[i]),
 					Message:  fmt.Sprintf("SSL scientific notation requires a decimal point: use '%s.0%s' instead of '%s%s'", num, suggested, num, next.Text),
-					Source:   "ssl-lsp",
 					Code:     CodeScientificNotation,
 				})
 			}
@@ -5374,7 +5792,6 @@ func checkScientificNotation(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(tokens[i]),
 						Message:  fmt.Sprintf("SSL scientific notation requires a decimal point: use '%s.0%s%s%s' instead of '%s%s%s...'", num, next.Text, suggestedSign, suggestedExp, num, next.Text, afterE.Text),
-						Source:   "ssl-lsp",
 						Code:     CodeScientificNotation,
 					})
 				}
@@ -5388,7 +5805,6 @@ func checkScientificNotation(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(tokens[i]),
 				Message:  fmt.Sprintf("SSL scientific notation requires a digit before the decimal point: use '0%s%s' instead of '%s%s'", num, next.Text, num, next.Text),
-				Source:   "ssl-lsp",
 				Code:     CodeScientificNotation,
 			})
 		}
@@ -5397,9 +5813,11 @@ func checkScientificNotation(tokens []lexer.Token) []Diagnostic {
 	return diagnostics
 }
 
-// checkLiteralTypeSafety reports type-safety gotchas from the style guide using
-// conservative local type inference.
-func checkLiteralTypeSafety(tokens []lexer.Token, typeInfo map[string]string) []Diagnostic {
+// checkLiteralTypeSafety reports the comparisons the style guide warns of:
+// '=' on a string, and NIL compared with a default value. The operand types
+// of arithmetic are judged on the expression tree (nil_in_operations,
+// mixed_type_operator, arithmetic_type_mismatch).
+func checkLiteralTypeSafety(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	for i := 0; i < len(tokens); i++ {
@@ -5424,7 +5842,6 @@ func checkLiteralTypeSafety(tokens []lexer.Token, typeInfo map[string]string) []
 					Severity: SeverityInfo,
 					Range:    tokenToRange(token),
 					Message:  "NIL is not the same as empty string, zero, or .F. Declared variables initialize to empty string, not NIL",
-					Source:   "ssl-lsp",
 					Code:     CodeNilNotEmptyString,
 				})
 				continue
@@ -5434,7 +5851,6 @@ func checkLiteralTypeSafety(tokens []lexer.Token, typeInfo map[string]string) []
 					Severity: SeverityInfo,
 					Range:    tokenToRange(token),
 					Message:  "For strings, '=' does prefix matching. Use '==' for exact string comparisons",
-					Source:   "ssl-lsp",
 					Code:     CodeEqualsVsStrictEquals,
 				})
 			}
@@ -5444,16 +5860,9 @@ func checkLiteralTypeSafety(tokens []lexer.Token, typeInfo map[string]string) []
 					Severity: SeverityInfo,
 					Range:    tokenToRange(token),
 					Message:  "NIL is not the same as empty string, zero, or .F. Declared variables initialize to empty string, not NIL",
-					Source:   "ssl-lsp",
 					Code:     CodeNilNotEmptyString,
 				})
 			}
-		case "+", "-", "*", "/":
-			// Operand types of arithmetic and concatenation are judged on
-			// the expression tree: nil_in_operations (checkNilInOperations),
-			// mixed_type_operator (checkMixedTypePlus) and
-			// arithmetic_type_mismatch (checkOperatorOperandTypes).
-			continue
 		}
 	}
 
@@ -5471,15 +5880,6 @@ func isNilLiteral(token lexer.Token) bool {
 
 	canonical, ok := constants.CanonicalSSLLiteral(token.Text)
 	return ok && canonical == "NIL"
-}
-
-func isBooleanLiteral(token lexer.Token) bool {
-	if token.Type != lexer.TokenKeyword {
-		return false
-	}
-
-	canonical, ok := constants.CanonicalSSLLiteral(token.Text)
-	return ok && (canonical == ".T." || canonical == ".F.")
 }
 
 func isEmptyStringLiteral(token lexer.Token) bool {
@@ -5514,58 +5914,6 @@ func isFalseLiteral(token lexer.Token) bool {
 
 func isDefaultValueLiteral(token lexer.Token) bool {
 	return isEmptyStringLiteral(token) || isZeroNumberLiteral(token) || isFalseLiteral(token)
-}
-
-func buildSimpleTypeInfo(tokens []lexer.Token, variables []parser.VariableInfo) map[string]string {
-	typeInfo := make(map[string]string, len(variables))
-
-	for _, variable := range variables {
-		if inferred := inferTypeFromName(variable.Name); inferred != "" {
-			typeInfo[strings.ToLower(variable.Name)] = inferred
-		}
-	}
-
-	for i := 0; i < len(tokens); i++ {
-		if tokens[i].Type != lexer.TokenIdentifier {
-			continue
-		}
-
-		prevIdx := previousSignificantTokenIndex(tokens, i-1)
-		if prevIdx >= 0 && tokens[prevIdx].Type == lexer.TokenPunctuation && tokens[prevIdx].Text == ":" {
-			continue
-		}
-
-		assignIdx := nextSignificantTokenIndex(tokens, i+1)
-		if assignIdx < 0 || tokens[assignIdx].Type != lexer.TokenOperator || tokens[assignIdx].Text != ":=" {
-			continue
-		}
-
-		stmtEnd := -1
-		for j := assignIdx + 1; j < len(tokens); j++ {
-			if tokens[j].Type == lexer.TokenPunctuation && tokens[j].Text == ";" {
-				stmtEnd = j
-				break
-			}
-		}
-		if stmtEnd < 0 {
-			continue
-		}
-
-		exprStart := nextSignificantTokenIndex(tokens, assignIdx+1)
-		if exprStart < 0 || exprStart >= stmtEnd {
-			continue
-		}
-
-		exprEnd := expressionEnd(tokens, exprStart, -1, stmtEnd)
-		inferred := inferExpressionType(tokens, exprStart, exprEnd, typeInfo)
-		if inferred == "" || inferred == "nil" {
-			continue
-		}
-
-		typeInfo[strings.ToLower(tokens[i].Text)] = inferred
-	}
-
-	return typeInfo
 }
 
 func inferTypeFromName(name string) string {
@@ -5609,121 +5957,6 @@ func hasStrictHungarianPrefix(name, prefix string) bool {
 	return unicode.IsUpper([]rune(remainder)[0])
 }
 
-func inferExpressionType(tokens []lexer.Token, startIdx, endIdx int, typeInfo map[string]string) string {
-	if startIdx < 0 || endIdx < startIdx || endIdx >= len(tokens) {
-		return ""
-	}
-
-	startIdx = nextSignificantTokenIndex(tokens, startIdx)
-	if startIdx < 0 || startIdx > endIdx {
-		return ""
-	}
-	endIdx = previousSignificantTokenIndex(tokens, endIdx)
-	if endIdx < startIdx {
-		return ""
-	}
-
-	// Top-level operator scans must respect grouping. An operator inside
-	// `(...)`, `[...]`, or `{...}` is part of a sub-expression (function-call
-	// argument, indexed lookup, array literal) — picking it up as the
-	// expression's outer operator misclassifies the whole expression.
-	depth := 0
-	for i := startIdx; i <= endIdx; i++ {
-		token := tokens[i]
-		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
-			continue
-		}
-		if token.Type == lexer.TokenPunctuation {
-			switch token.Text {
-			case "(", "[", "{":
-				depth++
-				continue
-			case ")", "]", "}":
-				if depth > 0 {
-					depth--
-				}
-				continue
-			}
-		}
-		if depth > 0 {
-			continue
-		}
-		if token.Type == lexer.TokenOperator {
-			switch token.Text {
-			case "=", "==", "!=", "<>", "<", ">", "<=", ">=", "$", ".AND.", ".OR.", ".NOT.":
-				return "boolean"
-			}
-		}
-	}
-
-	depth = 0
-	for i := startIdx; i <= endIdx; i++ {
-		token := tokens[i]
-		if token.Type == lexer.TokenPunctuation {
-			switch token.Text {
-			case "(", "[", "{":
-				depth++
-				continue
-			case ")", "]", "}":
-				if depth > 0 {
-					depth--
-				}
-				continue
-			}
-		}
-		if depth > 0 {
-			continue
-		}
-		if token.Type != lexer.TokenOperator {
-			continue
-		}
-
-		switch token.Text {
-		case "+", "-", "*", "/":
-			leftType := inferExpressionType(tokens, startIdx, previousSignificantTokenIndex(tokens, i-1), typeInfo)
-			rightType := inferExpressionType(tokens, nextSignificantTokenIndex(tokens, i+1), endIdx, typeInfo)
-			if token.Text == "+" && (leftType == "string" || rightType == "string") {
-				return "string"
-			}
-			return "numeric"
-		}
-	}
-
-	if startIdx == endIdx {
-		return inferSimpleType(tokens, startIdx, typeInfo)
-	}
-
-	startToken := tokens[startIdx]
-	if startToken.Type == lexer.TokenPunctuation && startToken.Text == "{" {
-		if isCodeBlockLiteralStart(tokens, startIdx) {
-			return "codeblock"
-		}
-		return "array"
-	}
-
-	if startToken.Type == lexer.TokenIdentifier {
-		nextIdx := nextSignificantTokenIndex(tokens, startIdx+1)
-		if nextIdx >= 0 && nextIdx <= endIdx {
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == "(" {
-				return inferFunctionReturnType(startToken.Text)
-			}
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == "{" && constants.IsSSLClass(startToken.Text) {
-				return "object"
-			}
-			// Indexed access (arr[i]) — element type is opaque, don't classify.
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == "[" {
-				return ""
-			}
-			// Member access (Me:Foo, obj:bar) — member type is opaque.
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == ":" {
-				return ""
-			}
-		}
-	}
-
-	return inferSimpleType(tokens, startIdx, typeInfo)
-}
-
 func inferFunctionReturnType(name string) string {
 	sig, ok := constants.GetFunctionSignature(name)
 	if !ok {
@@ -5748,102 +5981,6 @@ func inferFunctionReturnType(name string) string {
 	default:
 		return ""
 	}
-}
-
-func expressionEnd(tokens []lexer.Token, startIdx, upperBound, stmtEnd int) int {
-	limit := stmtEnd
-	if upperBound >= 0 && upperBound < limit {
-		limit = upperBound
-	}
-	return previousSignificantTokenIndex(tokens, limit-1)
-}
-
-func inferSimpleType(tokens []lexer.Token, idx int, typeInfo map[string]string) string {
-	if idx < 0 || idx >= len(tokens) {
-		return ""
-	}
-
-	token := tokens[idx]
-
-	switch token.Type {
-	case lexer.TokenString:
-		return "string"
-	case lexer.TokenNumber:
-		return "numeric"
-	case lexer.TokenKeyword:
-		if isNilLiteral(token) {
-			return "nil"
-		}
-		if isBooleanLiteral(token) {
-			return "boolean"
-		}
-	case lexer.TokenIdentifier:
-		if inferred := typeInfo[strings.ToLower(token.Text)]; inferred != "" {
-			return inferred
-		}
-		if inferred := inferTypeFromName(token.Text); inferred != "" {
-			return inferred
-		}
-
-		nextIdx := nextSignificantTokenIndex(tokens, idx+1)
-		if nextIdx >= 0 {
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == "(" {
-				return inferFunctionReturnType(token.Text)
-			}
-			if tokens[nextIdx].Type == lexer.TokenPunctuation && tokens[nextIdx].Text == "{" && constants.IsSSLClass(token.Text) {
-				return "object"
-			}
-		}
-	case lexer.TokenPunctuation:
-		if token.Text == "{" && isCodeBlockLiteralStart(tokens, idx) {
-			return "codeblock"
-		}
-		if token.Text == "{" {
-			return "array"
-		}
-		if token.Text == "}" && isCodeBlockLiteralEnd(tokens, idx) {
-			return "codeblock"
-		}
-	}
-
-	return ""
-}
-
-func isCodeBlockLiteralStart(tokens []lexer.Token, idx int) bool {
-	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenPunctuation || tokens[idx].Text != "{" {
-		return false
-	}
-
-	nextIdx := nextSignificantTokenIndex(tokens, idx+1)
-	return nextIdx >= 0 && tokens[nextIdx].Type == lexer.TokenUnknown && tokens[nextIdx].Text == "|"
-}
-
-func isCodeBlockLiteralEnd(tokens []lexer.Token, idx int) bool {
-	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenPunctuation || tokens[idx].Text != "}" {
-		return false
-	}
-
-	depth := 0
-	for i := idx; i >= 0; i-- {
-		token := tokens[i]
-		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
-			continue
-		}
-
-		if token.Type == lexer.TokenPunctuation {
-			switch token.Text {
-			case "}":
-				depth++
-			case "{":
-				depth--
-				if depth == 0 {
-					return isCodeBlockLiteralStart(tokens, i)
-				}
-			}
-		}
-	}
-
-	return false
 }
 
 // checkEmptyOptionalParamArrays warns when callers pass {} for trailing optional array args
@@ -5901,7 +6038,6 @@ func checkEmptyOptionalParamArrays(tokens []lexer.Token) []Diagnostic {
 				End:   Position{Line: tokens[argEnds[argPos]].Line - 1, Character: tokens[argEnds[argPos]].Column - 1 + utf8.RuneCountInString(tokens[argEnds[argPos]].Text)},
 			},
 			Message: fmt.Sprintf("Omit the trailing empty array for '%s' instead of passing '{}'", token.Text),
-			Source:  "ssl-lsp",
 			Code:    CodeEmptyOptionalParamArray,
 		})
 	}
@@ -5936,11 +6072,11 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 
 		argStart := argStarts[0]
 		argEnd := argEnds[0]
-		if argStart < 0 || argEnd < argStart || tokens[argStart].Type != lexer.TokenString || argStart != argEnd {
+		if argStart < 0 || argEnd < argStart || tokens[argStart].Type != lexer.TokenString || argStart != argEnd || strings.HasPrefix(tokens[argStart].Text, "[") {
 			continue
 		}
 
-		target := collapseSpaces(unquoteSSLString(tokens[argStart].Text))
+		target := unquoteSSLString(tokens[argStart].Text)
 		if target == "" {
 			continue
 		}
@@ -5950,7 +6086,6 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(tokens[argStart]),
 				Message:  "Branch target string must include the label token text, such as \"LABEL SKIP\" or \"LABELSKIP\"",
-				Source:   "ssl-lsp",
 				Code:     CodeBranchTargetLabel,
 			})
 			continue
@@ -5964,7 +6099,6 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(tokens[argStart]),
 			Message:  fmt.Sprintf("Branch target %q matches no ':LABEL' in this procedure; the target must equal the label text exactly, keyword included", target),
-			Source:   "ssl-lsp",
 			Code:     CodeBranchTargetLabel,
 		})
 	}
@@ -5974,7 +6108,9 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 
 // labelsInScope returns the stored texts of the labels declared in the
 // procedure enclosing token idx — or, outside any procedure, at script
-// level — with whitespace runs collapsed. ok is false when the scope
+// level — as written, white space included: Branch() matches it exactly
+// (the SSL runner: "Bad label content" for `Branch("LABEL Top")` and
+// `:LABEL  Top;`). ok is false when the scope
 // cannot be judged from this file alone (it pulls code in via :INCLUDE).
 func labelsInScope(tokens []lexer.Token, idx int) (map[string]bool, bool) {
 	// Scope bounds: the procedure that contains idx, else the whole file
@@ -6017,9 +6153,19 @@ func labelsInScope(tokens []lexer.Token, idx int) (map[string]bool, bool) {
 	}
 
 	labels := map[string]bool{}
+	// An inline-code body is text the compiler sets apart, not code of the
+	// script: a label in it is none Branch() reaches (the SSL runner: "Bad
+	// label content").
+	var inline func(line int) bool
 	for j := 0; j < len(tokens); j++ {
 		t := tokens[j]
 		if t.Type != lexer.TokenKeyword || !inScope(j) {
+			continue
+		}
+		if inline == nil {
+			inline = InlineCodeLines(tokens)
+		}
+		if inline(t.Line) {
 			continue
 		}
 		name := strings.TrimPrefix(t.Text, ":")
@@ -6040,7 +6186,7 @@ func labelsInScope(tokens []lexer.Token, idx int) (map[string]bool, bool) {
 			}
 			b.WriteString(tokens[k].Text)
 		}
-		labels[collapseSpaces(b.String())] = true
+		labels[b.String()] = true
 	}
 	return labels, true
 }
@@ -6068,11 +6214,6 @@ func procedureDepths(tokens []lexer.Token) []int {
 		depths[k] = depth
 	}
 	return depths
-}
-
-// collapseSpaces trims s and folds every whitespace run to one space.
-func collapseSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 func unquoteSSLString(text string) string {
@@ -6106,7 +6247,6 @@ func checkPublicVariables(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityInfo,
 			Range:    tokenToRange(token),
 			Message:  "':PUBLIC' variables persist across procedures and risk namespace pollution. Prefer ':DECLARE' with parameter passing",
-			Source:   "ssl-lsp",
 			Code:     CodeLimitPublicVars,
 		})
 	}
@@ -6118,7 +6258,7 @@ func checkPublicVariables(tokens []lexer.Token) []Diagnostic {
 // exceeds the style guide's recommended maximum (8), with a sharper
 // message past the platform's own warning threshold (20). Both tiers are
 // info severity under one code; the range is the procedure name.
-func checkProcedureParameterCounts(procedures []parser.ProcedureInfo) []Diagnostic {
+func checkProcedureParameterCounts(tokens []lexer.Token, procedures []parser.ProcedureInfo) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	for _, proc := range procedures {
@@ -6132,36 +6272,13 @@ func checkProcedureParameterCounts(procedures []parser.ProcedureInfo) []Diagnost
 		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityInfo,
-			Range:    procedureNameRange(proc),
+			Range:    ProcedureNameRange(tokens, proc),
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     CodeMaxParamsWarning,
 		})
 	}
 
 	return diagnostics
-}
-
-// procedureNameRange ranges over the name token of a :PROCEDURE
-// declaration. When the declaration node is unavailable it falls back to
-// the start of the declaration line.
-func procedureNameRange(proc parser.ProcedureInfo) Range {
-	if proc.Node != nil {
-		sawKeyword := false
-		for _, t := range proc.Node.Tokens {
-			if t.Type == lexer.TokenKeyword && strings.EqualFold(strings.TrimPrefix(t.Text, ":"), "PROCEDURE") {
-				sawKeyword = true
-				continue
-			}
-			if sawKeyword && t.Type == lexer.TokenIdentifier {
-				return tokenToRange(t)
-			}
-		}
-	}
-	return Range{
-		Start: Position{Line: proc.StartLine - 1, Character: 0},
-		End:   Position{Line: proc.StartLine - 1, Character: len(proc.Name)},
-	}
 }
 
 // checkNameLengths warns when variable or procedure names exceed style guide limits.
@@ -6195,7 +6312,6 @@ func checkNameLengths(variables []parser.VariableInfo, procedures []parser.Proce
 					End:   Position{Line: v.Line - 1, Character: v.Column - 1 + len(v.Name)},
 				},
 				Message: fmt.Sprintf("Variable name '%s' exceeds 20-character limit (effective length %d excluding prefix)", v.Name, len(effectiveName)),
-				Source:  "ssl-lsp",
 				Code:    CodeIdentifierTooLong,
 			})
 		}
@@ -6210,7 +6326,6 @@ func checkNameLengths(variables []parser.VariableInfo, procedures []parser.Proce
 					End:   Position{Line: proc.StartLine - 1, Character: len(proc.Name)},
 				},
 				Message: fmt.Sprintf("Procedure name '%s' exceeds 30-character limit (length %d)", proc.Name, len(proc.Name)),
-				Source:  "ssl-lsp",
 				Code:    CodeIdentifierTooLong,
 			})
 		}
@@ -6240,7 +6355,6 @@ func checkVisibilityAnnotations(tokens []lexer.Token, calls []parser.CallSite) [
 			Severity: SeverityWarning,
 			Range:    tokenToRange(token),
 			Message:  msg,
-			Source:   "ssl-lsp",
 			Code:     CodeVisibilityAnnotation,
 		})
 	}
@@ -6294,7 +6408,6 @@ func checkVisibilityAnnotations(tokens []lexer.Token, calls []parser.CallSite) [
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  fmt.Sprintf("Visibility annotation '/*@%s;' - this team convention prefers procedures unannotated; the one exception is a raise-only helper, marked '/*@private;'", content),
-				Source:   "ssl-lsp",
 				Code:     CodeVisibilityAnnotationUsage,
 			})
 		case parser.AnnotationDetached:
@@ -6496,21 +6609,14 @@ func checkNilMethodCalls(tokens []lexer.Token) []Diagnostic {
 			nextIdx := nextSignificantTokenIndex(tokens, i+1)
 			if nextIdx >= 0 {
 				nextTok := tokens[nextIdx]
-				// Pattern 1: NIL : Method (colon as punctuation)
-				isMemberAccess := nextTok.Type == lexer.TokenPunctuation && nextTok.Text == ":"
-				// Pattern 2: NIL:Method (colon consumed into keyword token like :ToString)
-				if !isMemberAccess && nextTok.Type == lexer.TokenKeyword && strings.HasPrefix(nextTok.Text, ":") {
-					normalized := strings.ToUpper(strings.TrimPrefix(nextTok.Text, ":"))
-					if !constants.IsKeyword(normalized) {
-						isMemberAccess = true
-					}
-				}
-				if isMemberAccess {
+				// NIL has no members: `NIL:ToString()` does not compile, even
+				// where it never runs (the SSL runner: "CallMethod. Expecting
+				// ME,BASE,IDENT,COLON,CALL"), so this path is an error.
+				if nextTok.Type == lexer.TokenPunctuation && nextTok.Text == ":" {
 					diagnostics = append(diagnostics, Diagnostic{
-						Severity: SeverityWarning,
+						Severity: SeverityError,
 						Range:    tokenToRange(token),
-						Message:  "Calling a method on NIL raises an error. Check for NIL before accessing members.",
-						Source:   "ssl-lsp",
+						Message:  "NIL has no members: the compiler takes no `NIL:Name`, even where it never runs.",
 						Code:     CodeNilMethodCall,
 					})
 				}
@@ -6532,7 +6638,6 @@ func checkNilMethodCalls(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityWarning,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("Variable '%s' may be NIL at this point. Calling methods on NIL raises an error.", token.Text),
-						Source:   "ssl-lsp",
 						Code:     CodeNilMethodCall,
 					})
 				}
@@ -6733,13 +6838,13 @@ func nilConditionGuards(tokens []lexer.Token, start int) (int, map[string]bool, 
 // provenNonEmpty returns the upper-cased names of the variables that cannot
 // be empty when e is true.
 func provenNonEmpty(e *parser.Expr) map[string]bool {
-	e = unwrapGroup(e)
+	e = stripGroups(e)
 	if e == nil {
 		return nil
 	}
 	switch {
 	case e.Kind == parser.ExprBinary && len(e.Children) == 2:
-		left, right := unwrapGroup(e.Children[0]), unwrapGroup(e.Children[1])
+		left, right := stripGroups(e.Children[0]), stripGroups(e.Children[1])
 		switch strings.ToUpper(e.Op) {
 		case ".AND.":
 			return unionNames(provenNonEmpty(left), provenNonEmpty(right))
@@ -6752,12 +6857,12 @@ func provenNonEmpty(e *parser.Expr) map[string]bool {
 			}
 		}
 	case e.Kind == parser.ExprUnary && len(e.Children) == 1 && (e.Op == "!" || strings.EqualFold(e.Op, ".NOT.")):
-		call := unwrapGroup(e.Children[0])
+		call := stripGroups(e.Children[0])
 		if call == nil || call.Kind != parser.ExprCall || len(call.Children) != 2 ||
 			call.Children[0].Kind != parser.ExprIdentifier || !strings.EqualFold(call.Children[0].Name, "Empty") {
 			return nil
 		}
-		if arg := unwrapGroup(call.Children[1]); arg != nil && arg.Kind == parser.ExprIdentifier {
+		if arg := stripGroups(call.Children[1]); arg != nil && arg.Kind == parser.ExprIdentifier {
 			return map[string]bool{strings.ToUpper(arg.Name): true}
 		}
 	}
@@ -6948,7 +7053,6 @@ func checkGlobalAssignment(tokens []lexer.Token, declared []parser.VariableInfo,
 				Severity: SeverityWarning,
 				Range:    tokenToRange(token),
 				Message:  fmt.Sprintf("Assignment to global variable '%s' changes it for every routine that reads it", token.Text),
-				Source:   "ssl-lsp",
 				Code:     CodeGlobalAssignment,
 			})
 		}
@@ -6988,7 +7092,6 @@ func checkUndeclaredVariables(tokens []lexer.Token, p *parser.Parser, globals []
 				Severity: SeverityWarning,
 				Range:    tokenToRange(token),
 				Message:  message,
-				Source:   "ssl-lsp",
 				Code:     CodeUndeclaredVariable,
 			})
 		}
@@ -7216,14 +7319,14 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 
 	// Extract procedures for scope awareness
 	procedures := p.ExtractProcedures(ast)
-	isClass := isFirstSignificantStatementKeyword(tokens, "CLASS")
+	isClass := IsClassFile(tokens)
 
 	uses := variableUses(tokens)
 	for _, v := range variables {
 		// A class-level :DECLARE is a field — part of the class's public
 		// interface, read by callers in other files this check cannot see
 		// (issue #328).
-		if isClass && !insideProcedure(v.Line, procedures) {
+		if isClass && parser.FindProcedureAtLine(procedures, v.Line) == nil {
 			continue
 		}
 		if !isVariableUsed(uses, v, procedures) {
@@ -7234,7 +7337,6 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 					End:   Position{Line: v.Line - 1, Character: v.Column - 1 + len(v.Name)},
 				},
 				Message: fmt.Sprintf("Variable '%s' is declared but never used", v.Name),
-				Source:  "ssl-lsp",
 				Code:    CodeUnusedVariable,
 			})
 		}
@@ -7356,16 +7458,6 @@ func expressionReads(expr string) []string {
 	return names
 }
 
-// insideProcedure reports whether a 1-based line falls in a procedure.
-func insideProcedure(line int, procedures []parser.ProcedureInfo) bool {
-	for _, pr := range procedures {
-		if line >= pr.StartLine && line <= pr.EndLine {
-			return true
-		}
-	}
-	return false
-}
-
 // checkSQLParameterValidation checks that SQL parameters (?param?) match declared variables.
 // This validation ensures that named parameters in SQL strings reference variables
 // that are actually declared in the current scope (case-insensitive).
@@ -7412,7 +7504,7 @@ func checkSQLParameterValidation(tokens []lexer.Token, ast *parser.Node, p *pars
 		if next < 0 || tokens[next].Type != lexer.TokenOperator || tokens[next].Text != ":=" {
 			continue
 		}
-		if prev := prevSignificantTokenIndex(tokens, k-1); prev >= 0 &&
+		if prev := previousSignificantTokenIndex(tokens, k-1); prev >= 0 &&
 			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 			continue // a member assignment, oObj:Name := ...
 		}
@@ -7480,7 +7572,6 @@ func checkSQLParameterValidation(tokens []lexer.Token, ast *parser.Node, p *pars
 					Severity: SeverityWarning,
 					Range:    stringContentRange(token, ph.Start, len(ph.Name)+2), // +2 for surrounding ?
 					Message:  fmt.Sprintf("SQL parameter '%s' does not match any declared variable", ph.Name),
-					Source:   "ssl-lsp",
 					Code:     CodeInvalidSqlParam,
 				})
 			}
@@ -7565,11 +7656,17 @@ func checkRedeclaredVariables(tokens []lexer.Token) []Diagnostic {
 					if t.Type == lexer.TokenIdentifier && !inDefault {
 						upper := strings.ToUpper(t.Text)
 						if firstDecl, exists := currentScope.declared[upper]; exists {
+							message := fmt.Sprintf("Variable '%s' is already declared (first declared at line %d). Re-declaration is silently ignored at runtime.", t.Text, firstDecl.Line)
+							if normalized == "PARAMETERS" && tokenBefore(tokens[i], firstDecl) {
+								// Named twice in one list, the name takes the
+								// later argument (the SSL runner: [2, 3] for
+								// `:PARAMETERS a, a, b;` given {1, 2, 3}).
+								message = fmt.Sprintf("Parameter '%s' is named twice in this :PARAMETERS list; it takes the later argument.", t.Text)
+							}
 							diagnostics = append(diagnostics, Diagnostic{
 								Severity: SeverityHint,
 								Range:    tokenToRange(t),
-								Message:  fmt.Sprintf("Variable '%s' is already declared (first declared at line %d). Re-declaration is silently ignored at runtime.", t.Text, firstDecl.Line),
-								Source:   "ssl-lsp",
+								Message:  message,
 								Code:     CodeRedeclareIsNoop,
 							})
 						} else {
@@ -7624,7 +7721,6 @@ func checkNestedIIF(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityInfo,
 						Range:    tokenToRange(tokens[j]),
 						Message:  "Nested IIF() reduces readability. Consider using :BEGINCASE/:CASE or :IF/:ELSE instead.",
-						Source:   "ssl-lsp",
 						Code:     CodeNestedIif,
 					})
 				}
@@ -7702,7 +7798,6 @@ func checkNegativeLogic(tokens []lexer.Token, stmts []parser.StatementExprs) []D
 				Severity: SeverityInfo,
 				Range:    tokenToRange(negToken),
 				Message:  "Consider inverting this condition to use positive logic: swap the :IF and :ELSE branches and remove the negation.",
-				Source:   "ssl-lsp",
 				Code:     CodeNegativeLogic,
 			})
 		}
@@ -7730,7 +7825,6 @@ func checkStepSpacing(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityWarning,
 				Range:    tokenToRange(token),
 				Message:  "':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'",
-				Source:   "ssl-lsp",
 				Code:     CodeStepSpacing,
 			})
 		}
@@ -7763,7 +7857,6 @@ func checkRegionEndMismatch(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityHint,
 					Range:    tokenToRange(token),
 					Message:  "'endregion' has no open '/* region' to close",
-					Source:   "ssl-lsp",
 					Code:     CodeRegionEndMismatch,
 				})
 				continue
@@ -7797,17 +7890,25 @@ func checkCodeBlockStructure(tokens []lexer.Token) []Diagnostic {
 		text := token.Text
 		// Check for empty parameter list: {|| expr} or {| | expr} (with whitespace)
 		// Source of truth: ssl-ebnf-grammar.md — at least one parameter required between pipes.
-		if len(text) >= 3 && text[0] == '{' && text[1] == '|' {
-			// Find closing pipe and check if anything non-whitespace exists between pipes
-			hasParam := false
-			for ci := 2; ci < len(text); ci++ {
-				if text[ci] == '|' {
-					break
-				}
-				if text[ci] != ' ' && text[ci] != '\t' {
-					hasParam = true
-					break
-				}
+		// White space or a comment may stand before the first pipe too:
+		// the SSL runner refuses `{ || 1}` ("Expected IDENT, found |").
+		first := blankEnd(text, 1)
+		if len(text) >= 3 && text[0] == '{' && first < len(text) && text[first] == '|' {
+			// White space, a line break and a comment (which ends at its
+			// `;`) are no parameter: the SSL runner refuses `{| | 1}` and
+			// `{| /* c; | 1}` alike ("Expected IDENT, found |").
+			at := blankEnd(text, first+1)
+			hasParam := at < len(text) && text[at] != '|'
+			if hasParam && !strings.Contains(text[first+1:], "|") {
+				// The parameter list never ends: the SSL runner refuses
+				// `{|a}` and `{|a + 1}` ("Expected |, found }").
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    tokenToRange(token),
+					Message:  "A code block's parameters end with a second '|' before its expression: {|x| expr} - this one has none and does not compile",
+					Code:     CodeCodeBlockStructure,
+				})
+				continue
 			}
 			if !hasParam {
 				// A compile-time error (reference: special-forms/code-block),
@@ -7816,7 +7917,6 @@ func checkCodeBlockStructure(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  "Code blocks require at least one bound variable between the pipes: {|x| expr} - '{|| ...}' does not compile",
-					Source:   "ssl-lsp",
 					Code:     CodeCodeBlockStructure,
 				})
 			}
@@ -7847,7 +7947,6 @@ func checkKeywordFormsDataSource(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  "SSL label keyword forms are case-sensitive: use ':LABEL Name;' or ':LABELName;'",
-						Source:   "ssl-lsp",
 						Code:     CodeLabelKeywordForm,
 					})
 				}
@@ -7862,7 +7961,6 @@ func checkKeywordFormsDataSource(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("Builder directives must be uppercase: use '%s'", canonical),
-						Source:   "ssl-lsp",
 						Code:     CodeBuilderDirectiveCase,
 					})
 				}
@@ -7874,8 +7972,7 @@ func checkKeywordFormsDataSource(tokens []lexer.Token) []Diagnostic {
 					diagnostics = append(diagnostics, Diagnostic{
 						Severity: SeverityError,
 						Range:    tokenToRange(token),
-						Message:  "':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'",
-						Source:   "ssl-lsp",
+						Message:  "':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'",
 						Code:     CodeEndForInvalid,
 					})
 				} else if d, ok := knownInvalidKeyword(token, normalized, true); ok {
@@ -7885,7 +7982,6 @@ func checkKeywordFormsDataSource(tokens []lexer.Token) []Diagnostic {
 						Severity: SeverityWarning,
 						Range:    tokenToRange(token),
 						Message:  fmt.Sprintf("Unknown SSL keyword: '%s'", text),
-						Source:   "ssl-lsp",
 						Code:     CodeUnknownKeyword,
 					})
 				}
@@ -7898,7 +7994,6 @@ func checkKeywordFormsDataSource(tokens []lexer.Token) []Diagnostic {
 					Severity: SeverityError,
 					Range:    tokenToRange(token),
 					Message:  fmt.Sprintf("SSL keywords are case-sensitive and must be uppercase: use '%s'", canonical),
-					Source:   "ssl-lsp",
 					Code:     CodeKeywordUppercase,
 				})
 			}
@@ -7914,33 +8009,24 @@ type parametersEntry struct {
 	name       lexer.Token
 	assign     lexer.Token // the := token, when hasDefault
 	hasDefault bool
+	// emptyDefault: the := is followed by nothing before the next ',' or
+	// ';' (`nA :=, nB := 2;`), which the builder reads as no default.
+	emptyDefault bool
 }
 
-// parametersStatements returns, for each :PARAMETERS statement, its entries
-// and whether the statement sits inside a :PROCEDURE body. After a name, a
-// := default is consumed through the next top-level , or ; so identifiers
-// inside a default value (including in parentheses, braces or brackets)
-// are never read as parameter names.
-func parametersStatements(tokens []lexer.Token) (stmts [][]parametersEntry, inProc []bool) {
-	procDepth := 0
+// parametersStatements returns, in source order, each :PARAMETERS
+// statement's entries and the procedure it sits in (procedureOrdinals).
+// After a name, a := default is consumed through the next top-level , or ;
+// so identifiers inside a default value (including in parentheses, braces
+// or brackets) are never read as parameter names.
+func parametersStatements(tokens []lexer.Token) (stmts [][]parametersEntry, procs []int) {
+	ordinals := procedureOrdinals(tokens)
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
-		if token.Type != lexer.TokenKeyword {
+		if token.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PARAMETERS") {
 			continue
 		}
-		switch strings.ToUpper(strings.TrimPrefix(token.Text, ":")) {
-		case "PROCEDURE":
-			procDepth++
-			continue
-		case "ENDPROC":
-			if procDepth > 0 {
-				procDepth--
-			}
-			continue
-		case "PARAMETERS":
-		default:
-			continue
-		}
+		proc := ordinals[i]
 
 		var entries []parametersEntry
 		expectName := true
@@ -7983,6 +8069,11 @@ func parametersStatements(tokens []lexer.Token) (stmts [][]parametersEntry, inPr
 					entry.hasDefault = true
 					entry.assign = tokens[k]
 					j = k
+					v := k + 1
+					for v < len(tokens) && (tokens[v].Type == lexer.TokenWhitespace || tokens[v].Type == lexer.TokenComment) {
+						v++
+					}
+					entry.emptyDefault = v >= len(tokens) || tokens[v].Type == lexer.TokenEOF || tokens[v].Type == lexer.TokenPunctuation && (tokens[v].Text == "," || tokens[v].Text == ";")
 				}
 				entries = append(entries, entry)
 				expectName = false
@@ -7990,39 +8081,503 @@ func parametersStatements(tokens []lexer.Token) (stmts [][]parametersEntry, inPr
 		}
 	done:
 		stmts = append(stmts, entries)
-		inProc = append(inProc, procDepth > 0)
+		procs = append(procs, proc)
 		i = j
 	}
-	return stmts, inProc
+	return stmts, procs
 }
 
-// checkDataSourceParameterDefaults reports each script-level data-source
-// parameter without an inline := default (issues #263, #269). A data
-// source, in SSL or SQL mode, with such a parameter fails when it runs:
-// "No default value for one or more parameters.", whatever the caller
-// passes. A :PARAMETERS inside a :PROCEDURE body is an ordinary procedure
-// signature, not the data source's interface, and is not checked.
-func checkDataSourceParameterDefaults(tokens []lexer.Token) []Diagnostic {
-	var diagnostics []Diagnostic
-	stmts, inProc := parametersStatements(tokens)
-	for s, entries := range stmts {
-		if inProc[s] {
+// procedureOrdinals gives each token the number of the :PROCEDURE body it
+// sits in, counting from 1, or 0 outside every procedure.
+func procedureOrdinals(tokens []lexer.Token) []int {
+	ordinals := make([]int, len(tokens))
+	current, count, depth := 0, 0, 0
+	for i, t := range tokens {
+		if t.Type == lexer.TokenKeyword {
+			switch strings.ToUpper(strings.TrimPrefix(t.Text, ":")) {
+			case "PROCEDURE":
+				if depth == 0 {
+					count++
+					current = count
+				}
+				depth++
+			case "ENDPROC":
+				if depth > 0 {
+					depth--
+				}
+				if depth == 0 {
+					ordinals[i] = current
+					current = 0
+					continue
+				}
+			}
+		}
+		ordinals[i] = current
+	}
+	return ordinals
+}
+
+// parametersCutByComment returns a comment inside the first :PARAMETERS
+// statement of a SQL data source's header that its ';' ends, with no '*/':
+// the data source builder cuts the list at that ';', and the rest is no
+// SQL. The header reaches the rules with each comment closed by '*/'
+// rewritten to end at a ';' (positions kept), so a comment is read in
+// written, the header as written.
+func parametersCutByComment(tokens []lexer.Token, written string) (lexer.Token, bool) {
+	runes := []rune(written)
+	asWritten := func(c lexer.Token) string {
+		if end := c.Offset + c.RuneLen(); c.Offset >= 0 && end <= len(runes) {
+			return string(runes[c.Offset:end])
+		}
+		return c.Text
+	}
+	for i, t := range tokens {
+		if t.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(t.Text, ":"), "PARAMETERS") {
 			continue
 		}
-		for _, e := range entries {
-			if e.hasDefault {
-				continue
+		depth := 0
+		for _, u := range tokens[i+1:] {
+			switch {
+			case u.Type == lexer.TokenComment && strings.Contains(asWritten(u), ";") && !strings.Contains(asWritten(u), "*/"):
+				return u, true
+			case u.Type == lexer.TokenPunctuation && (u.Text == "(" || u.Text == "{" || u.Text == "["):
+				depth++
+			case u.Type == lexer.TokenPunctuation && (u.Text == ")" || u.Text == "}" || u.Text == "]") && depth > 0:
+				depth--
+			case u.Type == lexer.TokenPunctuation && u.Text == ";" && depth == 0:
+				return lexer.Token{}, false
 			}
-			diagnostics = append(diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Range:    tokenToRange(e.name),
-				Message:  fmt.Sprintf("Data source parameter '%s' needs an inline ':=' default; without one the data source fails when it runs (No default value for one or more parameters)", e.name.Text),
-				Source:   "ssl-lsp",
-				Code:     CodeDatasourceDefaultRequired,
-			})
+		}
+		return lexer.Token{}, false
+	}
+	return lexer.Token{}, false
+}
+
+// checkDataSourceParameterDefaults reports what the data source builder
+// refuses in a data source's parameters (issues #263, #269). The builder
+// reads the first :PARAMETERS in the file as the data source's own and
+// rewrites its inline := defaults into :DEFAULT lines; every later
+// :PARAMETERS is plain SSL. So:
+//
+//   - a list the builder refuses, or a name of it without an inline
+//     default, fails when the data source runs, whatever the caller passes
+//     (datasource_default_required);
+//   - in an SSL data source (laterStatements), an inline default on a later
+//     :PARAMETERS does not compile, as in a script
+//     (inline_default_outside_datasource).
+//
+// An SSL data source is read from its text as the builder reads it
+// (sslBuilderParameters); a SQL data source's header, which reaches the
+// rules rewritten, from its tokens.
+func checkDataSourceParameterDefaults(tokens []lexer.Token, laterStatements bool, written string) []Diagnostic {
+	required := func(r Range, message string) Diagnostic {
+		return Diagnostic{Severity: SeverityError, Range: r, Message: message, Code: CodeDatasourceDefaultRequired}
+	}
+	var diagnostics []Diagnostic
+	stmts, _ := parametersStatements(tokens)
+	own := 0 // the statement the builder takes; -1 for none of them
+	if laterStatements {
+		var found bool
+		diagnostics, own, found = builderFindings(tokensText(tokens), tokens, stmts, required)
+		if !found {
+			return diagnostics
+		}
+	} else {
+		if c, ok := parametersCutByComment(tokens, written); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(c),
+				"The data source builder ends ':PARAMETERS' at the first ';', the one in this comment, and the rest of the list no longer reads: the data source fails when it runs. Move the comment after the statement's ';'"))
+		}
+		if c, ok := emptyParameterItem(tokens); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(c),
+				"This ',' leaves an empty item in the data source's ':PARAMETERS'; the builder refuses the list and the data source fails when it runs (Incorrect syntax in :PARAMETERS)"))
+		}
+	}
+	for s, entries := range stmts {
+		for _, e := range entries {
+			switch {
+			case s == own && !laterStatements && !e.hasDefault:
+				diagnostics = append(diagnostics, required(tokenToRange(e.name),
+					fmt.Sprintf("Data source parameter '%s' needs an inline ':=' default; without one the data source fails when it runs (No default value for one or more parameters)", e.name.Text)))
+			case s == own && !laterStatements && e.emptyDefault:
+				r := tokenToRange(e.name)
+				r.End = tokenToRange(e.assign).End
+				diagnostics = append(diagnostics, required(r,
+					fmt.Sprintf("Data source parameter '%s' has ':=' and no value after it; the data source fails when it runs (No default value for one or more parameters)", e.name.Text)))
+			case s != own && own >= 0 && e.hasDefault && laterStatements:
+				r := tokenToRange(e.name)
+				r.End = tokenToRange(e.assign).End
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    r,
+					Message:  fmt.Sprintf("Only a data source's first ':PARAMETERS' takes inline ':=' defaults; this one is plain SSL, so move the default for '%s' to a ':DEFAULT' line after it", e.name.Text),
+					Code:     CodeInlineDefaultOutsideDatasource,
+				})
+			}
 		}
 	}
 	return diagnostics
+}
+
+// builderFindings reports how the builder reads an SSL data source's
+// own :PARAMETERS (sslBuilderParameters), and which of stmts it takes:
+// -1 when it takes none of them (one in a :REGION body, or none at all).
+// found is false when what it reads leaves the statements nothing more to
+// report.
+func builderFindings(text string, tokens []lexer.Token, stmts [][]parametersEntry, required func(Range, string) Diagnostic) (diagnostics []Diagnostic, own int, found bool) {
+	b := sslBuilderParameters(text)
+	// The comment a byte offset of text stands in, if any.
+	commentAt := func(from, to int) (lexer.Token, bool) {
+		lo, hi := utf8.RuneCountInString(text[:from]), utf8.RuneCountInString(text[:to])
+		for _, t := range tokens {
+			if t.Type == lexer.TokenComment && t.Offset < hi && t.Offset+t.RuneLen() > lo {
+				return t, true
+			}
+		}
+		return lexer.Token{}, false
+	}
+	if b.at < 0 {
+		// The statements' first :PARAMETERS is not the builder's: its
+		// inline defaults are plain SSL, which does not compile.
+		for _, e := range firstOf(stmts) {
+			if e.hasDefault {
+				r := tokenToRange(e.name)
+				r.End = tokenToRange(e.assign).End
+				diagnostics = append(diagnostics, required(r,
+					"The data source builder does not take this ':PARAMETERS': it reads one written in capitals alone, outside quotes and comments, and a quote opened before this one (in a :REGION body, a comment or a string) runs past it. Its inline defaults are then plain SSL, and the data source fails when it runs"))
+				break
+			}
+		}
+		return diagnostics, -1, false
+	}
+	if inRegion(tokens, utf8.RuneCountInString(text[:b.at])) {
+		at := builderPosition(text, b.at)
+		diagnostics = append(diagnostics, required(Range{Start: at, End: Position{Line: at.Line, Character: at.Character + len(":PARAMETERS")}},
+			"The data source builder takes the first ':PARAMETERS' in the file, this one in a ':REGION' body, as the data source's own: it rewrites the region's text, and leaves the data source's own ':PARAMETERS' plain SSL, where an inline default does not compile. Move the region after the data source's ':PARAMETERS'"))
+		return diagnostics, -1, false
+	}
+	own = -1
+	for s, entries := range stmts {
+		if len(entries) > 0 && len(b.items) > 0 && entries[0].name.Offset >= utf8.RuneCountInString(text[:b.at]) {
+			own = s
+			break
+		}
+	}
+	if b.fail != "" {
+		r := builderRange(text, b.failAt, min(b.failAt+1, len(text)))
+		where := ""
+		if c, ok := commentAt(b.failAt, b.failAt+1); ok {
+			r, where = tokenToRange(c), ", in this comment, which the builder reads as part of the list"
+		}
+		diagnostics = append(diagnostics, required(r,
+			fmt.Sprintf("The data source builder refuses this ':PARAMETERS' list: it finds %s%s. It reads the list as text up to the first ';' outside quotes and brackets, and counts the quotes and brackets in a comment too: the data source fails when it runs (Incorrect syntax in :PARAMETERS)", b.fail, where)))
+		return diagnostics, own, true
+	}
+	for _, item := range b.items {
+		name, value, hasValue := strings.Cut(text[item[0]:item[1]], ":=")
+		r := builderRange(text, item[0], item[0]+len(name))
+		if c, ok := commentAt(item[0], item[1]); ok && (!hasValue || strings.TrimFunc(value, builderSpace) == "") {
+			diagnostics = append(diagnostics, required(tokenToRange(c),
+				fmt.Sprintf("The data source builder reads ':PARAMETERS' as text up to the first ';' and splits it at every ',', those in this comment too: it reads '%s' as a parameter with no default, and the data source fails when it runs. Move the comment after the statement's ';'", strings.TrimFunc(text[item[0]:item[1]], builderSpace))))
+			continue
+		}
+		switch {
+		case !hasValue:
+			diagnostics = append(diagnostics, required(r,
+				fmt.Sprintf("Data source parameter '%s' needs an inline ':=' default; without one the data source fails when it runs (No default value for one or more parameters)", strings.TrimFunc(name, builderSpace))))
+		case strings.TrimFunc(value, builderSpace) == "":
+			r.End = builderPosition(text, item[0]+len(name)+2)
+			diagnostics = append(diagnostics, required(r,
+				fmt.Sprintf("Data source parameter '%s' has ':=' and no value after it; the data source fails when it runs (No default value for one or more parameters)", strings.TrimFunc(name, builderSpace))))
+		}
+	}
+	// The builder writes each item as `:DEFAULT name, value;`, and SSL
+	// ends a comment at the next ';'. One that the item's own text does not
+	// end takes that line's ';': the next item's :DEFAULT, or after the
+	// last the file's next statement, continues the expression (RunDS:
+	// "Expected ;, found nA"); only the rest of a statement that goes on
+	// with the value runs (`"a" + /* c;` then `"b";`, `Max(2 /* c; , 3)`).
+	// One ended at a ';' the builder skipped (in brackets or quotes to it)
+	// leaves the item's text after it as code (`1 /* [a;, nB := [b]`).
+	if len(diagnostics) == 0 {
+		if c, ok := builderCommentCut(text, tokens, b.items); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(c),
+				"The data source builder writes each parameter's default as ':DEFAULT name, value;', and SSL ends this comment at the next ';', which leaves that line no longer reading as one: the data source fails when it runs. Move the comment after the statement's ';'"))
+		} else if c, ok := quoteInAComment(tokens, utf8.RuneCountInString(text[:b.at]), utf8.RuneCountInString(text[:b.items[len(b.items)-1][1]])); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(c),
+				"The data source builder counts the quotes in this comment: it pairs this one with the next quote of the list, a string's, and ends ':PARAMETERS' at a ';' in that string, which SSL does not: the data source fails when it runs. Move the comment after the statement's ';'"))
+		} else if u, ok := builderItemUnread(text, tokens, b.items); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(u),
+				fmt.Sprintf("The data source builder writes each parameter as ':DEFAULT name, value;', a name and one expression, and '%s' here is neither: the data source fails when it runs (a ',' may be missing between two parameters)", u.Text)))
+		}
+	}
+	return diagnostics, own, true
+}
+
+// builderItemUnread returns the first token of the builder's items (each
+// `name := value`, from b.items) that the `:DEFAULT name, value;` it
+// writes does not read: a name that is not one name, or what follows
+// the value's one expression (`nA := 1` then `nB := 2;` with the comma
+// missing; RunDS: "Expected ;, found nB").
+func builderItemUnread(text string, tokens []lexer.Token, items [][2]int) (lexer.Token, bool) {
+	runeAt := func(b int) int { return utf8.RuneCountInString(text[:b]) }
+	for _, item := range items {
+		name, _, _ := strings.Cut(text[item[0]:item[1]], ":=")
+		from, assign, end := runeAt(item[0]), runeAt(item[0]+len(name)), runeAt(item[1])
+		var names []lexer.Token
+		value := -1 // the index of the value's first token
+		closer := -1
+		for i, t := range tokens {
+			switch {
+			case t.Offset < from || t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment:
+			case t.Offset < assign:
+				names = append(names, t)
+			case t.Offset == assign:
+				value = i + 1
+			case t.Offset == end:
+				closer = i
+			}
+			if closer >= 0 || t.Offset > end {
+				break
+			}
+		}
+		if len(names) > 1 || len(names) == 1 && names[0].Type != lexer.TokenIdentifier {
+			return names[min(1, len(names)-1)], true
+		}
+		if value < 0 || closer < value {
+			continue
+		}
+		// A number glued to its exponent (`1e2`) is scientific_notation's
+		// (the SSL runner: RunDS gives 100).
+		if se := parser.ExtractValueExpressions(tokens[value : closer+1]); len(se) == 1 && se[0].Unexpected >= 0 && value+se[0].Unexpected <= closer && !gluedExponent(tokens, value+se[0].Unexpected) {
+			return tokens[value+se[0].Unexpected], true
+		}
+	}
+	return lexer.Token{}, false
+}
+
+// quoteInAComment returns the comment of the list from the rune offset
+// from whose quote the builder pairs with a string's, so that the ';' it
+// ends the list at, at the rune offset end, stands in an SSL string.
+func quoteInAComment(tokens []lexer.Token, from, end int) (lexer.Token, bool) {
+	in := slices.IndexFunc(tokens, func(t lexer.Token) bool { return t.Offset <= end && end < t.Offset+t.RuneLen() })
+	if in < 0 || tokens[in].Type != lexer.TokenString {
+		return lexer.Token{}, false
+	}
+	for _, t := range tokens[:in] {
+		if t.Type == lexer.TokenComment && t.Offset >= from && strings.ContainsAny(t.Text, `'"`) {
+			return t, true
+		}
+	}
+	return lexer.Token{}, false
+}
+
+// builderCommentCut returns the first comment in the builder's items
+// (sslBuilderParameters) that leaves its :DEFAULT line failing.
+func builderCommentCut(text string, tokens []lexer.Token, items [][2]int) (lexer.Token, bool) {
+	for k, item := range items {
+		lo, hi := utf8.RuneCountInString(text[:item[0]]), utf8.RuneCountInString(text[:item[1]])
+		assign := hi // the name's end: the builder writes name and value apart
+		if at := strings.Index(text[item[0]:item[1]], ":="); at >= 0 {
+			assign = utf8.RuneCountInString(text[:item[0]+at])
+		}
+		first := -1 // the item's first comment
+		for ci, c := range tokens {
+			if c.Type != lexer.TokenComment || c.Offset < lo || c.Offset >= hi {
+				continue
+			}
+			if first < 0 {
+				first = ci
+				// A bracket or quote in it hid a ',' of the list from the
+				// builder: the value it writes holds the next item.
+				value := slices.IndexFunc(tokens, func(t lexer.Token) bool { return t.Offset >= assign+2 })
+				if assign < hi && value >= 0 && listGoesOn(tokens[value:max(value, slices.IndexFunc(tokens, func(t lexer.Token) bool { return t.Offset >= hi }))], 0) {
+					return c, true
+				}
+			}
+			rest := tokens[ci+1:]
+			depth := valueDepth(tokens, lo, c.Offset)
+			switch {
+			case c.Offset < assign && c.Offset+c.RuneLen() > assign:
+				// Begun in the name and run past its `:=`: in the line
+				// the builder writes it takes the ',' after the name
+				// (RunDS: "Expected IDENT, found :").
+				return c, true
+			case c.Offset+c.RuneLen() <= hi:
+				// Ended in the item: what follows of its name, or of its
+				// value, is code.
+				end := hi
+				if c.Offset < assign {
+					end = assign
+				}
+				if listGoesOn(rest[:max(0, slices.IndexFunc(rest, func(t lexer.Token) bool { return t.Offset >= end }))], depth) {
+					return c, true
+				}
+				continue
+			}
+			// It takes the line's ';'. In an item before the last, the
+			// builder's next line goes on from it, which never reads
+			// (`nA := 1, nB := 1 /* e;;`, RunDS: "Expected ;, found :"). After the last default the statement goes on,
+			// through any further comment of it, and must read as the
+			// value's code (defaultLineReads).
+			if k < len(items)-1 || !defaultLineReads(tokens, assign+2, ci, tokens[ci+1:]) {
+				return c, true
+			}
+			break
+		}
+	}
+	return lexer.Token{}, false
+}
+
+// defaultLineReads reports whether the `:DEFAULT` line the builder writes
+// for the last item still reads when the comment at tokens[ci] takes its
+// ';': the value's code from the rune offset from to the comment, then
+// rest's to the ';' that ends their statement (RunDS: `:= /* a;b */ 3`,
+// "Expected expression, found /"; `:= /* x; 2` gives 2).
+func defaultLineReads(tokens []lexer.Token, from, ci int, rest []lexer.Token) bool {
+	var b strings.Builder
+	b.WriteString(":DEFAULT n, ")
+	for _, t := range tokens[:ci] {
+		if t.Offset >= from {
+			b.WriteString(t.Text)
+		}
+	}
+	b.WriteByte(' ')
+	depth := 0
+	for _, t := range rest {
+		b.WriteString(t.Text)
+		if t.Type != lexer.TokenPunctuation {
+			continue
+		}
+		switch t.Text {
+		case "(", "{", "[":
+			depth++
+		case ")", "}", "]":
+			depth = max(0, depth-1)
+		}
+		if t.Text == ";" && depth == 0 {
+			break
+		}
+	}
+	stmts := parser.ExtractStatementExpressions(lexer.NewLexer(b.String()).Tokenize())
+	return len(stmts) > 0 && stmts[0].Unexpected < 0
+}
+
+// listGoesOn reports whether a ',' or ':=' at depth 0 comes before the ';'
+// that ends the statement, the tokens starting at the given bracket depth:
+// the builder's list goes on as code.
+func listGoesOn(tokens []lexer.Token, depth int) bool {
+	for _, u := range tokens {
+		if u.Text == ":=" && depth == 0 {
+			return true
+		}
+		if u.Type != lexer.TokenPunctuation {
+			continue
+		}
+		switch u.Text {
+		case "(", "{", "[":
+			depth++
+		case ")", "}", "]":
+			depth = max(0, depth-1)
+		case ",":
+			if depth == 0 {
+				return true
+			}
+		case ";":
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// valueDepth is how many brackets the code between the rune offsets from
+// and to leaves open.
+func valueDepth(tokens []lexer.Token, from, to int) int {
+	depth := 0
+	for _, t := range tokens {
+		if t.Offset < from || t.Offset >= to || t.Type != lexer.TokenPunctuation {
+			continue
+		}
+		switch t.Text {
+		case "(", "{", "[":
+			depth++
+		case ")", "}", "]":
+			depth = max(0, depth-1)
+		}
+	}
+	return depth
+}
+
+// tokensText is the text tokens were read from: the lexer keeps every
+// character in a token.
+func tokensText(tokens []lexer.Token) string {
+	var b strings.Builder
+	for _, t := range tokens {
+		b.WriteString(t.Text)
+	}
+	return b.String()
+}
+
+// firstOf is the first of stmts, nil for none.
+func firstOf(stmts [][]parametersEntry) []parametersEntry {
+	if len(stmts) == 0 {
+		return nil
+	}
+	return stmts[0]
+}
+
+// inRegion reports whether the rune offset at stands in a :REGION body.
+func inRegion(tokens []lexer.Token, at int) bool {
+	for _, t := range tokens {
+		if t.Type == lexer.TokenRegionBody && t.Offset <= at && at < t.Offset+t.RuneLen() {
+			return true
+		}
+	}
+	return false
+}
+
+// emptyParameterItem returns the first top-level comma of the data
+// source's own (first) :PARAMETERS that has no item before it or, as the
+// last one, after it: `, nA := 1`, `nA := 1,, nB := 2`, `nA := 1,;`.
+func emptyParameterItem(tokens []lexer.Token) (lexer.Token, bool) {
+	start := -1
+	for i, t := range tokens {
+		if t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":PARAMETERS") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return lexer.Token{}, false
+	}
+	depth, item := 0, false
+	var last lexer.Token
+	for _, t := range tokens[start+1:] {
+		switch {
+		case t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment:
+			continue
+		case t.Type == lexer.TokenPunctuation && (t.Text == "(" || t.Text == "{" || t.Text == "["):
+			depth++
+		case t.Type == lexer.TokenPunctuation && (t.Text == ")" || t.Text == "}" || t.Text == "]"):
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0 && t.Type == lexer.TokenPunctuation && t.Text == ",":
+			if !item {
+				return t, true
+			}
+			item, last = false, t
+			continue
+		case depth == 0 && (t.Type == lexer.TokenPunctuation && t.Text == ";" || t.Type == lexer.TokenEOF):
+			if !item && last.Text == "," {
+				return last, true
+			}
+			return lexer.Token{}, false
+		}
+		item = true
+	}
+	return lexer.Token{}, false
 }
 
 // checkInlineDefaultOutsideDataSource reports an inline := default on a
@@ -8044,7 +8599,6 @@ func checkInlineDefaultOutsideDataSource(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityError,
 				Range:    r,
 				Message:  fmt.Sprintf("Inline ':=' defaults on ':PARAMETERS' are valid only in data source files; move the default for '%s' to a ':DEFAULT' line after ':PARAMETERS'", e.name.Text),
-				Source:   "ssl-lsp",
 				Code:     CodeInlineDefaultOutsideDatasource,
 			})
 		}
@@ -8052,27 +8606,88 @@ func checkInlineDefaultOutsideDataSource(tokens []lexer.Token) []Diagnostic {
 	return diagnostics
 }
 
-// checkDataSourceDefaultUsage flags :DEFAULT statements in data source files.
-// Data sources use inline := defaults in :PARAMETERS, not separate :DEFAULT statements.
+// checkDataSourceDefaultUsage flags :DEFAULT statements in data source
+// files. A data source's own parameters take inline := defaults in its
+// first :PARAMETERS, not separate :DEFAULT statements. A procedure that
+// does not hold that :PARAMETERS is plain SSL the builder leaves alone: an
+// inline default does not compile there, and :DEFAULT is how it defaults a
+// parameter.
 func checkDataSourceDefaultUsage(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
+	ordinals := procedureOrdinals(tokens)
+	// The scope the builder rewrites: the one holding the data source's
+	// own :PARAMETERS (the first written in capitals, the only form the
+	// builder reads), or the script level when there is none. Elsewhere
+	// the code is plain SSL, where :DEFAULT is how a parameter is
+	// defaulted (the SSL runner: RunDS gives '6' for a helper's
+	// `:parameters p;` and `:DEFAULT p, 5;`).
+	stmts, procs := parametersStatements(tokens)
+	own, k := -1, 0
+	for _, t := range tokens {
+		if t.Type == lexer.TokenKeyword && strings.EqualFold(strings.TrimPrefix(t.Text, ":"), "PARAMETERS") {
+			if t.Text == ":PARAMETERS" {
+				own = k
+				break
+			}
+			k++
+		}
+	}
+	scope := 0
+	if own >= 0 {
+		scope = procs[own]
+	}
+	// Another :PARAMETERS in that scope is plain SSL too: the :DEFAULT
+	// that defaults one of its names is how it takes a default, and the
+	// form inline_default_outside_datasource asks for.
+	plain := map[string]bool{}
+	for s := range stmts {
+		if s != own && procs[s] == scope {
+			for _, e := range stmts[s] {
+				plain[strings.ToUpper(e.name.Text)] = true
+			}
+		}
+	}
 
-	for _, token := range tokens {
-		if token.Type != lexer.TokenKeyword {
+	for i, token := range tokens {
+		if token.Type != lexer.TokenKeyword || ordinals[i] != scope {
 			continue
 		}
 		normalized := strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
 		if normalized == "DEFAULT" {
+			if n := nextSignificantTokenIndex(tokens, i+1); n >= 0 && plain[strings.ToUpper(tokens[n].Text)] {
+				continue
+			}
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  "Data source files use inline ':=' defaults in ':PARAMETERS', not separate ':DEFAULT' statements",
-				Source:   "ssl-lsp",
 				Code:     CodeNoDefaultStatementsInDatasource,
 			})
 		}
 	}
 
+	return diagnostics
+}
+
+// plainDefaultsInDataSource reports, in an SSL data source, the :DEFAULT
+// mistakes of a script: the builder rewrites only the data source's own
+// :PARAMETERS, and the rest is plain SSL, where a misplaced :DEFAULT or one
+// naming no parameter does not compile (default_after_parameters,
+// default_on_declare_line). A :DEFAULT already reported, by
+// no_default_statements_in_datasource, gets no second finding.
+func plainDefaultsInDataSource(tokens []lexer.Token, reported []Diagnostic) []Diagnostic {
+	seen := map[Position]bool{}
+	for _, d := range reported {
+		if d.Code == CodeNoDefaultStatementsInDatasource {
+			seen[d.Range.Start] = true
+		}
+	}
+	var diagnostics []Diagnostic
+	for _, d := range append(checkDefaultPlacement(tokens), checkDefaultOnDeclareLine(tokens)...) {
+		if !seen[d.Range.Start] {
+			diagnostics = append(diagnostics, d)
+		}
+	}
 	return diagnostics
 }
 
@@ -8094,7 +8709,7 @@ func checkSQLConcatenationInjection(tokens []lexer.Token, calls []parser.CallSit
 	var diagnostics []Diagnostic
 
 	for _, call := range calls {
-		if call.Qualified() || !constants.IsSQLFunction(strings.ToUpper(call.Name)) {
+		if call.Qualified() || !constants.IsSQLFunction(call.Name) {
 			continue
 		}
 		args := call.EffectiveArgs()
@@ -8134,7 +8749,6 @@ func checkSQLConcatenationInjection(tokens []lexer.Token, calls []parser.CallSit
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[opIdx]),
 			Message:  fmt.Sprintf("String concatenation in '%s' argument may cause SQL injection. Use parameterized queries instead.", call.Name),
-			Source:   "ssl-lsp",
 			Code:     CodeSqlInjection,
 		})
 	}
@@ -8244,8 +8858,7 @@ func checkClassNameCollision(tokens []lexer.Token) []Diagnostic {
 						"':CLASS %s' shadows the built-in SSL class %q. "+
 							"Pick a different name to avoid confusion when readers reach for the built-in.",
 						next.Text, next.Text),
-					Source: "ssl-lsp",
-					Code:   CodeClassNameCollision,
+					Code: CodeClassNameCollision,
 				})
 			}
 			break
@@ -8269,7 +8882,7 @@ func checkStepZeroLiteral(tokens []lexer.Token, stmts []parser.StatementExprs) [
 			continue
 		}
 		step := se.Exprs[3]
-		for step != nil && step.Kind == parser.ExprUnary && step.Op == "-" && len(step.Children) == 1 {
+		for step != nil && step.Kind == parser.ExprUnary && (step.Op == "-" || step.Op == "+") && len(step.Children) == 1 {
 			step = step.Children[0]
 		}
 		if step == nil || step.Kind != parser.ExprLiteral || step.Start != step.End ||
@@ -8287,7 +8900,6 @@ func checkStepZeroLiteral(tokens []lexer.Token, stmts []parser.StatementExprs) [
 			Severity: SeverityWarning,
 			Range:    tokenToRange(num),
 			Message:  "':STEP 0' never advances the loop variable - the ':FOR' loop cannot terminate once entered",
-			Source:   "ssl-lsp",
 			Code:     CodeStepZeroLiteral,
 		})
 	}
@@ -8365,7 +8977,6 @@ func checkExitCaseAfterReturn(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityHint,
 				Range:    tokenToRange(tokens[nextIdx]),
 				Message:  "Unreachable ':EXITCASE' - the preceding ':RETURN' already leaves the procedure",
-				Source:   "ssl-lsp",
 				Code:     CodeExitCaseAfterReturn,
 			})
 		}
@@ -8404,7 +9015,6 @@ func checkMixedErrorHandlingFamilies(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[later]),
 			Message:  "Legacy ':ERROR'/':RESUME' and structured ':TRY'/':CATCH' are mixed in " + where + " - the legacy handler can intercept errors before ':CATCH' sees them; use one family " + advice,
-			Source:   "ssl-lsp",
 			Code:     CodeMixedErrorHandlingFamilies,
 		})
 	}
@@ -8489,6 +9099,19 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 		}
 		return false
 	}
+	// An operator that binds closer than a comparison next to either side
+	// makes that side more than the call or the literal: `"N" +
+	// LimsTypeEx(x) == "NNUMERIC"` is true (the SSL runner).
+	binds := func(idx int) bool {
+		if idx < 0 || tokens[idx].Type != lexer.TokenOperator {
+			return false
+		}
+		switch tokens[idx].Text {
+		case "+", "-", "*", "/", "^", "%", "$", "**":
+			return true
+		}
+		return false
+	}
 	// String comparison is case-sensitive and `=` is a prefix match
 	// (reference: operators/equals), so the literal is judged exactly as
 	// written and `=` is judged by its prefix semantics (issue #255).
@@ -8521,7 +9144,6 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    tokenToRange(tokens[strIdx]),
 			Message:  fmt.Sprintf("LimsTypeEx never returns %q - %s. Valid results (uppercase, compared case-sensitively): NIL, STRING, NUMERIC, LOGIC, DATE, ARRAY, CODEBLOCK, OBJECT, SSLVALUE", literal, verdict),
-			Source:   "ssl-lsp",
 			Code:     CodeInvalidLimsTypeExComparison,
 		})
 	}
@@ -8555,12 +9177,14 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 				break
 			}
 		}
-		if closeIdx >= 0 {
+		if closeIdx >= 0 && !binds(previousSignificantTokenIndex(tokens, i-1)) {
 			opIdx := nextSignificantTokenIndex(tokens, closeIdx+1)
 			if isComparison(opIdx) {
 				strIdx := nextSignificantTokenIndex(tokens, opIdx+1)
 				if strIdx >= 0 && tokens[strIdx].Type == lexer.TokenString {
-					flagIfInvalid(strIdx, opIdx, false)
+					if !binds(nextSignificantTokenIndex(tokens, strIdx+1)) {
+						flagIfInvalid(strIdx, opIdx, false)
+					}
 					continue
 				}
 			}
@@ -8568,9 +9192,9 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 
 		// Reversed order: "literal" <op> LimsTypeEx(...).
 		opIdx := previousSignificantTokenIndex(tokens, i-1)
-		if isComparison(opIdx) {
+		if isComparison(opIdx) && closeIdx >= 0 && !binds(nextSignificantTokenIndex(tokens, closeIdx+1)) {
 			strIdx := previousSignificantTokenIndex(tokens, opIdx-1)
-			if strIdx >= 0 && tokens[strIdx].Type == lexer.TokenString {
+			if strIdx >= 0 && tokens[strIdx].Type == lexer.TokenString && !binds(previousSignificantTokenIndex(tokens, strIdx-1)) {
 				flagIfInvalid(strIdx, opIdx, true)
 			}
 		}
@@ -8585,9 +9209,9 @@ func checkInvalidLimsTypeExComparison(tokens []lexer.Token) []Diagnostic {
 // concatenated SQL string. A like-named method of an object (`oDb:RunSQL(...)`)
 // is not one of those functions (DECISIONS.md D10). yield receives the call's function-name token
 // index and the string token index.
-func sqlCallFirstArgStrings(tokens []lexer.Token, funcFilter func(string) bool, yield func(callIdx, strIdx int)) {
+func sqlCallFirstArgStrings(tokens []lexer.Token, yield func(callIdx, strIdx int)) {
 	for i, token := range tokens {
-		if token.Type != lexer.TokenIdentifier || !funcFilter(strings.ToUpper(token.Text)) || isMemberName(tokens, i) {
+		if token.Type != lexer.TokenIdentifier || !constants.IsSQLFunction(token.Text) || isMemberName(tokens, i) {
 			continue
 		}
 		openIdx := nextSignificantTokenIndex(tokens, i+1)
@@ -8605,37 +9229,6 @@ func sqlCallFirstArgStrings(tokens []lexer.Token, funcFilter func(string) bool, 
 		}
 	}
 }
-
-// stripLeadingSQLComments removes leading whitespace, `--` line comments,
-// and `/* */` block comments from a SQL string so the first real keyword
-// can be inspected.
-func stripLeadingSQLComments(s string) string {
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		switch {
-		case strings.HasPrefix(s, "--"):
-			nl := strings.IndexByte(s, '\n')
-			if nl < 0 {
-				return ""
-			}
-			s = s[nl+1:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s, "*/")
-			if end < 0 {
-				return ""
-			}
-			s = s[end+2:]
-		default:
-			return s
-		}
-	}
-}
-
-var (
-	sqlDMLVerbPattern       = regexp.MustCompile(`(?i)\b(insert|update|delete|merge)\b`)
-	sqlSelectIntoPattern    = regexp.MustCompile(`(?i)\binto\b`)
-	leadingSQLWordExtractor = regexp.MustCompile(`^[A-Za-z]+`)
-)
 
 // checkRunSQLNonDML flags RunSQL calls whose SQL string is a result-returning
 // statement (diag.runsql_non_dml, issue #195): RunSQL is for DML; a query
@@ -8665,31 +9258,42 @@ func checkRunSQLNonDML(tokens []lexer.Token, calls []parser.CallSite) []Diagnost
 			continue
 		}
 		strIdx := lead.Start
-		content := stripLeadingSQLComments(unquoteSSLString(tokens[strIdx].Text))
-		word := strings.ToUpper(leadingSQLWordExtractor.FindString(content))
+		// Every string piece of the argument, lexed as SQL, so a word in a
+		// character literal or a comment is not taken for a keyword.
+		var full strings.Builder
+		for j := strIdx; j <= arg.End && j < len(tokens); j++ {
+			if tokens[j].Type == lexer.TokenString {
+				full.WriteString(unquoteSSLString(tokens[j].Text))
+				full.WriteByte(' ')
+			}
+		}
+		toks := NewSQLLexer(full.String()).Tokenize()
+		word := ""
+		for _, t := range toks {
+			if t.Type == SQLTokenWhitespace || t.Type == SQLTokenComment || t.Type == SQLTokenHint {
+				continue
+			}
+			if t.Type == SQLTokenKeyword || t.Type == SQLTokenIdentifier || t.Type == SQLTokenFunction {
+				word = strings.ToUpper(t.Text)
+			}
+			break
+		}
 		if word != "SELECT" && word != "WITH" {
 			continue
 		}
 		// A SELECT ... INTO writes; a WITH wrapping INSERT/UPDATE/DELETE/
-		// MERGE writes. Both are legitimate RunSQL statements. Every string
-		// piece of the argument is consulted for the guard.
-		full := content
-		for j := strIdx + 1; j <= arg.End && j < len(tokens); j++ {
-			if tokens[j].Type == lexer.TokenString {
-				full += " " + unquoteSSLString(tokens[j].Text)
-			}
-		}
-		if word == "SELECT" && sqlSelectIntoPattern.MatchString(full) {
+		// MERGE writes. Both are legitimate RunSQL statements.
+		if word == "SELECT" && hasSQLWord(toks, "INTO") {
 			continue
 		}
-		if word == "WITH" && sqlDMLVerbPattern.MatchString(full) {
+		if word == "WITH" && (hasSQLWord(toks, "INSERT") || hasSQLWord(toks, "UPDATE") ||
+			hasSQLWord(toks, "DELETE") || hasSQLWord(toks, "MERGE")) {
 			continue
 		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[strIdx]),
 			Message:  fmt.Sprintf("RunSQL is for DML statements - this '%s' query returns a result RunSQL discards. Use a result-returning API (LSearch, LSelect, GetDataSet, ...) instead", word),
-			Source:   "ssl-lsp",
 			Code:     CodeRunSQLNonDML,
 		})
 	}
@@ -8704,22 +9308,21 @@ func checkRunSQLNonDML(tokens []lexer.Token, calls []parser.CallSite) []Diagnost
 // identifier immediately followed by a '…' literal — so a 'N' flag
 // literal, a ?'N'? placeholder, or N'…' text in a SQL comment never
 // matches (issue #255). One diagnostic per string token.
-func checkUnicodeLiteralPrefix(tokens []lexer.Token) []Diagnostic {
+func checkUnicodeLiteralPrefix(tokens []lexer.Token, pieces []sqlArgPiece) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	sqlCallFirstArgPieces(tokens, func(p sqlArgPiece) {
+	for _, p := range pieces {
 		strIdx := p.strIdx
 		if !hasUnicodeLiteralPrefix(p.toks) {
-			return
+			continue
 		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityInfo,
 			Range:    tokenToRange(tokens[strIdx]),
 			Message:  "Unicode literal prefix N'...' in embedded SQL - drop the prefix unless the target column genuinely requires it",
-			Source:   "ssl-lsp",
 			Code:     CodeUnicodeLiteralPrefix,
 		})
-	})
+	}
 
 	return diagnostics
 }
@@ -8730,13 +9333,13 @@ func checkUnicodeLiteralPrefix(tokens []lexer.Token) []Diagnostic {
 // character literal or comment (issue #255). Info-tier style note: forcing collation is occasionally
 // necessary but should carry a documented reason; an unexplained COLLATE
 // is usually cargo-culted.
-func checkCollateJustification(tokens []lexer.Token) []Diagnostic {
+func checkCollateJustification(tokens []lexer.Token, pieces []sqlArgPiece) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	sqlCallFirstArgPieces(tokens, func(p sqlArgPiece) {
+	for _, p := range pieces {
 		callIdx, strIdx := p.callIdx, p.strIdx
 		if !hasSQLWord(p.toks, "COLLATE") {
-			return
+			continue
 		}
 		// Justified when a comment sits between the previous statement's
 		// terminator and this statement's first token.
@@ -8752,16 +9355,15 @@ func checkCollateJustification(tokens []lexer.Token) []Diagnostic {
 			}
 		}
 		if justified {
-			return
+			continue
 		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityInfo,
 			Range:    tokenToRange(tokens[strIdx]),
 			Message:  "COLLATE in embedded SQL without a justification comment - document why the forced collation is needed in a comment directly above this statement",
-			Source:   "ssl-lsp",
 			Code:     CodeUnjustifiedCollate,
 		})
-	})
+	}
 
 	return diagnostics
 }
@@ -8787,6 +9389,14 @@ func trailingSkipCommaRuns(tokens []lexer.Token, calls []parser.CallSite) []skip
 			continue
 		}
 		if n >= 2 && site.Args[1].Kind == parser.ExprSkipped && strings.EqualFold(site.Name, "DoProc") {
+			continue
+		}
+		// IIf's count is checked when it compiles: a skipped slot is an
+		// argument there, and builtin_excess_arguments reports it. Eval
+		// passes the slot on to its code block, which counts it: the SSL
+		// runner gives "none" for `Eval({|a, b| IIf(Empty(b), "none", b)},
+		// 1,)` and fails without the comma.
+		if lower := strings.ToLower(site.Name); exactArity[lower] > 0 || lower == "eval" {
 			continue
 		}
 		from := site.Call.Children[0].End + 1
@@ -8861,14 +9471,19 @@ func checkTrailingSkipCommas(tokens []lexer.Token, runs []skipCommaRun) []Diagno
 	var diagnostics []Diagnostic
 
 	for _, run := range runs {
+		// With no real argument before the run (`Empty(,)`), the commas
+		// are what the call is given: the SSL runner gives .T. for
+		// `Empty(,)` and fails `Empty()`.
+		if p := previousSignificantTokenIndex(tokens, run.first-1); p >= 0 && tokens[p].Text == "(" {
+			continue
+		}
 		diagnostics = append(diagnostics, Diagnostic{
 			Severity: SeverityInfo,
 			Range: Range{
 				Start: tokenToRange(tokens[run.first]).Start,
 				End:   tokenToRange(tokens[run.last]).End,
 			},
-			Message: "Trailing skipped arguments before ')' are unnecessary - the runtime pads missing trailing arguments with NIL; omit them",
-			Source:  "ssl-lsp",
+			Message: "Trailing skipped arguments before ')' pass nothing the call needs; omit them",
 			Code:    CodeTrailingSkipCommas,
 		})
 	}
@@ -8922,7 +9537,6 @@ func checkSpacedSkipCommas(tokens []lexer.Token, trailing []skipCommaRun) []Diag
 				End:   tokenToRange(tokens[last]).End,
 			},
 			Message: "Spaced skip-commas - write the skip form with adjacent commas (',,') so the skipped argument reads as deliberate",
-			Source:  "ssl-lsp",
 			Code:    CodeSpacedSkipCommas,
 		})
 		i = last
@@ -9003,7 +9617,6 @@ func checkCStyleCommentClosers(tokens []lexer.Token) []Diagnostic {
 				Severity: SeverityInfo,
 				Range:    tokenToRange(token),
 				Message:  "SSL comments end at ';' - the '*/' before it is literal comment text, not a closer (valid; stylistic)",
-				Source:   "ssl-lsp",
 				Code:     CodeCStyleCommentCloser,
 			})
 			continue
@@ -9024,11 +9637,226 @@ func checkCStyleCommentClosers(tokens []lexer.Token) []Diagnostic {
 				Message: fmt.Sprintf(
 					"This comment does not end at its '*/' - SSL comments end at ';', so it runs on and swallows %s. That code never executes. End the comment with ';'",
 					swallowed),
-				Source: "ssl-lsp",
-				Code:   CodeCommentSwallowsCode,
+				Code: CodeCommentSwallowsCode,
 			})
 		}
 	}
 
 	return diagnostics
+}
+
+// tokenBefore reports whether a starts before b in the text.
+func tokenBefore(a, b lexer.Token) bool {
+	return a.Line < b.Line || a.Line == b.Line && a.Column < b.Column
+}
+
+// statementNameCodes are the rules about the name of a :LABEL, :REGION or
+// :BEGININLINECODE itself.
+var statementNameCodes = map[string]bool{
+	CodeLabelKeywordForm:  true,
+	CodeInlineCodeNaming:  true,
+	CodeBranchTargetLabel: true,
+	CodeRegionEndMismatch: true,
+	CodeMissingSemicolon:  true,
+	CodeUnexpectedToken:   true, // the name's shape: two names, a string
+}
+
+// dropStatementNameFindings drops what other rules say inside the name of
+// a :LABEL, :REGION or :BEGININLINECODE, which is text, not an expression:
+// `:LABEL SKIP AND EXIT;` and `:REGION Me;` run in the SSL runner, and a
+// bare_logical_operator fix there made a label that does not compile.
+func dropStatementNameFindings(tokens []lexer.Token, diagnostics []Diagnostic) []Diagnostic {
+	var spans []Range
+	for i, t := range tokens {
+		if t.Type != lexer.TokenKeyword {
+			continue
+		}
+		switch strings.ToUpper(t.Text) {
+		case ":LABEL", ":REGION", ":BEGININLINECODE":
+		default:
+			if !isLabelKeywordMashed(t.Text) { // `:LABELSTEP A OR B;`
+				continue
+			}
+		}
+		end := tokenToRange(t).End
+		for j := i + 1; j < len(tokens) && tokens[j].Text != ";" && tokens[j].Type != lexer.TokenKeyword &&
+			tokens[j].Type != lexer.TokenRegionBody && tokens[j].Type != lexer.TokenEOF; j++ {
+			end = tokenToRange(tokens[j]).End
+		}
+		spans = append(spans, Range{Start: tokenToRange(t).End, End: end})
+	}
+	if len(spans) == 0 {
+		return diagnostics
+	}
+	return slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+		return !statementNameCodes[d.Code] && slices.ContainsFunc(spans, func(r Range) bool {
+			return !positionBefore(d.Range.Start, r.Start) && positionBefore(d.Range.Start, r.End)
+		})
+	})
+}
+
+// blankEnd returns the index of the first byte from i on that is not white
+// space or part of a `/* … ;` comment.
+func blankEnd(text string, i int) int {
+	for i < len(text) {
+		switch {
+		case strings.ContainsRune(" \t\r\n\f\v", rune(text[i])):
+			i++
+		case strings.HasPrefix(text[i:], "/*"):
+			end := strings.IndexByte(text[i:], ';')
+			if end < 0 {
+				return len(text)
+			}
+			i += end + 1
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// declaresHere reports whether the token at k, a keyword or a ',' before a
+// name, is in a :PARAMETERS or :DECLARE list.
+func declaresHere(tokens []lexer.Token, k int) bool {
+	for ; k >= 0; k = previousSignificantTokenIndex(tokens, k-1) {
+		switch t := tokens[k]; {
+		case t.Type == lexer.TokenKeyword:
+			return strings.EqualFold(t.Text, ":PARAMETERS") || strings.EqualFold(t.Text, ":DECLARE")
+		case t.Text == ";":
+			return false
+		}
+	}
+	return false
+}
+
+// dottedNameFrom returns, lower-cased, the name with dots written from
+// tokens[i], a name, on (`x.y`, `o.p.q`), and the index after it; "" when
+// no dot follows it.
+func dottedNameFrom(tokens []lexer.Token, i int) (string, int) {
+	name := tokens[i].Text
+	j := i + 1
+scan:
+	for ; j < len(tokens); j++ {
+		t := tokens[j]
+		switch {
+		case t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") && !strings.HasSuffix(name, "."):
+			part := strings.TrimRightFunc(t.Text, func(r rune) bool { return r != '.' && !isIdentifierChar(byte(r)) })
+			name += part
+			if part != t.Text {
+				j++
+				break scan
+			}
+		case t.Type == lexer.TokenIdentifier && strings.HasSuffix(name, "."):
+			name += t.Text
+		default:
+			break scan
+		}
+	}
+	if !strings.Contains(name, ".") || strings.HasSuffix(name, ".") {
+		return "", j
+	}
+	return strings.ToLower(name), j
+}
+
+// dottedNameAround returns the dotted name the `.name` at tokens[i] is
+// part of, from the name it starts with.
+func dottedNameAround(tokens []lexer.Token, i int) string {
+	k := i - 1
+	for k > 0 && (tokens[k].Type == lexer.TokenIdentifier && strings.HasSuffix(tokens[k-1].Text, ".") ||
+		tokens[k].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[k].Text, ".")) {
+		k--
+	}
+	if k < 0 || tokens[k].Type != lexer.TokenIdentifier {
+		return ""
+	}
+	name, _ := dottedNameFrom(tokens, k)
+	return name
+}
+
+// joinDeclaredDottedNames returns tokens with each use of a dotted name
+// that tokens declare (:DECLARE, :PARAMETERS, :PUBLIC, a code block's
+// parameters) written as one identifier; nil when there is none.
+func joinDeclaredDottedNames(tokens []lexer.Token) []lexer.Token {
+	if !slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") }) {
+		return nil
+	}
+	declared := declaredNamesOf(tokens)
+	var out []lexer.Token
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.Type == lexer.TokenIdentifier {
+			if name, end := dottedNameFrom(tokens, i); name != "" && declared[name] {
+				var text strings.Builder
+				for _, part := range tokens[i:end] {
+					text.WriteString(part.Text)
+				}
+				// The whole of each token is the name's.
+				if strings.EqualFold(text.String(), name) {
+					if out == nil {
+						out = append(make([]lexer.Token, 0, len(tokens)), tokens[:i]...)
+					}
+					t.Text = text.String()
+					out = append(out, t)
+					i = end - 1
+					continue
+				}
+			}
+		}
+		if out != nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// declaredNamesOf is the declared half of namesBoundIn.
+func declaredNamesOf(tokens []lexer.Token) map[string]bool {
+	declared, _ := namesBoundIn(tokens)
+	return declared
+}
+
+// namesBoundIn lists, lower-cased, the names tokens declare (:DECLARE,
+// :PARAMETERS, :PUBLIC, a code block's parameters) and those they assign
+// (`name :=`), a name with dots in it whole (`x.y`), code blocks within
+// included.
+func namesBoundIn(tokens []lexer.Token) (declared, assigned map[string]bool) {
+	declared, assigned = map[string]bool{}, map[string]bool{}
+	var walk func(tokens []lexer.Token, params int)
+	walk = func(tokens []lexer.Token, params int) {
+		declaring := false
+		for i := 0; i < len(tokens); i++ {
+			t := tokens[i]
+			switch {
+			case t.Type == lexer.TokenKeyword:
+				switch strings.ToUpper(t.Text) {
+				case ":DECLARE", ":PARAMETERS", ":PUBLIC":
+					declaring = true
+				}
+			case t.Text == ";":
+				declaring = false
+			case t.Type == lexer.TokenCodeBlock:
+				if block := readCodeBlock(t); block != nil {
+					walk(block.Tokens, block.header)
+				}
+			case t.Type == lexer.TokenIdentifier:
+				name, end := dottedNameFrom(tokens, i)
+				if name == "" {
+					name = strings.ToLower(t.Text)
+				}
+				next := end
+				for next < len(tokens) && tokens[next].Type == lexer.TokenWhitespace {
+					next++
+				}
+				switch {
+				case declaring || i < params:
+					declared[name] = true
+				case next < len(tokens) && tokens[next].Text == ":=":
+					assigned[name] = true
+				}
+				i = end - 1
+			}
+		}
+	}
+	walk(tokens, 0)
+	return declared, assigned
 }

@@ -22,8 +22,8 @@ type Receivers struct {
 	shapes map[string]UDObjectShape
 }
 
-// InferReceivers infers the built-in type (BuildTypedReceivers) and the
-// UDObject shape (BuildUDObjectShapesWithProcedures) of every variable, each
+// InferReceivers infers the built-in type (buildTypedReceivers) and the
+// UDObject shape (buildShapes) of every variable, each
 // procedure's own variables apart from the like-named ones elsewhere.
 func InferReceivers(tokens []lexer.Token, procedures []parser.ProcedureInfo, variables []parser.VariableInfo, endpointFile bool) *Receivers {
 	key := scopedKey(tokens, procedures, variables)

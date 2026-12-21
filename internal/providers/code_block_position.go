@@ -157,11 +157,31 @@ func useInText(tokens []lexer.Token, text string, line, column int) (use *occurr
 	if !ok {
 		return nil, true
 	}
-	use = occurrenceAt(scanOccurrences(tokens), Position{Line: line - 1, Character: startCol - 1})
+	// The token the cursor is in holds the use, if any: it alone is read
+	// (a string reads the chain it stands in).
+	var s occurrenceScanner
+	if i := tokenCovering(tokens, line, column); i >= 0 {
+		s.token(tokens, i, parser.RoleUnclassified, Position{}, nil)
+	}
+	use = occurrenceAt(s.out, Position{Line: line - 1, Character: startCol - 1})
 	if use == nil || use.lower != strings.ToLower(lexer.GetWordAtPosition(text, line, column)) {
 		return nil, true
 	}
 	return use, true
+}
+
+// tokenCovering returns the index of the token whose text, over lines
+// too, covers a 1-based line and column, or -1.
+func tokenCovering(tokens []lexer.Token, line, column int) int {
+	for i, t := range tokens {
+		if t.Line > line || t.Line == line && t.Column > column {
+			break
+		}
+		if endLine, endColumn := positionAfter(t.Line, t.Column, t.Text); endLine > line || endLine == line && endColumn > column {
+			return i
+		}
+	}
+	return -1
 }
 
 // tokenIndexAtPosition returns the index of the token that covers a 1-based

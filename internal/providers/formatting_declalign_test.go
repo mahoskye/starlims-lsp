@@ -74,7 +74,7 @@ func TestFormatDocument_WrapEngineAlignsDeclarationList(t *testing.T) {
 func TestFormatDocumentRange_KeepsDeclarationAlignment(t *testing.T) {
 	doc := ":PROCEDURE Demo;\n\t:DECLARE sFirstName, sLastName,\n\t         sSuffix, sTitle;\n:ENDPROC;\n"
 	for _, r := range [][2]int{{1, 2}, {2, 2}} {
-		edits := FormatDocumentRange(doc, r[0], 0, r[1], 30, DefaultFormattingOptions())
+		edits := FormatDocumentRange(doc, r[0], r[1], 30, DefaultFormattingOptions())
 		if len(edits) == 0 {
 			continue // already formatted
 		}

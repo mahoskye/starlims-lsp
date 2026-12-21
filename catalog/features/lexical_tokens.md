@@ -30,6 +30,12 @@ history:
       a `:REGION` body stopped before the line break ahead of `:ENDREGION`.
       What is typed at the end of the text belongs to the unended token; the
       two requests now say so alike.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A bracket after an array literal's `}` is a subscript (A6):
+      `{"a", "b"}[n]`, which the SSL runner runs, was read as the bracket
+      string `[n]` and reported as an unexpected token.
 issues: []
 ---
 
@@ -105,7 +111,7 @@ raise it: a client ignores the kinds it does not know.
 - A3: Given a comment, a statement with a string, and a comment whose text holds `*/`, when tokens are built, then each comment runs to its own `;` and the string between them is a `string`: the `*/` ends nothing.
 - A4: Given a string that ends in a backslash before its closing quote, followed by a comment, when tokens are built, then the string ends at that quote and the comment is a `comment`.
 - A5: Given a statement of two strings with a comment on a line between them, when tokens are built, then there are two `string` tokens and one `comment` token.
-- A6: Given strings in double quotes, single quotes and brackets, each holding the other kinds of quote, an empty string and a subscript `aRows[1]`, when tokens are built, then each string is one `string` token with its quotes and the subscript has none.
+- A6: Given strings in double quotes, single quotes and brackets, each holding the other kinds of quote, an empty string, a subscript `aRows[1]` and a subscripted array literal `{"a", "b"}[n]`, when tokens are built, then each string is one `string` token with its quotes and the subscripts have none.
 - A7: Given colon keywords in any case, a `:FOR` header with `:TO` and `:STEP`, a member named like a keyword, a member chain continued on a line of its own, and `NIL`, `.T.`, `.F.` and the logical operators, when tokens are built, then exactly the colon keywords are `keyword` tokens, each covering its colon and word; a colon word in keyword position that the language does not have is one too.
 - A8: Given a comment and a string that span lines, when tokens are built, then each is one token whose range spans those lines; a comment or a string that is never ended runs to the end of the document's text.
 - A9: Given a `:REGION` body holding a `/*` and a quote, and a code-block literal holding a string, when tokens are built, then the body is one `text` token, the literal one `codeBlock` token, and nothing inside either is reported.

@@ -63,6 +63,60 @@ history:
       (`oObj:Get().Value`, `aRows[1].Value`) is the same mistake and is
       reported here; it used to fall through to unknown_token with a
       generic message.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix of `o.Name.Length` changed the first dot only, and the rule then
+      reported the second, so Fix All had to run twice. The fix takes both. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix for `NOT.bDone` wrote `NOT:bDone`, which still fails with no
+      finding; a bare NOT, AND or OR the file does not declare before the dot
+      is the operator, and the fix writes `.NOT. bDone`, which the SSL runner
+      runs. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A name with a dot in it that the file declares was reported as
+      property access, and Fix All rewrote `:DECLARE x.y; x.y := 5;` to
+      `x:y`, which the SSL runner refuses where the original runs. A
+      declared dotted name, or a code block's, is not reported now, and
+      the fix is not offered when nothing in the file has the name
+      before the dot. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE name's dot is part of the name, as on :INCLUDE and
+      :INHERIT: `:PROCEDURE A.B;` gets no finding (the SSL runner
+      compiles it). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A member call may name a dotted procedure of the class whole:
+      `Me:B.X()` was an error, and the SSL runner gives 2. Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A member written with a dot is a receiver for the next dot, on the
+      next line too (`o.p⏎.q`): the second was "Unknown token" and needed
+      a second Fix All. `.AND`, `.OR` or `.NOT` with no closing dot before
+      an operand is no member: it is unexpected_token's, where
+      `object:AND` was advised and its fix wrote a new error. Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A dotted :CLASS name (`:CLASS T.Kid;`) was reported, where the SSL
+      runner runs the class; the statement is exempt now, as :INHERIT's
+      is. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-seventh pass (C14): `o:q.r`, a member's member written
+      with a dot, got no colon fix, the member taken for a variable
+      the file does not have; Fix All left it for a second pass.
 issues: []
 ---
 
@@ -86,6 +140,8 @@ It must NOT flag:
   (`:INHERIT Category.ScriptName;`) — the qualified form is the required
   one (reference keywords/INHERIT), so the whole statement through its
   terminating `;` is exempt (issue #149);
+- dots inside a `:CLASS` name (`:CLASS T.Kid;`), the whole statement
+  through its `;` (the SSL runner runs the class: its method gives 42);
 - the first `.Name` of an unquoted dispatch path
   (`ExecFunction(Module.Proc, ...)`, `DoProc(...)`) —
   `diag.execfunction_missing_quotes` reports that defect with the quoting
@@ -93,10 +149,20 @@ It must NOT flag:
 - dotted logical operators and boolean literals (`.AND.`, `.OR.`, `.T.`,
   `.F.`), which lex as operators, not unknown fragments;
 - numeric literals with decimal points;
+- a name with a dot in it that the file declares (`:DECLARE x.y;`,
+  `:PARAMETERS p.q;`, `:PUBLIC g.h;`) or that a code block takes as a
+  parameter (`{|a.b| a.b * 2}`): SSL keeps the dot in the name, and
+  `x.y := 5; :RETURN x.y;` runs in the SSL runner where `x:y` fails;
 - a leading `.name` with no preceding receiver (`n := .foo;` — that is
   `unknown_token`);
 - anything inside a `:REGION` body — region payload is opaque text, never
   lexed as SSL (issue #164, feature.diagnostics_pipeline).
+
+The fix writes the colon only when what stands before the dot is a
+variable the file declares or assigns, `Me`, or a call or subscript: an
+assignment `x.y := 5;` with no variable x sets a variable named `x.y`,
+which runs, and `x:y` fails ("Variable [x] is undefined!"). The finding
+stays.
 
 Like every SSL check, it does not run at all in SQL-mode data-source
 documents — plain-SQL `.ds` files are suppressed at the pipeline level

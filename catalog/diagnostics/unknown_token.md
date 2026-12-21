@@ -53,6 +53,11 @@ history:
       (feature.diagnostics_pipeline A46): a second one, which a client
       that keeps the mark and writes its own makes, was reported here.
       Found by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A number with a second decimal point or exponent (`1.2.3`, `2.5e1e1`)
+      got no finding; the SSL runner fails it ("Expected ;, found .3"). Raised by an independent checker.
 issues: ["#291"]
 ---
 
@@ -66,6 +71,10 @@ the file, a zero-width space, a control character) is named by its code
 point, since nothing would stand between the quotes: `Unknown token:
 U+FEFF, a byte-order mark that is not at the start of the file`,
 `Unknown token: U+200B, a character that does not show`.
+A number with a second decimal point or exponent (`1.2.3`, `10.0.1`,
+`1.0e1.5`, `2.5e1e1`) is flagged too: SSL reads one number up to the
+second `.` or `e` and cannot go on. The message says a version or a code
+goes in quotes.
 Error severity: such code cannot compile.
 
 It must NOT flag:

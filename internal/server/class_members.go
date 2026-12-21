@@ -102,10 +102,10 @@ func (s *SSLServer) includedMemberSources(selfURI string, targets []string) []pr
 // classFileViewOf reads a class file's members and parent: from the live
 // parse when the file is open, from the index otherwise.
 func (s *SSLServer) classFileViewOf(uri string) (classFileView, bool) {
-	if _, open := s.documents.OpenURIs()[uri]; open {
+	if s.documents.IsOpen(uri) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		return classFileView{
-			isClass:  isClassFileFromTokens(cache.Tokens),
+			isClass:  providers.IsClassFile(cache.Tokens),
 			members:  providers.ClassMembersFromParse(cache.Procedures, cache.Variables),
 			inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
 			includes: providers.ExtractIncludeTargets(cache.Tokens),
@@ -133,7 +133,7 @@ func (s *SSLServer) classFileViewOf(uri string) (classFileView, bool) {
 // scriptProcedureMembers returns the procedures of the script at uri that
 // carry no visibility annotation in force, as method members.
 func (s *SSLServer) scriptProcedureMembers(uri string) ([]providers.ClassMember, bool) {
-	if _, open := s.documents.OpenURIs()[uri]; open {
+	if s.documents.IsOpen(uri) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		var members []providers.ClassMember
 		for _, proc := range cache.Procedures {

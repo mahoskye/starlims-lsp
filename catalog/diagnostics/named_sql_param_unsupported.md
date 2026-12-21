@@ -33,6 +33,14 @@ history:
       `?name?` in a positional function fails or mismatches at run time.
       Corpus: 2 findings, both genuine (a positional value array beside a
       named marker; a named marker with no value array).
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A `?name?` inside a single-quoted SQL value of a string that is the
+      call's whole argument (`LSearch("SELECT '?x?' AS a")`) was an error,
+      where the SSL runner returns "?x?"; it is text now. In a string
+      joined to others the quotes may pair otherwise, and the marker is
+      read as before. Raised by an independent checker.
 issues: []
 ---
 
@@ -51,6 +59,13 @@ of the call is inspected.
 
 It must NOT flag:
 
+- `?name?` text inside a single-quoted SQL value of a string that is the
+  call's whole argument (`SELECT '?x?' AS a`, `LIKE '?abc?'`): the
+  compiler's SqlParamsSsl matches `('[^']*')|(\?[^\?]+\?)` and keeps a
+  quoted value as it is, and the database reads it as text (the SSL
+  runner: LSearch gives "?x?"). In a string joined to others the quotes
+  may pair with the text joined to it (`"' AND ID = ?nId? AND C = '"`),
+  so there the rule reads the marker as before;
 - positional `?` placeholders with a value array
   (`RunSQL("... = ?", "CONN", {sValue})`);
 - named placeholders in `SQLExecute` calls — that is the supported form;

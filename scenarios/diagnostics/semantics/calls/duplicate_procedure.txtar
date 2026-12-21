@@ -1,0 +1,23 @@
+A procedure name defined twice in one file, in any case, does not compile
+(diag.duplicate_procedure); the second name is reported, naming the line
+of the first.
+-- input.ssl --
+:PROCEDURE Total;
+	:RETURN 1;
+:ENDPROC;
+
+:PROCEDURE total;
+	:RETURN 2;
+:ENDPROC;
+-- format --
+:PROCEDURE Total;
+	:RETURN 1;
+:ENDPROC;
+
+:PROCEDURE total;
+	:RETURN 2;
+:ENDPROC;
+-- diagnostics --
+5:12-5:17 error duplicate_procedure: Procedure 'total' is already defined on line 1; names are compared without case, and the file does not compile
+-- diagnostics [--strict --info] --
+5:12-5:17 error duplicate_procedure: Procedure 'total' is already defined on line 1; names are compared without case, and the file does not compile

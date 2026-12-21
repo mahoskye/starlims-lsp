@@ -94,7 +94,7 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 	roles := parser.IdentifierRoles(tokens)
 
 	procedureType := SemanticFunction
-	if isFirstSignificantStatementKeyword(tokens, "CLASS") {
+	if IsClassFile(tokens) {
 		procedureType = SemanticMethod
 	}
 
@@ -219,8 +219,8 @@ func unknownUses(tokens []lexer.Token, p *parser.Parser, unparsed []bool, opts S
 }
 
 // resolvedDispatchSites returns the DoProc and ExecFunction targets that
-// resolve, the way go to definition resolves them: a one-part target names a
-// procedure of this file, any other goes through the workspace.
+// resolve, the way go to definition resolves them: a one-part DoProc target
+// names a procedure of this file, any dotted one goes through the workspace.
 func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureInfo, resolver WorkspaceResolver) []CallSite {
 	var out []CallSite
 	verdicts := make(map[string]bool)
@@ -229,12 +229,15 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 			continue
 		}
 		key := strings.ToLower(site.Raw)
+		if !site.IsDoProc {
+			key = "\x00" + key
+		}
 		resolves, known := verdicts[key]
 		if !known {
 			if strings.Contains(site.Raw, ".") {
 				resolves = resolver != nil && len(resolver.ResolveDispatch(site.Raw)) > 0
 			} else {
-				resolves = procedureLocation(tokens, site.Raw, "", procedures) != nil
+				resolves = site.IsDoProc && procedureLocation(tokens, site.Raw, "", procedures) != nil
 			}
 			verdicts[key] = resolves
 		}

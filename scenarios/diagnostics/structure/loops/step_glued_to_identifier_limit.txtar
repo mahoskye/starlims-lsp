@@ -1,8 +1,6 @@
-Near miss for step_spacing: with an identifier limit (`nMax:STEP 2`) the
-glued :STEP parses as member access on the limit, so step_spacing must
-NOT fire and unexpected_token reports the header with the hint
-"(missing space before ':STEP'?)". The :FOR block still opens, so no
-block-pairing noise follows (diag.step_spacing, diag.unexpected_token).
+With an identifier limit (`nMax:STEP 2`) the glued :STEP is still the
+head's keyword, as the SSL runner reads it (the loop runs), so
+step_spacing fires and no parse error is reported (diag.step_spacing).
 -- input.ssl --
 :PROCEDURE OddTotal;
 	:PARAMETERS nMax;
@@ -27,6 +25,6 @@ block-pairing noise follows (diag.step_spacing, diag.unexpected_token).
 	:RETURN nTotal;
 :ENDPROC;
 -- diagnostics --
-5:31-5:32 error unexpected_token: Unexpected number '2' in ':FOR' header - expected ':STEP' or ';' (missing space before ':STEP'?)
+5:25-5:30 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'
 -- diagnostics [--strict --info] --
-5:31-5:32 error unexpected_token: Unexpected number '2' in ':FOR' header - expected ':STEP' or ';' (missing space before ':STEP'?)
+5:25-5:30 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'

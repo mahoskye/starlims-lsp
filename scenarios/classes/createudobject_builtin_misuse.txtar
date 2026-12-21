@@ -37,8 +37,8 @@ seeded anonymous object, and a member method named CreateUdObject (D10).
 	:RETURN {oMail, oData, oHelper, oDyn, oAnon, oSeeded, oViaFactory};
 :ENDPROC;
 -- diagnostics --
-7:26-7:33 error createudobject_builtin_misuse: Built-in SSL class 'Email' must use curly-brace construction ('Email{}'), not CreateUdObject("Email")
-8:26-8:40 error createudobject_builtin_misuse: Built-in SSL class 'SSLDataset' must use curly-brace construction ('SSLDataset{}'), not CreateUdObject("SSLDataset")
+7:26-7:33 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'Email' it looks for a script of that name and fails when it runs; construct it with curly braces, 'Email{}'
+8:26-8:40 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'SSLDataset' it looks for a script of that name and fails when it runs; construct it with curly braces, 'SSLDataset{}'
 -- diagnostics [--strict --info] --
-7:26-7:33 error createudobject_builtin_misuse: Built-in SSL class 'Email' must use curly-brace construction ('Email{}'), not CreateUdObject("Email")
-8:26-8:40 error createudobject_builtin_misuse: Built-in SSL class 'SSLDataset' must use curly-brace construction ('SSLDataset{}'), not CreateUdObject("SSLDataset")
+7:26-7:33 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'Email' it looks for a script of that name and fails when it runs; construct it with curly braces, 'Email{}'
+8:26-8:40 error createudobject_builtin_misuse: CreateUdObject makes an instance of a script's class: with the built-in class 'SSLDataset' it looks for a script of that name and fails when it runs; construct it with curly braces, 'SSLDataset{}'

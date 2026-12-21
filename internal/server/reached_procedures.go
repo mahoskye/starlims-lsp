@@ -24,17 +24,20 @@ type fileProcedures struct {
 }
 
 func (s *SSLServer) fileProceduresOf(uri string) (fileProcedures, bool) {
-	if _, open := s.documents.OpenURIs()[uri]; open {
+	if s.documents.IsOpen(uri) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
-		f := fileProcedures{
-			isClass:  isClassFileFromTokens(cache.Tokens),
-			includes: providers.ExtractIncludeTargets(cache.Tokens),
-			inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
-		}
-		for _, p := range cache.Procedures {
-			f.procedures = append(f.procedures, p.Name)
-		}
-		return f, true
+		cache.summaryOnce.Do(func() {
+			f := fileProcedures{
+				isClass:  providers.IsClassFile(cache.Tokens),
+				includes: providers.ExtractIncludeTargets(cache.Tokens),
+				inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
+			}
+			for _, p := range cache.Procedures {
+				f.procedures = append(f.procedures, p.Name)
+			}
+			cache.summary = f
+		})
+		return cache.summary, true
 	}
 	if s.workspaceIndex == nil {
 		return fileProcedures{}, false
@@ -179,7 +182,7 @@ func (s *SSLServer) workspaceCalls(uri string, tokens []lexer.Token) providers.W
 			calls.MissingProcedures = append(calls.MissingProcedures, site.Raw)
 		}
 	}
-	if local && !isClassFileFromTokens(tokens) {
+	if local && !providers.IsClassFile(tokens) {
 		calls.Standalone = !s.namedByAnInclude(uri)
 	}
 
@@ -215,39 +218,52 @@ func (s *SSLServer) workspaceCalls(uri string, tokens []lexer.Token) providers.W
 }
 
 // namedByAnInclude reports whether an `:INCLUDE` anywhere in the workspace
-// may name the script at uri: its last part is the script's name. Such a
-// script runs as part of the one that includes it.
+// names the script at uri. Such a script runs as part of the one that
+// includes it.
 func (s *SSLServer) namedByAnInclude(uri string) bool {
-	name := scriptNameOf(uri)
-	named := func(targets []string) bool {
-		for _, target := range targets {
+	name := stripSSLExtension(filepath.Base(uriToPath(uri)))
+	var targets []string
+	s.anyIncludeList(uri, func(_ string, list []string) bool {
+		for _, target := range list {
 			if last := target[strings.LastIndexByte(target, '.')+1:]; strings.EqualFold(last, name) {
-				return true
+				targets = append(targets, target)
+			}
+		}
+		return false
+	})
+	if len(targets) == 0 {
+		return false
+	}
+	// An indexed file is named only by a target that resolves to it, as
+	// SSL resolves it: by category first, and never to a data source
+	// (`:INCLUDE Lab.Helpers;` does not name Core/Helpers, nor
+	// Core/Orders.ds). A file the index does not hold keeps the name match.
+	if _, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+		for _, target := range targets {
+			for _, r := range s.workspaceIndex.ResolveIncludeTarget(target) {
+				if r.URI == uri {
+					return true
+				}
 			}
 		}
 		return false
 	}
+	return true
+}
+
+// anyIncludeList calls is with the :INCLUDE targets of every file but
+// skip, an open one's from its text in the editor, until it answers true.
+func (s *SSLServer) anyIncludeList(skip string, is func(uri string, targets []string) bool) bool {
 	open := s.documents.OpenURIs()
 	for other := range open {
-		if other != uri && named(providers.ExtractIncludeTargets(s.documents.ParseDocument(other, s.documentVersion[other]).Tokens)) {
+		if f, _ := s.fileProceduresOf(other); other != skip && is(other, f.includes) {
 			return true
 		}
 	}
 	return s.workspaceIndex.AnyFile(func(fs *FileSymbols) bool {
 		_, isOpen := open[fs.URI]
-		return !isOpen && fs.URI != uri && named(fs.IncludeTargets)
+		return !isOpen && fs.URI != skip && is(fs.URI, fs.IncludeTargets)
 	})
-}
-
-// scriptNameOf is the script name of the file at uri: its base name
-// without the extension (`.ssl.txt` and `.ds.txt` have two).
-func scriptNameOf(uri string) string {
-	base := filepath.Base(uriToPath(uri))
-	base = strings.TrimSuffix(base, filepath.Ext(base))
-	if ext := strings.ToLower(filepath.Ext(base)); ext == ".ssl" || ext == ".ds" {
-		base = strings.TrimSuffix(base, filepath.Ext(base))
-	}
-	return base
 }
 
 // scriptLacksProcedure reports whether target, `Category.Script.Name` with

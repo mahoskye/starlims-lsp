@@ -104,15 +104,19 @@ func NewLexer(input string) *Lexer {
 
 // Tokenize returns all tokens from the input.
 func (l *Lexer) Tokenize() []Token {
-	var tokens []Token
+	// About three runes make a token in SSL as it is written: room for
+	// that up front, where growing from nothing copied the tokens over
+	// and over (70 MB allocated for 12 MB kept at 20,000 lines).
+	tokens := make([]Token, 0, len(l.input)/3+16)
 	l.pos = 0
 	l.line = 1
 	l.column = 1
 
-	// inRegionHeader is true between a `:REGION` keyword and the `;` that
-	// ends its header statement; that `;` switches the lexer into raw-text
-	// mode for the region body (issue #164).
-	inRegionHeader := false
+	// closer is the keyword that ends the body of a :REGION or
+	// :BEGININLINECODE block whose header is being read, "" outside one:
+	// the header's `;` switches the lexer into raw-text mode for the body
+	// (issue #164).
+	closer := ""
 
 	// A UTF-8 byte-order mark is an encoding marker, not source text.
 	// Editors strip it before the server sees the document, but a file read
@@ -182,7 +186,18 @@ func (l *Lexer) Tokenize() []Token {
 			tokens = append(tokens, l.readNumber())
 
 		case l.isIdentifierStart(char):
-			tokens = append(tokens, l.readIdentifier())
+			word := l.readIdentifier()
+			// A member's name is a name, and so are a procedure's and a
+			// label's: NIL too (the SSL runner sets and reads `o:NIL`, runs
+			// `:PROCEDURE NIL;` with DoProc("NIL") and Me:NIL(), and
+			// branches to `:LABEL NIL;`).
+			if n := len(tokens); n > 0 && tokens[n-1].Type == TokenPunctuation && tokens[n-1].Text == ":" {
+				word.Type = TokenIdentifier
+			} else if k := lastSignificant(tokens); k >= 0 && tokens[k].Type == TokenKeyword && (strings.EqualFold(tokens[k].Text, ":PROCEDURE") || tokens[k].Text == ":LABEL" ||
+				strings.EqualFold(tokens[k].Text, ":REGION") || strings.EqualFold(tokens[k].Text, ":BEGININLINECODE")) && !KeywordMember(tokens, k) {
+				word.Type = TokenIdentifier
+			}
+			tokens = append(tokens, word)
 
 		case char == '{' && l.leadsCodeBlock():
 			tokens = append(tokens, l.readCodeBlock())
@@ -199,20 +214,44 @@ func (l *Lexer) Tokenize() []Token {
 
 		// Region bodies are opaque payload retrieved via GetRegion() — they
 		// must not lex as SSL (issue #164). After the header's terminating
-		// `;`, consume raw text until a line-leading `:ENDREGION`.
+		// `;`, consume raw text until the `:ENDREGION` that closes it. An
+		// inline-code body ends as the compiler ends it, which reads
+		// `:BEGININLINECODE name;(.*?):ENDINLINECODE\s*;` as one statement
+		// (the SSL runner), its name on the next line too: no comment or
+		// quote in the body runs past that closer. The body is lexed as
+		// code, which ExecUdf may run, but on its own.
+		// `o :Region` is a member, its name a name, as in `o:Region`: no
+		// region begins.
+		if n := len(tokens) - 1; keywordMember(tokens, n, l.memberFollows()) {
+			word := tokens[n]
+			tokens[n] = Token{Type: TokenPunctuation, Text: ":", Line: word.Line, Column: word.Column, Offset: word.Offset}
+			tokens = append(tokens, Token{Type: TokenIdentifier, Text: word.Text[1:], Line: word.Line, Column: word.Column + 1, Offset: word.Offset + 1})
+			continue
+		}
 		last := tokens[len(tokens)-1]
 		switch {
 		case last.Type == TokenKeyword && strings.EqualFold(last.Text, ":REGION"):
-			inRegionHeader = true
-		case inRegionHeader && last.Type == TokenWhitespace && strings.Contains(last.Text, "\n"):
-			// Header never got its `;` on this line — bail out of region
-			// handling rather than guess where the body starts.
-			inRegionHeader = false
-		case inRegionHeader && last.Type == TokenPunctuation && last.Text == ";":
-			inRegionHeader = false
-			if body, ok := l.readRegionBody(); ok {
+			closer = ":ENDREGION"
+		case last.Type == TokenKeyword && strings.EqualFold(last.Text, ":BEGININLINECODE"):
+			closer = ":ENDINLINECODE"
+		case closer == ":ENDREGION" && last.Type == TokenWhitespace && strings.Contains(last.Text, "\n"),
+			closer != "" && last.Type == TokenKeyword && strings.HasPrefix(last.Text, ":"):
+			// Header never got its `;` — bail out of block handling
+			// rather than guess where the body starts.
+			closer = ""
+		case closer == ":ENDINLINECODE" && last.Type == TokenPunctuation && last.Text == ";":
+			tokens = l.lexInlineBody(tokens)
+			closer = ""
+		case closer != "" && last.Type == TokenPunctuation && last.Text == ";",
+			// A comment takes the head's `;` (`:REGION R1 /* c */ ;`): the
+			// compiler reads no region then, and runs none of the text
+			// before :ENDREGION (the SSL runner: GetRegion gives ""), so
+			// it is no code either.
+			closer == ":ENDREGION" && last.Type == TokenComment && strings.HasSuffix(last.Text, ";"):
+			if body, ok := l.readBlockBody(closer); ok {
 				tokens = append(tokens, body)
 			}
+			closer = ""
 		}
 	}
 
@@ -230,15 +269,31 @@ func (l *Lexer) Tokenize() []Token {
 // leadsCodeBlock reports whether the `{` at the current position opens a
 // code-block literal. The canonical form is `{|params| body}`, but stock
 // code also writes the bar with interior spacing — `{ |X| ... }` — which
-// the runtime accepts (issue #206). Only same-line spaces/tabs may sit
-// between the brace and the bar; anything else is an array literal or
-// class instantiation.
+// the runtime accepts (issue #206), and a line break or a comment may sit
+// there too: the SSL runner runs `AScan(a, {` with `|n| n == 1})` on the
+// next line. No item of an array starts with a bar, so a bar after the
+// brace and whatever whitespace and comments follow it opens a block.
 func (l *Lexer) leadsCodeBlock() bool {
 	i := 1
-	for l.peek(i) == ' ' || l.peek(i) == '\t' {
-		i++
+	for {
+		switch r := l.peek(i); {
+		case r == '|':
+			return true
+		case r != 0 && unicode.IsSpace(r):
+			i++
+		case r == '/' && l.peek(i+1) == '*':
+			j := i + 2
+			for l.peek(j) != ';' && l.peek(j) != 0 {
+				j++
+			}
+			if l.peek(j) == 0 {
+				return false
+			}
+			i = j + 1
+		default:
+			return false
+		}
 	}
-	return l.peek(i) == '|'
 }
 
 func (l *Lexer) peek(offset int) rune {
@@ -254,17 +309,65 @@ func (l *Lexer) isArrayAccessContext(tokens []Token) bool {
 		if t.Type == TokenWhitespace || t.Type == TokenComment {
 			continue
 		}
-		// Array access follows identifiers, numbers, strings, or closing delimiters
+		// A bare AND or OR after an operand, or a bare NOT spaced from the
+		// `[`, is the operator misspelt (diag.bare_logical_operator), and
+		// what follows is a bracket string: `a AND [x AND y]`. A variable
+		// may be named so (`and[1]` indexes in the SSL runner), which the
+		// other places keep.
+		if t.Type == TokenIdentifier && bareLogicalWord(tokens, i) {
+			return false
+		}
+		// Array access follows identifiers, numbers, strings, or closing
+		// delimiters, an array literal's `}` included (`{"a", "b"}[n]`).
 		// Keywords are NOT included - [bracket] after :IF should be a string, not array access
 		if t.Type == TokenIdentifier || t.Type == TokenNumber || t.Type == TokenString {
 			return true
 		}
-		if t.Type == TokenPunctuation && (t.Text == ")" || t.Text == "]") {
+		if t.Type == TokenPunctuation && (t.Text == ")" || t.Text == "]" || t.Text == "}") {
 			return true
 		}
-		return false
+		// So does a member written with a dot, or a name with a dot in
+		// it: `a.b[0]` indexes (the SSL runner: "Index was out of range").
+		return dottedMember(t)
 	}
 	return false
+}
+
+// bareLogicalWord reports whether tokens[i], an identifier, is a bare AND
+// or OR written after an operand, or a bare NOT with white space after it.
+func bareLogicalWord(tokens []Token, i int) bool {
+	switch strings.ToUpper(tokens[i].Text) {
+	case "AND", "OR":
+		for j := i - 1; j >= 0; j-- {
+			p := tokens[j]
+			if p.Type == TokenWhitespace || p.Type == TokenComment {
+				continue
+			}
+			// .T., .F. and NIL are values, and `n++` ends one too.
+			return p.Type == TokenIdentifier || p.Type == TokenNumber || p.Type == TokenString ||
+				(p.Type == TokenPunctuation && (p.Text == ")" || p.Text == "]" || p.Text == "}")) ||
+				(p.Type == TokenKeyword && (strings.HasPrefix(p.Text, ".") || strings.EqualFold(p.Text, "NIL"))) ||
+				(p.Type == TokenOperator && (p.Text == "++" || p.Text == "--")) ||
+				dottedMember(p)
+		}
+	case "NOT":
+		return i+1 < len(tokens) && tokens[i+1].Type == TokenWhitespace
+	}
+	return false
+}
+
+// dottedMember reports whether t is a member written with a dot (`.p` of
+// `o.p`), which ends an operand as `o:p` does.
+func dottedMember(t Token) bool {
+	if t.Type != TokenUnknown || len(t.Text) < 2 || t.Text[0] != '.' {
+		return false
+	}
+	for _, r := range t.Text[1:] {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *Lexer) isWhitespace(char rune) bool {
@@ -450,20 +553,233 @@ func (l *Lexer) isKeywordStart(tokens []Token) bool {
 		if !endsReceiver(t) {
 			return true
 		}
+		// `:LABEL` in capitals is the label keyword even written against
+		// a value (`o:LABELID`, the SSL runner: "Expected ;, found
+		// LABELID").
 		if i == len(tokens)-1 {
-			return false
+			return strings.HasPrefix(l.peekWord(1), "LABEL") || forKeywordDue(tokens, i, ":"+l.peekWord(1))
 		}
 		return isKeywordWord(l.peekWord(1))
 	}
 	return true
 }
 
+// lastSignificant returns the index of the last token that is not white
+// space or a comment, -1 for none.
+func lastSignificant(tokens []Token) int {
+	for k := len(tokens) - 1; k >= 0; k-- {
+		if tokens[k].Type != TokenWhitespace && tokens[k].Type != TokenComment {
+			return k
+		}
+	}
+	return -1
+}
+
+// KeywordMember reports whether the keyword at tokens[i] is a member
+// name: after a value, the SSL runner reads `:Word` as a member for
+// every keyword in any case, on its line or the next, but a word that
+// begins `LABEL` in capitals (5 for `o :Default`, `o :Error + 1`,
+// `o⏎:LabelText`). A word that begins `Label` otherwise is one on the
+// next line too. Other keywords are taken for members only on the
+// value's line, where a lost `;` before a statement is likelier than such
+// a member; and only in a statement whose head reads an expression (`x :=
+// o :Default`, `:RETURN o :Error`, `:FOR i := o :Region`): a header's own
+// words stay keywords (`:FOR i := n :TO m`, `:DECLARE a :DEFAULT`). :BEGININLINECODE is none: the compiler takes it for a block
+// wherever it stands ("Unterminated inline code block").
+func KeywordMember(tokens []Token, i int) bool {
+	follow := followNone
+	if j := i + 1; j < len(tokens) {
+		for j < len(tokens) && (tokens[j].Type == TokenWhitespace || tokens[j].Type == TokenComment) {
+			j++
+		}
+		if j < len(tokens) {
+			follow = followOf(tokens[j].Text, j == i+1)
+		}
+	}
+	return keywordMember(tokens, i, follow)
+}
+
+// What may follow a keyword on the line after a value, as the compiler
+// reads it: a member reading goes on with `;`, an operator, a call or
+// subscript bracket, a closing one, a `,` or another `:`; any other text
+// (a name, a literal) is the keyword's own operand.
+const (
+	followNone      = iota // a name, a literal, nothing
+	followEnd              // `;`
+	followMore             // what only a member takes (`:=`, `*`, `)`)
+	followOperand          // `(`, `[`, `-` or `+` after a space: an operand may start so
+	followOperandOn        // the same against the keyword: a call, a subscript
+)
+
+// followOf reads text, which starts where the token after a keyword does,
+// against it when glued.
+func followOf(text string, glued bool) int {
+	if text == "" {
+		return followNone
+	}
+	switch c := text[0]; {
+	case c == ';':
+		return followEnd
+	case strings.IndexByte("([+-", c) >= 0 && glued:
+		return followOperandOn
+	case strings.IndexByte("([+-", c) >= 0:
+		return followOperand
+	case strings.IndexByte(")]},*/%^=<>#$", c) >= 0:
+		return followMore
+	case c == ':':
+		return followMore // `:=`, or a member of the member
+	case c == '!':
+		return boolFollow(len(text) > 1 && text[1] == '=')
+	case c == '.':
+		u := strings.ToUpper(text)
+		return boolFollow(strings.HasPrefix(u, ".AND.") || strings.HasPrefix(u, ".OR."))
+	}
+	return followNone
+}
+
+func boolFollow(more bool) int {
+	if more {
+		return followMore
+	}
+	return followNone
+}
+
+// memberFollows reads what follows the keyword just read, past white
+// space and comments (followOf).
+func (l *Lexer) memberFollows() int {
+	i := l.pos
+	for i < len(l.input) {
+		switch c := l.input[i]; {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			i++
+			continue
+		case c == '/' && i+1 < len(l.input) && l.input[i+1] == '*':
+			for i < len(l.input) && l.input[i] != ';' {
+				i++
+			}
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(l.input) {
+		return followNone
+	}
+	return followOf(string(l.input[i:min(i+5, len(l.input))]), i == l.pos)
+}
+
+// blockKeywords shape blocks: on the line after a value, `:ENDIF;` is far
+// likelier a statement that lost its `;` than a member, so only text no
+// statement could hold after it (`:Next(10)`) makes one a member.
+var blockKeywords = map[string]bool{
+	":IF": true, ":ELSE": true, ":ENDIF": true, ":WHILE": true, ":ENDWHILE": true, ":LOOP": true, ":EXITWHILE": true,
+	":FOR": true, ":NEXT": true, ":EXITFOR": true, ":BEGINCASE": true, ":CASE": true, ":OTHERWISE": true,
+	":ENDCASE": true, ":EXITCASE": true, ":TRY": true, ":CATCH": true, ":FINALLY": true, ":ENDTRY": true,
+	":ERROR": true, ":RESUME": true, ":PROCEDURE": true, ":ENDPROC": true, ":CLASS": true, ":REGION": true,
+	":ENDREGION": true, ":ENDINLINECODE": true, ":ENDFOR": true,
+}
+
+// operandFirst: a keyword whose statement goes on with an expression,
+// which a `(`, `[` (a string) or sign may begin (`:RETURN (n);`, `:IF -n
+// < 0;`). After any other a `(` can only be a member's call (the SSL
+// runner: 42 for `o` then `:Default (21)`, and `:NEXT (10)` is no
+// statement).
+func operandFirst(kw string) bool {
+	switch kw {
+	case ":RETURN", ":IF", ":WHILE", ":CASE", ":TO", ":STEP":
+		return true
+	}
+	return false
+}
+
+// keywordMember is KeywordMember, told what follows the keyword.
+func keywordMember(tokens []Token, i int, follow int) bool {
+	t := tokens[i]
+	if t.Type != TokenKeyword || !strings.HasPrefix(t.Text, ":") || strings.HasPrefix(t.Text[1:], "LABEL") || strings.EqualFold(t.Text, ":BEGININLINECODE") {
+		return false
+	}
+	// On the line after a value, the compiler reads any `:Word` as a member
+	// (the SSL runner: `x := o⏎:Default;` gives o:Default, `x := o⏎:Else;`
+	// inside an :IF too); one that what follows shows cannot be (`:RETURN
+	// nA;`) is a statement that lost its `;`.
+	kw := strings.ToUpper(t.Text)
+	nextLine := follow == followMore || follow == followOperandOn ||
+		follow == followOperand && !operandFirst(kw) ||
+		follow == followEnd && !blockKeywords[kw]
+	for k := i - 1; k >= 0; k-- {
+		switch u := tokens[k]; {
+		case u.Type == TokenWhitespace && strings.Contains(u.Text, "\n") && !nextLine:
+			return false
+		case u.Type == TokenWhitespace || u.Type == TokenComment:
+		case !endsReceiver(u):
+			return false
+		default:
+			return readsExpression(tokens, k, t.Text)
+		}
+	}
+	return false
+}
+
+// readsExpression reports whether the statement that holds tokens[k]
+// begins with no keyword, or with one followed by an expression, where
+// the keyword kw that follows tokens[k] is none of the statement's own.
+func readsExpression(tokens []Token, k int, kw string) bool {
+	head := -1
+	for j := k; j >= 0 && tokens[j].Text != ";"; j-- {
+		if tokens[j].Type != TokenWhitespace && tokens[j].Type != TokenComment {
+			head = j
+		}
+	}
+	if head < 0 || tokens[head].Type != TokenKeyword || !strings.HasPrefix(tokens[head].Text, ":") {
+		return true
+	}
+	switch strings.ToUpper(tokens[head].Text) {
+	case ":RETURN", ":IF", ":WHILE", ":CASE":
+		return true
+	case ":FOR":
+		return !forKeywordDue(tokens, k, kw)
+	}
+	return false
+}
+
+// forKeywordDue reports whether kw, after tokens[k], is the :FOR head's
+// own: `:TO` until the head has one, then `:STEP` until it has one.
+// Elsewhere in the head a `:Word` after a value is a member, in any case,
+// written against it or not (the SSL runner: `:FOR i := 1 :TO n:STEP 2`
+// and `:FOR i := o :Step :TO 6` run).
+func forKeywordDue(tokens []Token, k int, kw string) bool {
+	to, step := false, false
+	for ; k >= 0 && tokens[k].Text != ";"; k-- {
+		t := tokens[k]
+		if t.Type != TokenKeyword {
+			continue
+		}
+		switch strings.ToUpper(t.Text) {
+		case ":TO":
+			to = true
+		case ":STEP":
+			step = true
+		case ":FOR":
+			switch strings.ToUpper(kw) {
+			case ":TO":
+				return !to
+			case ":STEP":
+				return to && !step
+			}
+			return false
+		}
+	}
+	return false
+}
+
 // endsReceiver reports whether a token can end a member-access receiver.
 // NIL is a value too: `NIL:ToString()` is a (failing) member call that
 // nil_method_call reports, not an unknown `:ToString` keyword (issue #328).
+// So does a member written with a dot, or a name with a dot in it:
+// `V.W:Foo` (the SSL runner sets and reads Foo).
 func endsReceiver(t Token) bool {
 	return t.Type == TokenIdentifier || (t.Type == TokenPunctuation && (t.Text == ")" || t.Text == "]")) ||
-		(t.Type == TokenKeyword && strings.EqualFold(t.Text, "NIL"))
+		(t.Type == TokenKeyword && strings.EqualFold(t.Text, "NIL")) || dottedMember(t)
 }
 
 // peekWord returns the identifier characters starting `offset` runes
@@ -718,56 +1034,26 @@ func (l *Lexer) codeBlockStringEnd(prevSig rune) int {
 	return 0
 }
 
-// readRegionBody consumes the raw text of a :REGION body: everything from
-// the current position up to (but not including) the closing :ENDREGION.
-// A line-leading :ENDREGION (only whitespace before it) closes the body at
-// the start of its line. Mid-line, the complete `:ENDREGION;` closes it at
-// the colon, so `}:ENDREGION;` ends a template whose last line carries the
-// closer (issue #304); a mid-line :ENDREGION without its `;` is body text.
-// With no terminator the body runs to EOF (the unclosed-block
-// check still fires on the missing :ENDREGION). Returns ok=false when the
-// body is empty (e.g. `:REGION X; :ENDREGION;` on one line).
-func (l *Lexer) readRegionBody() (Token, bool) {
+// readBlockBody consumes the raw text of a :REGION or :BEGININLINECODE
+// body: everything from the current position up to (but not including)
+// closer, its closing :ENDREGION or :ENDINLINECODE, which is found as the
+// :ENDREGION of a region is.
+// As the compiler reads it (the SSL runner), the first `:ENDREGION` that
+// whitespace, line ends included, and then `;` follow closes the body at
+// its colon, wherever it stands: at the start of a line, after the text
+// of the last (`}:ENDREGION;`, issue #304) or on the header's line. The
+// text before it is the body, indentation and the spaces of
+// `:REGION X; :ENDREGION;` included: GetRegion returns them. A
+// `:ENDREGION` with no `;` after it is body text, at the start of a line
+// too. With no terminator the body runs to EOF (the unclosed-block check
+// still fires on the missing :ENDREGION). Returns ok=false when the body
+// is empty (`:REGION X;:ENDREGION;`).
+func (l *Lexer) readBlockBody(closer string) (Token, bool) {
 	start := l.pos
 	line := l.line
 	col := l.column
 
-	end := -1
-	// runStart marks where the current run of leading whitespace began — the
-	// line start, or the body start for text on the header line itself. The
-	// body is cut there so the terminator line's indentation lexes normally.
-	runStart := l.pos
-	atLineLead := true
-	for i := l.pos; i < len(l.input); i++ {
-		c := l.input[i]
-		if c == '\n' {
-			atLineLead = true
-			runStart = i + 1
-			continue
-		}
-		if !atLineLead {
-			// Mid-line, only the complete `:ENDREGION;` closes the body,
-			// cut at the colon so the text before it stays payload
-			// (`}:ENDREGION;` after a JSON template, issue #304). A
-			// mid-line `:ENDREGION` without its `;` stays body text.
-			if c == ':' && l.matchesEndRegion(i) && l.endRegionTerminated(i) {
-				end = i
-				break
-			}
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\r' {
-			continue
-		}
-		if l.matchesEndRegion(i) {
-			end = runStart
-			break
-		}
-		atLineLead = false
-	}
-	if end < 0 {
-		end = len(l.input)
-	}
+	end := l.closerAt(closer)
 	if end <= start {
 		return Token{}, false
 	}
@@ -780,10 +1066,62 @@ func (l *Lexer) readRegionBody() (Token, bool) {
 	return Token{Type: TokenRegionBody, Text: text.String(), Line: line, Column: col, Offset: start}, true
 }
 
-// matchesEndRegion reports whether the input at i starts a `:ENDREGION`
-// keyword (case-insensitive, not a prefix of a longer identifier).
-func (l *Lexer) matchesEndRegion(i int) bool {
-	const kw = ":ENDREGION"
+// closerAt is where the body that starts at the current position ends: at
+// the first closer, `:ENDREGION` or `:ENDINLINECODE`, that only white
+// space parts from its `;`, or at the end of the input.
+func (l *Lexer) closerAt(closer string) int {
+	for i := l.pos; i < len(l.input); i++ {
+		if l.input[i] == ':' && l.matchesCloser(i, closer) && l.closerTerminated(i, closer) {
+			return i
+		}
+	}
+	return len(l.input)
+}
+
+// lexInlineBody lexes an inline-code body, from the current position up
+// to its closing `:ENDINLINECODE` (found as readBlockBody finds it), on its
+// own, so that nothing in it reaches past the closer, and appends its
+// tokens, placed where they stand, to tokens.
+func (l *Lexer) lexInlineBody(tokens []Token) []Token {
+	start, line, col := l.pos, l.line, l.column
+	end := l.closerAt(":ENDINLINECODE")
+	var body []Token
+	if end > start {
+		body = NewLexer(string(l.input[start:end])).Tokenize()
+		body = body[:len(body)-1] // the body's EOF is none
+	}
+	for _, t := range body {
+		// A closer the compiler did not take (`:EndInlineCode x`, no `;`
+		// after it) is body text, which no rule may read as the end.
+		if t.Type == TokenKeyword && strings.EqualFold(t.Text, ":ENDINLINECODE") {
+			t.Type = TokenUnknown
+		}
+		if t.Line == 1 {
+			t.Column += col - 1
+		}
+		t.Line += line - 1
+		t.Offset += start
+		tokens = append(tokens, t)
+	}
+	for l.pos < end {
+		l.advance()
+	}
+	// The closer is the keyword, also where a name ends right before it
+	// (`FROM t:ENDINLINECODE;`), which would read as a member of `t`.
+	if end < len(l.input) {
+		line, col := l.line, l.column
+		for range len(":ENDINLINECODE") {
+			l.advance()
+		}
+		tokens = append(tokens, Token{Type: TokenKeyword, Text: string(l.input[end:l.pos]), Line: line, Column: col, Offset: end})
+	}
+	return tokens
+}
+
+// matchesCloser reports whether the input at i starts the keyword kw,
+// `:ENDREGION` or `:ENDINLINECODE` (case-insensitive, not a prefix of a
+// longer identifier).
+func (l *Lexer) matchesCloser(i int, kw string) bool {
 	if i+len(kw) > len(l.input) {
 		return false
 	}
@@ -798,15 +1136,16 @@ func (l *Lexer) matchesEndRegion(i int) bool {
 	return true
 }
 
-// endRegionTerminated reports whether the `:ENDREGION` keyword at i is
-// followed, on the same line, by its terminating `;` (spaces and tabs
-// allowed in between).
-func (l *Lexer) endRegionTerminated(i int) bool {
-	for j := i + len(":ENDREGION"); j < len(l.input); j++ {
-		switch l.input[j] {
-		case ' ', '\t':
+// closerTerminated reports whether the closer kw at i is
+// followed by its terminating `;`, with only white space, line ends and
+// a no-break space included, between (the SSL runner closes the region
+// at `:ENDREGION` and a no-break space or NEL before the `;`).
+func (l *Lexer) closerTerminated(i int, kw string) bool {
+	for j := i + len(kw); j < len(l.input); j++ {
+		switch r := l.input[j]; {
+		case l.isWhitespace(r):
 			continue
-		case ';':
+		case r == ';':
 			return true
 		default:
 			return false
@@ -884,6 +1223,13 @@ func GetContextAtPosition(tokens []Token, line, column int) ContextType {
 			inToken = true
 		}
 
+		// Right after a closed comment or string the caret is out of it:
+		// `/* set;nTotal` puts the caret at the start of the name, where
+		// hover and rename answer as the other requests do. Right after
+		// one still open, it is still in it.
+		if inToken && line == tokenEndLine && column == tokenEndCol && closedText(token) {
+			inToken = false
+		}
 		if inToken {
 			switch token.Type {
 			case TokenString, TokenCodeBlock, TokenRegionBody:
@@ -897,6 +1243,20 @@ func GetContextAtPosition(tokens []Token, line, column int) ContextType {
 	}
 
 	return ContextCode
+}
+
+// closedText reports whether a comment or string token ends with its
+// closing character: a comment's `;`, a string's quote or `]`.
+func closedText(t *Token) bool {
+	r := []rune(t.Text)
+	switch {
+	case t.Type == TokenComment:
+		return len(r) > 2 && r[len(r)-1] == ';'
+	case t.Type == TokenString && len(r) >= 2:
+		open, end := r[0], r[len(r)-1]
+		return (open == '"' || open == '\'') && end == open || open == '[' && end == ']'
+	}
+	return false
 }
 
 // IsInsideStringOrComment returns true if the position is inside a string or comment.

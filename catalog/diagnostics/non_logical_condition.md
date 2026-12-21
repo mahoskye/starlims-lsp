@@ -21,6 +21,24 @@ history:
       .AND. or .OR. Only literals are judged, since a variable's or call's
       type is not known statically. Matches ssl-style-guide's
       no_truthy_falsy_coercion (authoritative, error).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A condition that starts with a number in exponent form is no
+      longer called a number literal. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A number with a unary plus is a number: `:IF +2;` validated clean,
+      and the SSL runner refuses it ("invalid operand: 2 … for operator:
+      asBool"). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A number with several signs (`:IF -+1;`, `:IF - -2;`, `-(+2)`) is a
+      number: only one sign was looked through. The SSL runner refuses
+      each ("invalid operand: -1 … for operator: asBool"). Raised by an
+      independent checker.
 issues: []
 ---
 
@@ -31,12 +49,14 @@ Flags a literal of a non-logical type where SSL tests a logical value:
 - the condition of `:IF`, `:WHILE`, or `:CASE`;
 - the left operand of `.AND.` or `.OR.`, anywhere in an expression.
 
-A literal of a non-logical type is a string, number (including a negated
-number such as `-1`), `NIL`, array, or code-block literal, looking through
+A literal of a non-logical type is a string, number (including a signed
+number such as `-1` or `+2`), `NIL`, array, or code-block literal, looking through
 parentheses. SSL has no truthy/falsy coercion, so each of these raises
 when it runs (reference keywords/IF, operators/and). The range covers the
 literal, and the message names its type. Error severity: the statement
-cannot run.
+cannot run. A condition is judged only when it is read whole: `:IF 1e5 >
+3;` reads as `1` and a word (scientific_notation) and is a comparison,
+which the SSL runner runs.
 
 It must NOT flag:
 

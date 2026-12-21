@@ -29,6 +29,33 @@ history:
       no file of the corpus declares. Whether those classes compile in
       STARLIMS is not known, and a workspace is not the system; that
       case is `unknown_procedure`'s, a warning.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      GetMethods, GetProperties, ToJson and OverridePropertyHandlers are
+      methods every object has: the SSL runner runs each in a class with
+      no :INHERIT. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A `Me:` or `Base:` call in an inline-code body is text the class
+      reads, not a call: it gets no finding (the SSL runner compiles the
+      class). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE in an inline-code body declares no method, and
+      `:PROCEDURE B.X` declares `B.X`, no `B`: a `Me:B()` call in such a
+      class had no finding, and the SSL runner refuses it ("Invalid method
+      in call Base:b()"). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      `o:_CallBuiltinGetProperty("sX")` and the other methods a
+      property handler calls, and `Invoke` and
+      `GetDynamicFieldNames`, were reported as no method of the
+      class (unknown_procedure's list of methods every object has,
+      which this rule shares).
 issues: []
 ---
 
@@ -51,7 +78,9 @@ It must NOT flag:
 
 - a method every object has (`AddProperty`, `GetProperty`, `SetProperty`,
   `IsProperty`, `IsMethod`, `InvokeMethod`, `Serialize`, ...: the type
-  reference's `object`), nor `Constructor`;
+  reference's `object`; and `GetMethods`, `GetProperties`, `ToJson` and
+  `OverridePropertyHandlers`, which the SSL runner runs on any object
+  and the reference's `object` does not list), nor `Constructor`;
 - a field, read or written (`Me:nDays`, `Me:nNew := 2`): a property can be
   added while the code runs, and a write adds one;
 - anything in a class with an `:INHERIT` or an `:INCLUDE`, whether or not

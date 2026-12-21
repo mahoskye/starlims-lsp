@@ -32,7 +32,7 @@ func statementHeads(text string) []string {
 func rangeOnEachLineChangesNothing(t *testing.T, formatted string, opts FormattingOptions) {
 	t.Helper()
 	for i := 0; i < strings.Count(formatted, "\n"); i++ {
-		edits := FormatDocumentRange(formatted, i, 0, i, 0, opts)
+		edits := FormatDocumentRange(formatted, i, i, 0, opts)
 		if len(edits) == 0 {
 			continue
 		}

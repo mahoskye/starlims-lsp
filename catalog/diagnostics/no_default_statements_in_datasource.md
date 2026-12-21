@@ -45,6 +45,42 @@ history:
       parameters inline, which neither this rule nor
       datasource_default_required flags; a :DEFAULT there is still
       flagged, the ban covering the whole file.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Corrected #328. The builder rewrites only the data source's first
+      :PARAMETERS; a procedure that does not hold it is plain SSL, where
+      the SSL runner refuses an inline default ("Expected ;, found :=") and
+      runs :DEFAULT. Such a procedure's :DEFAULT is no longer flagged, and
+      its inline default is reported by inline_default_outside_datasource.
+      A :DEFAULT outside every procedure, or in the procedure that holds
+      the data source's :PARAMETERS, is still flagged: whether it is an
+      error there is the open question on ssl-style-guide#48.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A script-level `:DEFAULT` is not flagged when the data source's own
+      `:PARAMETERS` stands in a helper procedure above it: the script
+      level is plain SSL then, the inline form there is
+      inline_default_outside_datasource's error, and the SSL runner's
+      RunDS runs the `:DEFAULT` form (10 with no argument, 6 with 3).
+      Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :DEFAULT that defaults a name of a later :PARAMETERS in the data
+      source's scope is not flagged: that :PARAMETERS is plain SSL, and the
+      fix inline_default_outside_datasource asks for led straight to this
+      error. The SSL runner's RunDS gives 3 and 7. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      The data source's own :PARAMETERS is the first written in
+      capitals, the only form the builder reads: a helper procedure's
+      `:parameters p;` is plain SSL, and its :DEFAULT is not flagged
+      (the SSL runner: RunDS gives '6'). Raised by an independent
+      checker.
 issues: []
 ---
 
@@ -52,8 +88,11 @@ issues: []
 
 Data-source-only rule (the file must be detected as a data source — URI
 ending in `.ds` or `.ds.txt`; the spec fences run with
-`is_data_source_file: true`). Flags every `:DEFAULT` keyword token in the
-file, in any casing, as an error ranged on the keyword. Data source files
+`is_data_source_file: true`). Flags every `:DEFAULT` keyword token, in any
+casing, in the scope that holds the data source's own `:PARAMETERS` (the
+first in the file): the procedure it stands in, or the script level. With
+no `:PARAMETERS` in the file, the script level. Each is an error ranged on
+the keyword. Data source files
 declare parameter defaults inline (`:PARAMETERS p1 := val1, p2 := val2;`);
 the server-side builder itself rewrites that form into `:DEFAULT`
 statements during preprocessing, so a source-level `:DEFAULT` is always
@@ -67,11 +106,20 @@ It must NOT flag:
   this one);
 - a `:PARAMETERS` statement whose parameters carry no defaults at all
   (again `datasource_default_required`'s finding, not this rule's);
-- an inline `:=` default on a procedure nested in the data source
-  (`:PROCEDURE Widen; :PARAMETERS nWidth := 4;`). The ban covers the
-  whole file, so the inline form is how a nested procedure defaults a
-  parameter too; `datasource_default_required` exempts that procedure's
-  `:PARAMETERS` and does not require one (issue #328);
+- a `:DEFAULT` in a procedure that does not hold the data source's
+  `:PARAMETERS` (`:PROCEDURE Widen; :PARAMETERS nWidth; :DEFAULT nWidth,
+  4;`). The builder leaves that procedure as plain SSL, where `:DEFAULT`
+  is how a parameter is defaulted and an inline `:=` does not compile
+  (`inline_default_outside_datasource` reports that form);
+- a `:DEFAULT` that defaults a name of a later `:PARAMETERS` in the same
+  scope (`:PARAMETERS nA := 1;` then `:PARAMETERS nB;` and `:DEFAULT nB,
+  2;`): every `:PARAMETERS` but the first is plain SSL, the form
+  `inline_default_outside_datasource` asks for, and the SSL runner's
+  `RunDS` runs it (3);
+- a `:DEFAULT` at the script level when the data source's `:PARAMETERS`
+  stands in a procedure above it (`:PROCEDURE Helper; :PARAMETERS nX :=
+  1; ... :ENDPROC;` then `:PARAMETERS nLab; :DEFAULT nLab, 5;`): the
+  script level is plain SSL then, and the SSL runner runs it;
 - anything in ordinary (non-data-source) SSL files, where `:DEFAULT`
   statements are the normal way to set parameter defaults — the check
   simply does not run outside data source files.
@@ -98,7 +146,8 @@ It must NOT flag:
 ```ssl
 :PARAMETERS sStatus := "A";
 :PROCEDURE Widen;
-	:PARAMETERS nWidth := 4;
+	:PARAMETERS nWidth;
+	:DEFAULT nWidth, 4;
 	:RETURN nWidth * 2;
 :ENDPROC;
 ```

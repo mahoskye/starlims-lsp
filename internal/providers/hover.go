@@ -20,13 +20,31 @@ type Hover struct {
 func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) *Hover {
 	word := lexer.GetWordAtPosition(text, line, column)
 
-	if word == "" {
-		return nil
+	// `.T.`, `.AND.`, `:=` and `!=` are tokens, not words: the letters of
+	// `.AND.` are no identifier (rename A25), and `=` has none. The token
+	// under the cursor answers, unless the cursor also touches an
+	// identifier beside it (`.NOT.bDone`).
+	if word == "" || wordInKeywordOrOperatorToken(lexText(text), text, line, column) {
+		if hover := tokenHover(text, line, column); hover != nil || word == "" {
+			return hover
+		}
 	}
 
-	// Try each hover provider in order
-	if hover := getKeywordHover(word); hover != nil {
-		return hover
+	// A :LABEL, :REGION or :BEGININLINECODE name is a name, whatever
+	// built-in or literal it is spelled like (`:LABEL Len;`).
+	if named := strings.ToUpper(string(lineRunes(text, line))); strings.Contains(named, "LABEL") || strings.Contains(named, "REGION") || strings.Contains(named, "INLINECODE") {
+		if role := roleAtTextPosition(text, line, column); role == parser.RoleLabelName || role == parser.RoleBlockName {
+			return nil
+		}
+	}
+
+	// Try each hover provider in order. A keyword is written with its
+	// colon: `Step` without one is a name (the SSL runner runs it as a
+	// variable and as a procedure).
+	if !identifierAt(text, line, column) {
+		if hover := getKeywordHover(word); hover != nil {
+			return hover
+		}
 	}
 	if hover := getClassContextHover(word); hover != nil {
 		return hover
@@ -46,7 +64,8 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	if hover := getSpecialFormHover(word); hover != nil {
 		return hover
 	}
-	if hover := getLiteralHover(word); hover != nil {
+	// A name spelled as a literal (`:PROCEDURE NIL;`) is a name.
+	if hover := getLiteralHover(word); hover != nil && !identifierAt(text, line, column) {
 		return hover
 	}
 	if hover := getOperatorHover(word); hover != nil {
@@ -56,13 +75,23 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	// the file's like-named procedure or variable (issue #184). Reporting
 	// the local `sName` for `oRec:sName` is a wrong answer; the earlier
 	// providers above answer from published inventory data and stay.
-	if roleAtTextPosition(text, line, column) == parser.RoleMember {
+	role := roleAtTextPosition(text, line, column)
+	if role == parser.RoleMember {
 		return nil
+	}
+	// A variable may share a procedure's name (`:DECLARE sName;` beside
+	// `:PROCEDURE sName;`): where the name is used or declared as a
+	// variable, the variable in force answers, as definition finds it.
+	visible := VisibleVariables(procedures, variables, line)
+	if role == parser.RoleVariable || role == parser.RoleDeclaredName {
+		if hover := getVariableHover(text, word, visible); hover != nil {
+			return hover
+		}
 	}
 	if hover := getProcedureHover(word, procedures); hover != nil {
 		return hover
 	}
-	if hover := getVariableHover(text, word, VisibleVariables(procedures, variables, line)); hover != nil {
+	if hover := getVariableHover(text, word, visible); hover != nil {
 		return hover
 	}
 
@@ -351,22 +380,12 @@ func formatFunctionParameters(params []ParameterInformation) string {
 // and methods drawn from the SSL element reference.
 func getClassHover(word string) *Hover {
 	wordLower := strings.ToLower(word)
-
-	var canonical string
-	for _, className := range constants.SSLClassNames {
-		if strings.ToLower(className) == wordLower {
-			canonical = className
-			break
-		}
-	}
-	if canonical == "" {
+	canonical, ok := constants.CanonicalClassName(word)
+	if !ok {
 		return nil
 	}
 
-	det, ok := constants.GeneratedClassDetails[wordLower]
-	if !ok {
-		return &Hover{Contents: fmt.Sprintf("**%s**\n\nBuilt-in SSL class", canonical)}
-	}
+	det := constants.GeneratedClassDetails[wordLower]
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**", canonical)
@@ -470,6 +489,19 @@ func writeMemberTables(b *strings.Builder, properties []constants.ClassProperty,
 			b.WriteString("\n")
 		}
 	}
+}
+
+// tokenHover answers for the literal or operator token at the cursor.
+func tokenHover(text string, line, column int) *Hover {
+	tokens, _ := tokensAround(lexText(text), line, column)
+	i := tokenIndexAtPosition(tokens, line, column)
+	if i < 0 {
+		return nil
+	}
+	if hover := getLiteralHover(tokens[i].Text); hover != nil {
+		return hover
+	}
+	return getOperatorHover(tokens[i].Text)
 }
 
 // getLiteralHover returns hover information for a literal from its
@@ -821,6 +853,34 @@ func ParseSQLPlaceholders(sqlString string) []SQLPlaceholder {
 	return placeholders
 }
 
+// InSQLQuote reports whether byte at of sql stands inside a single-quoted
+// SQL value, the quotes paired from the left as the compiler's SqlParamsSsl
+// pairs them (`('[^']*')|(\?[^\?]+\?)`): a `?name?` there is text, which
+// it keeps as it is, and the database reads `'?'` as text too (the SSL
+// runner: SQLExecute("SELECT '?nA?' AS a") gives "?nA?"). That holds for
+// the text SQL runs whole: in a piece joined to others the pairing may be
+// another (`"' AND ID = ?nId? AND C = '"`).
+func InSQLQuote(sql string, at int) bool {
+	for i := 0; i < len(sql) && i < at; i++ {
+		switch sql[i] {
+		case '\'':
+			end := strings.IndexByte(sql[i+1:], '\'')
+			if end < 0 {
+				return false
+			}
+			if at <= i+1+end {
+				return true
+			}
+			i += end + 1
+		case '?':
+			if end, _, ok := parseNamedPlaceholder(sql, i); ok {
+				i = end
+			}
+		}
+	}
+	return false
+}
+
 func parseNamedPlaceholder(sqlString string, start int) (int, string, bool) {
 	if start < 0 || start >= len(sqlString) || sqlString[start] != '?' {
 		return 0, "", false
@@ -907,11 +967,19 @@ func GetSQLPlaceholderHover(stringContent string, columnInString int) *Hover {
 	return nil
 }
 
-// GetSQLPlaceholderHoverFromToken returns hover for a SQL placeholder when the cursor is inside a string token.
-// line and column are 1-based positions in the document, the column in runes.
-// A string may span lines: the placeholder answers on whichever line it sits.
+// GetSQLPlaceholderHoverFromToken returns hover for a SQL placeholder when
+// the cursor is inside a string token or a :REGION body, whose text
+// GetRegion hands to SQLExecute. line and column are 1-based positions in
+// the document, the column in runes. A string may span lines: the
+// placeholder answers on whichever line it sits.
 func GetSQLPlaceholderHoverFromToken(tokens []lexer.Token, line, column int) *Hover {
 	for _, token := range tokens {
+		if token.Type == lexer.TokenRegionBody {
+			if offset, ok := stringTokenByteOffset(token, line, column); ok {
+				return GetSQLPlaceholderHover(token.Text, offset)
+			}
+			continue
+		}
 		if token.Type != lexer.TokenString {
 			continue
 		}
@@ -1062,4 +1130,29 @@ func RenderDataSourceHover(display string, entryParams []string, extra int) stri
 		fmt.Fprintf(&b, "\n\n*+%d other match(es) — use go-to-definition to choose*", extra)
 	}
 	return b.String()
+}
+
+// identifierAt reports whether an identifier token covers the 1-based
+// line and column, or ends right before it.
+func identifierAt(text string, line, column int) bool {
+	return identifierIn(lexText(text), line, column)
+}
+
+// identifierIn is identifierAt over tokens, looking into a code block.
+func identifierIn(tokens []lexer.Token, line, column int) bool {
+	for _, c := range []int{column, column - 1} {
+		i := tokenIndexAtPosition(tokens, line, c)
+		if i < 0 {
+			continue
+		}
+		if tokens[i].Type == lexer.TokenIdentifier {
+			return true
+		}
+		if tokens[i].Type == lexer.TokenCodeBlock {
+			if block := readCodeBlock(tokens[i]); block != nil && identifierIn(block.Tokens, line, column) {
+				return true
+			}
+		}
+	}
+	return false
 }

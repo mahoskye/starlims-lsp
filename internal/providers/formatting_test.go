@@ -281,7 +281,7 @@ x:=2;
 	opts := DefaultFormattingOptions()
 
 	// Format just line 2 (the x:=1;y:=2;z:=3; line)
-	edits := FormatDocumentRange(input, 2, 0, 2, 15, opts)
+	edits := FormatDocumentRange(input, 2, 2, 15, opts)
 
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
@@ -309,7 +309,7 @@ func TestFormatDocumentRange_PreservesBaseIndentation(t *testing.T) {
 	opts := DefaultFormattingOptions()
 
 	// Format the indented assignment line (line 2)
-	edits := FormatDocumentRange(input, 2, 0, 2, 20, opts)
+	edits := FormatDocumentRange(input, 2, 2, 20, opts)
 
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
@@ -335,7 +335,7 @@ z:=3;
 	opts := DefaultFormattingOptions()
 
 	// Format lines 1-3 (the assignment lines)
-	edits := FormatDocumentRange(input, 1, 0, 3, 4, opts)
+	edits := FormatDocumentRange(input, 1, 3, 4, opts)
 
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
@@ -358,7 +358,7 @@ func TestFormatDocumentRange_InvalidRange(t *testing.T) {
 	opts := DefaultFormattingOptions()
 
 	// Invalid range (start > end)
-	edits := FormatDocumentRange(input, 5, 0, 1, 0, opts)
+	edits := FormatDocumentRange(input, 5, 1, 0, opts)
 
 	if edits != nil {
 		t.Error("expected nil edits for invalid range")
@@ -375,7 +375,7 @@ x:=1;
 	opts := DefaultFormattingOptions()
 
 	// Format a range that includes empty lines
-	edits := FormatDocumentRange(input, 1, 0, 3, 0, opts)
+	edits := FormatDocumentRange(input, 1, 3, 0, opts)
 
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
@@ -404,7 +404,7 @@ func TestFormatDocumentRange_SpaceIndentation(t *testing.T) {
 	opts.IndentSize = 4
 
 	// Format the indented assignment line (line 2)
-	edits := FormatDocumentRange(input, 2, 0, 2, 20, opts)
+	edits := FormatDocumentRange(input, 2, 2, 20, opts)
 
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
@@ -2476,7 +2476,7 @@ func TestFormatDocument_GluedOperatorsSingleSpace(t *testing.T) {
 // line's indent instead of collapsing to column 0. [spec feature.formatting/A2]
 func TestFormatDocumentRange_MixedIndentKeepsAnchor(t *testing.T) {
 	doc := ":PROCEDURE P;\n    :IF bGo;\n\tnX:=1;\n    :ENDIF;\n:ENDPROC;\n"
-	edits := FormatDocumentRange(doc, 1, 0, 3, 0, DefaultFormattingOptions())
+	edits := FormatDocumentRange(doc, 1, 3, 0, DefaultFormattingOptions())
 	if len(edits) != 1 {
 		t.Fatalf("expected one edit, got %d", len(edits))
 	}
@@ -2669,7 +2669,7 @@ func TestFormatDocument_CRLFInsideCommentAndString(t *testing.T) {
 	}
 
 	// A range inside the same document: the comment it holds gets LF too.
-	edits := FormatDocumentRange(input, 0, 0, 3, 0, opts)
+	edits := FormatDocumentRange(input, 0, 3, 0, opts)
 	if len(edits) != 1 || strings.Contains(edits[0].NewText, "\r") {
 		t.Errorf("range format of the header left a CR: %q", edits)
 	}
@@ -2744,7 +2744,7 @@ func TestFormatDocumentRange_NestedBlockMultiLine(t *testing.T) {
 	doc := ":PROCEDURE Test;\n\t:IF bGo;\n\t\tx:=1;y:=2;\n\t\tz   :=3;\n\t:ENDIF;\n:ENDPROC;\n"
 	opts := DefaultFormattingOptions()
 
-	edits := FormatDocumentRange(doc, 2, 0, 3, 12, opts)
+	edits := FormatDocumentRange(doc, 2, 3, 12, opts)
 	if len(edits) != 1 {
 		t.Fatalf("expected 1 edit, got %d", len(edits))
 	}

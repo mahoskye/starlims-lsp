@@ -1,5 +1,5 @@
 Near miss for branch_target_label: spaced and compact labels reached by
-their exact text (with a whitespace-only spacing difference), a
+their exact text (two spaces in the label and in its target), a
 script-level label reached from script level, and an empty literal. Only
 deprecated_keyword warnings remain (diag.branch_target_label "Does not
 flag").
@@ -16,7 +16,7 @@ nPass := nPass + 1;
 	:DECLARE nCount;
 	nCount := 0;
 	Branch("LABEL  SKIP");
-	:LABEL SKIP;
+	:LABEL  SKIP;
 	nCount := nCount + 1;
 	:IF nCount < 3;
 		Branch("LABELAGAIN");
@@ -41,7 +41,7 @@ nPass := nPass + 1;
 
 	nCount := 0;
 	Branch("LABEL  SKIP");
-	:LABEL SKIP;
+	:LABEL  SKIP;
 	nCount := nCount + 1;
 
 	:IF nCount < 3;

@@ -29,6 +29,9 @@ type FunctionSignature struct {
 	// Variadic marks a function that accepts further arguments after its
 	// last listed parameter (Eval).
 	Variadic bool
+	// ArityUnknown marks a function whose published signature line is cut
+	// short, so how many arguments it takes is not known.
+	ArityUnknown bool
 	// Forms lists alternative call forms when one flat parameter list
 	// would misdescribe the function (CreateUdObject). Empty for nearly
 	// every function; renderers then build one form from Parameters.
@@ -108,7 +111,6 @@ type TypeMember struct {
 	Kind        string // "Method", "Property", "" if untyped
 	Returns     string
 	Description string
-	Group       string // optional H3 sub-group label such as "properties" or "methods"
 }
 
 // TypeTask is one row of a value type's Task | Use table. Value types with

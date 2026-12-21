@@ -34,35 +34,20 @@ type UDObjectProperty struct {
 	Column int
 }
 
-// BuildUDObjectShapes walks the token stream and returns a map from
-// variable name (lowercase) to its inferred UDObject shape. Two patterns
-// are recognized:
+// buildShapes walks the token stream and returns a map from a variable's
+// key to its inferred UDObject shape. It reads:
 //
 //  1. <var> := CreateUDObject({{"key1", val1}, {"key2", val2}, ...})
-//  2. <var> := <other>:clone()  — inherits shape from <other>.
-//
-// On reassignment, the last write wins. Names are matched across the whole
-// file here; InferReceivers keeps each procedure's variables apart.
-// API (no production caller): the single-file form of BuildUDObjectShapesWithProcedures, kept for tests and embedders.
-func BuildUDObjectShapes(tokens []lexer.Token) map[string]UDObjectShape {
-	return BuildUDObjectShapesWithProcedures(tokens, nil)
-}
-
-// BuildUDObjectShapesWithProcedures extends shape inference with two extra
-// passes beyond the initializer scan (vs-code-ssl-formatter#73):
-//
-//  1. Property augmentation — `oVar:propName := …` adds `propName` to oVar's
+//  2. <var> := <other>:clone() — inherits shape from <other>.
+//  3. Property augmentation — `oVar:propName := …` adds `propName` to oVar's
 //     shape (or creates a minimal shape for previously-unknown variables).
-//  2. Cross-procedure propagation — `DoProc("Bar", {oFoo, …})` binds oFoo's
+//  4. Cross-procedure propagation — `DoProc("Bar", {oFoo, …})` binds oFoo's
 //     shape to the procedure's first parameter name, so completions inside
 //     the callee see the same property set the caller built up.
 //
-// Passes are run to a fixpoint so a procedure that itself builds out an
-// object and passes it onward gets fully propagated.
-func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser.ProcedureInfo) map[string]UDObjectShape {
-	return buildShapes(tokens, procedures, fileWideKey)
-}
-
+// On reassignment, the last write wins. The passes run to a fixpoint so a
+// procedure that itself builds out an object and passes it onward gets
+// fully propagated.
 func buildShapes(tokens []lexer.Token, procedures []parser.ProcedureInfo, key receiverKey) map[string]UDObjectShape {
 	shapes := make(map[string]UDObjectShape)
 
@@ -486,27 +471,17 @@ func MemberAccessAt(tokens []lexer.Token, line, column int) (string, string, boo
 		if column < token.Column || column > token.Column+token.RuneLen() {
 			continue
 		}
-		colonIdx := prevSignificantTokenIndex(tokens, i-1)
+		colonIdx := previousSignificantTokenIndex(tokens, i-1)
 		if colonIdx < 0 || tokens[colonIdx].Type != lexer.TokenPunctuation || tokens[colonIdx].Text != ":" {
 			return "", "", false
 		}
-		recvIdx := prevSignificantTokenIndex(tokens, colonIdx-1)
+		recvIdx := previousSignificantTokenIndex(tokens, colonIdx-1)
 		if recvIdx < 0 || tokens[recvIdx].Type != lexer.TokenIdentifier {
 			return "", "", false
 		}
 		return tokens[recvIdx].Text, token.Text, true
 	}
 	return "", "", false
-}
-
-func prevSignificantTokenIndex(tokens []lexer.Token, from int) int {
-	for j := from; j >= 0; j-- {
-		if tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment {
-			continue
-		}
-		return j
-	}
-	return -1
 }
 
 // FindShapeProperty returns the shape's property matching name
@@ -537,17 +512,6 @@ func RenderUDObjectMemberHover(shape UDObjectShape, receiver, member string) str
 		fmt.Fprintf(&b, "\n\nDefined at line %d", prop.Line)
 	}
 	return b.String()
-}
-
-// GetUDObjectShapeCompletions returns property completions for a variable
-// whose UDObject shape was inferred. Returns nil when the variable has no
-// known shape.
-func GetUDObjectShapeCompletions(varName string, shapes map[string]UDObjectShape) []CompletionItem {
-	shape, ok := shapes[strings.ToLower(varName)]
-	if !ok {
-		return nil
-	}
-	return ShapeCompletions(shape)
 }
 
 // ShapeCompletions returns the property completions of an inferred shape.

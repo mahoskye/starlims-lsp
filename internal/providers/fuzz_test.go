@@ -125,7 +125,7 @@ func FuzzFormatRange(f *testing.F) {
 		lines := strings.Count(src, "\n") + 1
 		opts := sqlDetecting()
 		for _, w := range [][2]int{{0, lines - 1}, {lines / 2, lines - 1}, {0, lines / 3}, {-1, lines + 5}, {lines, 0}} {
-			_ = FormatDocumentRange(src, w[0], 0, w[1], 0, opts)
+			_ = FormatDocumentRange(src, w[0], w[1], 0, opts)
 		}
 	})
 }
@@ -155,7 +155,7 @@ func FuzzFormatRangeStable(f *testing.F) {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			edits := FormatDocumentRange(doc, i, 0, i, utf8.RuneCountInString(line), opts)
+			edits := FormatDocumentRange(doc, i, i, utf8.RuneCountInString(line), opts)
 			if len(edits) == 0 {
 				continue
 			}

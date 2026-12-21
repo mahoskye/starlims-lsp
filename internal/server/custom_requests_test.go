@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tliron/glsp"
@@ -740,4 +741,34 @@ func TestCallGraphAmbiguousClass(t *testing.T) {
 	if !slices.Equal(methods, wantMethods) {
 		t.Errorf("Method edges = %+v, want %+v", methods, wantMethods)
 	}
+}
+
+// [spec feature.call_graph/A18] [spec feature.completion/A19]
+// A class typed into a new file and not yet saved is a class: the file on
+// disk is still empty, and only its buffer says :CLASS.
+func TestUnsavedClassIsAClass(t *testing.T) {
+	wi, dir := newResolverIndex(t)
+	rule := writeAndIndex(t, wi, dir, "Server Scripts/Rules/NewRule.srvscr", "")
+	const caller = ":PROCEDURE Make;\n\to := CreateUdObject(\"Rules.NewRule\");\n\t:RETURN o:Check(1);\n:ENDPROC;\n"
+	maker := writeAndIndex(t, wi, dir, "Server Scripts/Rules/Maker.srvscr", caller)
+	s := NewSSLServer()
+	s.workspaceIndex = wi
+	const typed = ":CLASS NewRule;\n:PROCEDURE Check;\n\t:PARAMETERS n;\n\t:RETURN n;\n:ENDPROC;\n"
+	openDocument(s, rule, typed)
+	openDocument(s, maker, caller)
+
+	var g CallGraphResult
+	callCustom(t, s, MethodCallGraph, CallGraphParams{TextDocument: &TextDocumentIdentifier{URI: maker}, Direction: "outgoing"}, &g)
+	if got := edgesOfKind(g.Edges, "Method"); len(got) != 1 || got[0].To != procedureID(rule, "Check") {
+		t.Errorf("method edges = %+v, want one to the unsaved Check", got)
+	}
+	def, _ := s.handleDefinition(nopContext, &protocol.DefinitionParams{TextDocumentPositionParams: placeOf(maker, caller, strings.Index(caller, "Check")+1)})
+	if loc, ok := def.(protocol.Location); !ok || loc.URI != rule || loc.Range.Start.Line != 1 {
+		t.Errorf("definition of o:Check = %+v, want the header in the buffer", def)
+	}
+	hover, _ := s.handleHover(nopContext, &protocol.HoverParams{TextDocumentPositionParams: placeOf(maker, caller, strings.Index(caller, "Check")+1)})
+	if hover == nil {
+		t.Error("no hover on o:Check")
+	}
+	wantLabels(t, "after o:", completeAfter(t, s, maker, "o:", true), "Check")
 }

@@ -40,7 +40,7 @@ func TestLexicalTokens_UnendedTokenRunsToTheEndOfTheText(t *testing.T) {
 		"a code block":                   {text: "fnA := {|x| x +\n\n", kind: "codeBlock", node: "statement"},
 		"a region body":                  {text: ":REGION Sql;\nselect 1\n\n", kind: "text", node: "text"},
 		"a region body that is ended":    {text: ":REGION Sql;\nselect 1\n\n:ENDREGION;\nnA := 1;\n", kind: "text", node: "text", before: ":ENDREGION"},
-		"an ended body, closer indented": {text: ":REGION Sql;\nselect 1\n\t:ENDREGION;\n", kind: "text", node: "text", before: "\t:ENDREGION"},
+		"an ended body, closer indented": {text: ":REGION Sql;\nselect 1\n\t:ENDREGION;\n", kind: "text", node: "text", before: ":ENDREGION"},
 		"an ended body on one line":      {text: ":REGION Sql; select 1 :ENDREGION;\n", kind: "text", node: "text", before: ":ENDREGION"},
 		"a comment that is ended":        {text: "/* ended\nhere;\n\nnA := 1;\n", kind: "comment", node: "banner", after: "here;"},
 		"a string that is ended":         {text: "sA := \"ended\nhere\"", kind: "string", after: "here\""},

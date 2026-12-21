@@ -7,6 +7,7 @@ import (
 
 	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
+	"starlims-lsp/internal/parser"
 )
 
 // A call to a procedure or a method that is not there: two rules.
@@ -63,9 +64,13 @@ type WorkspaceCalls struct {
 // when not all of them are known. reached is what the workspace read; nil
 // stands for a file that has to be whole by itself.
 func reachOf(tokens []lexer.Token, sites []ClassSite, reached *ReachedProcedures) (own, included, inherited map[string]bool, known bool) {
+	// An inline-code body is text the class reads, not code it compiles
+	// (the SSL runner: "Invalid method in call Base:b()" for a class whose
+	// only B is declared in one).
+	inline := InlineCodeLines(tokens)
 	if reached == nil {
 		for _, site := range sites {
-			if site.Kind == ClassInherit {
+			if site.Kind == ClassInherit && !inline(site.NameRange().Start.Line+1) {
 				return nil, nil, nil, false
 			}
 		}
@@ -79,11 +84,12 @@ func reachOf(tokens []lexer.Token, sites []ClassSite, reached *ReachedProcedures
 	}
 	own, included, inherited = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, token := range tokens {
-		if token.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PROCEDURE") {
+		if token.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PROCEDURE") || inline(token.Line) {
 			continue
 		}
+		// Written whole: `:PROCEDURE B.X` declares `B.X`, no `B`.
 		if name := nextSignificantTokenIndex(tokens, i+1); name >= 0 && tokens[name].Type == lexer.TokenIdentifier {
-			own[strings.ToLower(tokens[name].Text)] = true
+			own[strings.ToLower(parser.WrittenName(tokens, name))] = true
 		}
 	}
 	for _, name := range reached.Included {
@@ -107,19 +113,22 @@ type missingMethod struct {
 // a class it inherits. known is false when not all of that was read, or
 // the file is no class.
 func missingMethods(tokens []lexer.Token, sites []ClassSite, reached *ReachedProcedures) (missing []missingMethod, known bool) {
-	if !isClassTokens(tokens) {
+	if !IsClassFile(tokens) {
 		return nil, false
 	}
 	own, included, inherited, known := reachOf(tokens, sites, reached)
 	if !known {
 		return nil, false
 	}
+	// An inline-code body is text the class reads, not code it compiles
+	// (the SSL runner compiles a class whose body calls `Me:Nope()`).
+	inline := InlineCodeLines(tokens)
 	inherits := false
 	for _, site := range sites {
-		inherits = inherits || site.Kind == ClassInherit
+		inherits = inherits || site.Kind == ClassInherit && !inline(site.NameRange().Start.Line+1)
 	}
 	for _, site := range sites {
-		if site.Kind != ClassMethod || site.Class != "" {
+		if site.Kind != ClassMethod || site.Class != "" || inline(site.NameRange().Start.Line+1) {
 			continue
 		}
 		name := strings.ToLower(site.Method)
@@ -141,14 +150,8 @@ func missingMethods(tokens []lexer.Token, sites []ClassSite, reached *ReachedPro
 // no Name (diag.unknown_method). A class that reaches other files is
 // unknown_procedure's: what the workspace holds of them is not what the
 // compiler will be given.
-func checkUnknownMethods(tokens []lexer.Token) []Diagnostic {
-	return checkUnknownMethodsWith(tokens, nil)
-}
-
-// checkUnknownMethodsWith is checkUnknownMethods for a given reach. The
-// rule is run with none: a class that reaches other files is not its.
-func checkUnknownMethodsWith(tokens []lexer.Token, reached *ReachedProcedures) []Diagnostic {
-	missing, _ := missingMethods(tokens, ExtractClassSites(tokens), reached)
+func checkUnknownMethods(tokens []lexer.Token, classSites []ClassSite) []Diagnostic {
+	missing, _ := missingMethods(tokens, classSites, nil)
 	var diagnostics []Diagnostic
 	for _, m := range missing {
 		diagnostics = append(diagnostics, Diagnostic{
@@ -156,8 +159,7 @@ func checkUnknownMethodsWith(tokens []lexer.Token, reached *ReachedProcedures) [
 			Range:    methodNameRange(m.site),
 			Message: fmt.Sprintf("No method '%s' in this class - a class that calls '%s:%s()' does not compile",
 				m.site.Method, m.site.Receiver, m.site.Method),
-			Source: "ssl-lsp",
-			Code:   CodeUnknownMethod,
+			Code: CodeUnknownMethod,
 		})
 	}
 	return diagnostics
@@ -165,7 +167,7 @@ func checkUnknownMethodsWith(tokens []lexer.Token, reached *ReachedProcedures) [
 
 // checkUnknownProcedures reports the calls a workspace shows to name
 // nothing (diag.unknown_procedure).
-func checkUnknownProcedures(tokens []lexer.Token, reached *ReachedProcedures, calls WorkspaceCalls) []Diagnostic {
+func checkUnknownProcedures(tokens []lexer.Token, classSites []ClassSite, reached *ReachedProcedures, calls WorkspaceCalls) []Diagnostic {
 	if !calls.Standalone && len(calls.MissingProcedures) == 0 && len(calls.MissingMethods) == 0 && reached == nil {
 		return nil
 	}
@@ -175,12 +177,9 @@ func checkUnknownProcedures(tokens []lexer.Token, reached *ReachedProcedures, ca
 			Severity: SeverityWarning,
 			Range:    r,
 			Message:  fmt.Sprintf(format, args...),
-			Source:   "ssl-lsp",
 			Code:     CodeUnknownProcedure,
 		})
 	}
-	classSites := ExtractClassSites(tokens)
-
 	// A class whose parents and includes the workspace read: a file that
 	// is whole by itself (reached is nil) is unknown_method's.
 	if reached != nil {
@@ -201,7 +200,7 @@ func checkUnknownProcedures(tokens []lexer.Token, reached *ReachedProcedures, ca
 	}
 	own, included, _, known := reachOf(tokens, classSites, reached)
 	// In a class a one-part DoProc is doproc_in_class's.
-	local := known && calls.Standalone && !isClassTokens(tokens)
+	local := known && calls.Standalone && !IsClassFile(tokens)
 	for _, site := range ExtractCallSites(tokens) {
 		if site.Kind != CallDispatch || site.Raw == "" {
 			continue
@@ -249,18 +248,72 @@ func containsFold(names []string, wanted string) bool {
 	return false
 }
 
-// isClassTokens reports whether the file's first statement is `:CLASS`.
-func isClassTokens(tokens []lexer.Token) bool {
-	first := nextSignificantTokenIndex(tokens, 0)
+// IsClassFile reports whether the file's first statement is `:CLASS`.
+func IsClassFile(tokens []lexer.Token) bool {
+	first := firstStatement(tokens)
 	return first >= 0 && tokens[first].Type == lexer.TokenKeyword &&
 		strings.EqualFold(strings.TrimPrefix(tokens[first].Text, ":"), "CLASS")
 }
 
+// firstStatement returns the index of the file's first significant token
+// after any :REGION blocks before it, which are text and no statement (the
+// SSL runner makes a class whose :CLASS follows one, and refuses one after
+// an inline-code block: "Unsupported directive :CLASS"), or -1.
+func firstStatement(tokens []lexer.Token) int {
+	first := nextSignificantTokenIndex(tokens, 0)
+	for first >= 0 && isRegionKeyword(tokens[first]) {
+		first = nextSignificantTokenIndex(tokens, regionEnd(tokens, first)+1)
+	}
+	return first
+}
+
+// isRegionKeyword reports whether t is the :REGION keyword.
+func isRegionKeyword(t lexer.Token) bool {
+	return t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":REGION")
+}
+
+// regionEnd returns the index of the `;` that ends the `:ENDREGION` of the
+// :REGION keyword at i, or the `:ENDINLINECODE` of a :BEGININLINECODE, or
+// the last index when there is none. Both are text the script reads
+// (GetRegion, GetInlineCode), no statement: a region may stand before
+// :CLASS and after :EXITCASE, and either between :CLASS and :INHERIT (the
+// SSL runner runs all of them).
+func regionEnd(tokens []lexer.Token, i int) int {
+	end := ":ENDREGION"
+	if strings.EqualFold(tokens[i].Text, ":BEGININLINECODE") {
+		end = ":ENDINLINECODE"
+	}
+	for j := i + 1; j < len(tokens); j++ {
+		if tokens[j].Type == lexer.TokenKeyword && strings.EqualFold(tokens[j].Text, end) {
+			if k := nextSignificantTokenIndex(tokens, j+1); k >= 0 && tokens[k].Text == ";" {
+				return k
+			}
+			return j
+		}
+	}
+	return len(tokens) - 1
+}
+
+// objectMethodsBeyondTheReference are methods every object has that the
+// type reference's `object` does not list: the SSL runner runs
+// `Me:GetMethods()` and the others in a class with no :INHERIT, where it
+// fails a name no object has ("Invalid method in call"). The first three
+// are in docs/ssl-reference/classes.md.
+var objectMethodsBeyondTheReference = map[string]bool{
+	"getmethods": true, "getproperties": true, "tojson": true, "overridepropertyhandlers": true,
+	// The property handlers OverridePropertyHandlers names call these to
+	// reach the property itself (["AB","AB",true] in the SSL runner);
+	// Invoke and GetDynamicFieldNames compile and fail only when run.
+	"_callbuiltinsetproperty": true, "_callbuiltingetproperty": true, "_callbuiltinisproperty": true,
+	"invoke": true, "getdynamicfieldnames": true,
+}
+
 // everyObjectHas reports whether name, lowercased, is a method every
-// object has (AddProperty, IsMethod, ...; the type reference's `object`),
-// or the constructor, which is run whether or not a class writes one.
+// object has (AddProperty, IsMethod, ...; the type reference's `object`,
+// and objectMethodsBeyondTheReference), or the constructor, which is run
+// whether or not a class writes one.
 func everyObjectHas(name string) bool {
-	if name == "constructor" {
+	if name == "constructor" || objectMethodsBeyondTheReference[name] {
 		return true
 	}
 	for _, member := range constants.GeneratedTypeDetails["object"].Members {

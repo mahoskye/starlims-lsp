@@ -28,5 +28,5 @@ per cause).
 -- diagnostics [--strict --info] --
 3:29-3:32 info spaced_skip_commas: Spaced skip-commas - write the skip form with adjacent commas (',,') so the skipped argument reads as deliberate
 4:58-4:61 info spaced_skip_commas: Spaced skip-commas - write the skip form with adjacent commas (',,') so the skipped argument reads as deliberate
-5:30-5:32 info trailing_skip_commas: Trailing skipped arguments before ')' are unnecessary - the runtime pads missing trailing arguments with NIL; omit them
-6:28-6:31 info trailing_skip_commas: Trailing skipped arguments before ')' are unnecessary - the runtime pads missing trailing arguments with NIL; omit them
+5:30-5:32 info trailing_skip_commas: Trailing skipped arguments before ')' pass nothing the call needs; omit them
+6:28-6:31 info trailing_skip_commas: Trailing skipped arguments before ')' pass nothing the call needs; omit them

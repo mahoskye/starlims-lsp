@@ -202,7 +202,7 @@ func TestConditionProofs(t *testing.T) {
 	}
 	for _, c := range cases {
 		tokens := lexer.NewLexer("vOut := IIf(" + c.cond + ", 1, 2);").Tokenize()
-		calls := parser.CollectCalls(tokens)
+		calls := parser.CollectCallsIn(parser.ExtractStatementExpressions(tokens))
 		var cond *parser.Expr
 		for _, call := range calls {
 			if strings.EqualFold(call.Name, "IIf") && len(call.Args) == 3 {

@@ -2,6 +2,7 @@ package providers
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"starlims-lsp/internal/constants"
@@ -14,6 +15,10 @@ import (
 // issue #240). The parser already computes the position; this check owns
 // the wording and the one-finding-per-cause deferrals to the lexer- and
 // operator-level rules that already name the same token.
+// madeBy names what a head makes, for the finding on a comment that
+// took its `;`.
+var madeBy = map[string]string{"REGION": "region", "BEGININLINECODE": "inline code", "CLASS": "class", "INHERIT": "parent", "INCLUDE": "include"}
+
 func checkUnexpectedTokens(tokens []lexer.Token, stmts []parser.StatementExprs) []Diagnostic {
 	var diagnostics []Diagnostic
 	reported := map[int]bool{}
@@ -44,13 +49,6 @@ func checkUnexpectedTokens(tokens []lexer.Token, stmts []parser.StatementExprs) 
 		if terminatorAcceptable(expected) && lineLeading(tokens, idx) {
 			msg += " (is the previous statement missing its ';'?)"
 		}
-		if se.Kind == parser.StmtFor && len(se.Exprs) == 3 && endsInStepMember(se.Exprs[2]) {
-			// `:TO nMax:STEP 2` — with no space, `:STEP` reads as a member
-			// of the limit expression (diag.step_spacing names the layout
-			// rule; a numeric limit still lexes the keyword and is that
-			// rule's to report).
-			msg += " (missing space before ':STEP'?)"
-		}
 
 		reported[idx] = true
 		r := tokenToRange(tok)
@@ -61,13 +59,80 @@ func checkUnexpectedTokens(tokens []lexer.Token, stmts []parser.StatementExprs) 
 			Severity: SeverityError,
 			Range:    r,
 			Message:  msg,
-			Source:   "ssl-lsp",
 			Code:     CodeUnexpectedToken,
 		})
 	}
 	diagnostics = append(diagnostics, declarationListKeywords(tokens, reported)...)
 	diagnostics = append(diagnostics, bareKeywordTails(tokens, reported)...)
+	diagnostics = append(diagnostics, assignmentTargets(tokens, stmts)...)
 	return append(diagnostics, orphanColons(tokens, reported)...)
+}
+
+// assignmentTargets reports an assignment whose left side is no variable,
+// member or element (in brackets or not): `1 := 2`, `Len(x) := 2`, and a
+// condition `:IF a == 1 .AND. b := 2`, which is `(a == 1 .AND. b) := 2`.
+// None compiles, even where it never runs (the SSL runner: "Assignment:
+// invalid left-hand side").
+func assignmentTargets(tokens []lexer.Token, stmts []parser.StatementExprs) (out []Diagnostic) {
+	check := func(target *parser.Expr) {
+		inner := target
+		for inner.Kind == parser.ExprGroup && len(inner.Children) > 0 {
+			inner = inner.Children[0]
+		}
+		switch inner.Kind {
+		case parser.ExprIdentifier, parser.ExprMember, parser.ExprIndex, parser.ExprUnknown:
+			return
+		}
+		if op := nextSignificantTokenIndex(tokens, target.End+1); op >= 0 {
+			out = append(out, Diagnostic{
+				Severity: SeverityError,
+				Range:    tokenToRange(tokens[op]),
+				Message:  fmt.Sprintf("Unexpected '%s' - what it assigns to is no variable, member or element, which the compiler takes no other", tokens[op].Text),
+				Code:     CodeUnexpectedToken,
+			})
+		}
+	}
+	// A member of something in brackets is read only from a variable, a
+	// call, a member or an element: of a literal, an operation or a code
+	// block the compiler takes none, even where it never runs (the SSL
+	// runner: "Expecting ME,BASE,IDENT,COLON,CALL" for `(NIL):Name`,
+	// `(1 + 2):Name`; `(o):Name` and `(Len(s)):Name` run).
+	member := func(group *parser.Expr) {
+		inner := group
+		for inner.Kind == parser.ExprGroup && len(inner.Children) > 0 {
+			inner = inner.Children[0]
+		}
+		switch inner.Kind {
+		case parser.ExprLiteral, parser.ExprArrayLiteral, parser.ExprCodeBlock, parser.ExprUnary, parser.ExprBinary, parser.ExprIncrement:
+		default:
+			return
+		}
+		if colon := nextSignificantTokenIndex(tokens, group.End+1); colon >= 0 {
+			out = append(out, Diagnostic{
+				Severity: SeverityError,
+				Range:    tokenToRange(tokens[colon]),
+				Message:  "Unexpected ':' - a member is read from a variable, a call, a member or an element: the compiler takes none of a literal or an operation, in brackets or not",
+				Code:     CodeUnexpectedToken,
+			})
+		}
+	}
+	for _, se := range stmts {
+		if !se.Complete {
+			continue
+		}
+		if se.Kind == parser.StmtAssign && len(se.Exprs) > 0 {
+			check(se.Exprs[0])
+		}
+		walkExprs([]parser.StatementExprs{se}, func(e *parser.Expr) {
+			if e.Kind == parser.ExprBinary && assignmentOperators[e.Op] && len(e.Children) == 2 {
+				check(e.Children[0])
+			}
+			if e.Kind == parser.ExprMember && len(e.Children) == 1 && e.Children[0].Kind == parser.ExprGroup {
+				member(e.Children[0])
+			}
+		})
+	}
+	return out
 }
 
 // declarationKeywords take a bare name list: `:DECLARE a, b;`. The
@@ -92,8 +157,12 @@ func declarationListEnd(tokens []lexer.Token, kw int) int {
 		}
 		return len(tokens)
 	}
+	// A statement keyword (`:DECLARE` after a missing `;`) ends it; `.T.`,
+	// `.F.` and NIL are values (the SSL runner: RunDS runs
+	// `:PARAMETERS bA := .T., nB := 2;`).
 	ends := func(i int) bool {
-		return i >= len(tokens) || tokens[i].Type == lexer.TokenEOF || tokens[i].Type == lexer.TokenKeyword ||
+		return i >= len(tokens) || tokens[i].Type == lexer.TokenEOF ||
+			tokens[i].Type == lexer.TokenKeyword && strings.HasPrefix(tokens[i].Text, ":") ||
 			(tokens[i].Type == lexer.TokenPunctuation && tokens[i].Text == ";")
 	}
 	item := next(kw)
@@ -148,7 +217,7 @@ func declarationListKeywords(tokens []lexer.Token, reported map[int]bool) []Diag
 			if tok.Type == lexer.TokenEOF || (tok.Type == lexer.TokenPunctuation && tok.Text == ";") {
 				break
 			}
-			if tok.Type != lexer.TokenKeyword {
+			if tok.Type != lexer.TokenKeyword || isValueKeyword(tok) {
 				continue
 			}
 			kw := strings.ToUpper(strings.TrimPrefix(tok.Text, ":"))
@@ -159,7 +228,6 @@ func declarationListKeywords(tokens []lexer.Token, reported map[int]bool) []Diag
 					Severity: SeverityError,
 					Range:    tokenToRange(tok),
 					Message:  msg,
-					Source:   "ssl-lsp",
 					Code:     CodeUnexpectedToken,
 				})
 			}
@@ -242,9 +310,15 @@ func bareKeywordTails(tokens []lexer.Token, reported map[int]bool) []Diagnostic 
 			Severity: SeverityError,
 			Range:    tokenToRange(tok),
 			Message:  msg,
-			Source:   "ssl-lsp",
 			Code:     CodeUnexpectedToken,
 		})
+	}
+	// flag reports tokens[idx], an unknown one too, with message.
+	flag := func(idx int, message string) {
+		if !judged[statement[idx]] {
+			judged[statement[idx]], reported[idx] = true, true
+			out = append(out, Diagnostic{Severity: SeverityError, Range: tokenToRange(tokens[idx]), Message: message, Code: CodeUnexpectedToken})
+		}
 	}
 	// following returns the index of the first token after i that is
 	// neither whitespace nor a comment, or -1 at end of file.
@@ -288,9 +362,48 @@ func bareKeywordTails(tokens []lexer.Token, reported map[int]bool) []Diagnostic 
 			}
 			last++
 		}
+		// A region or inline code is named with letters, digits and `_`
+		// alone, as a name token is: the compiler makes none for `:REGION
+		// Sql.Main;` or `R-1`, and runs a region's text as code then, an
+		// inline body not at all (the SSL runner).
+		if bad := next + 1; (head == "REGION" || head == "BEGININLINECODE") && last > next {
+			flag(bad, fmt.Sprintf("Unexpected '%s' - %s is letters, digits and '_' alone: the compiler takes no other, and makes no %s", tokens[bad].Text, what, madeBy[head]))
+			return
+		}
 		after := following(last)
+		// A comment before an inline-code head's `;` (`:BEGININLINECODE Q
+		// /* c;;`), as before a region's, which the lexer reads as body:
+		// the compiler takes nothing between the name and the `;`, and
+		// GetInlineCode gives "" (the SSL runner).
+		if head == "BEGININLINECODE" && after >= 0 && tokens[after].Text == ";" {
+			if c := slices.IndexFunc(tokens[last+1:after], func(t lexer.Token) bool { return t.Type == lexer.TokenComment }); c >= 0 {
+				report(last+1+c, fmt.Sprintf("';' after the name in ':%s' - a comment runs to its first ';', so this one takes the head's, and no %s is made", head, madeBy[head]), "")
+				return
+			}
+		}
 		if after < 0 || tokens[after].Text == ";" {
 			return
+		}
+		// A name's dotted rest set apart by a space (`:CLASS A .B;`) is no
+		// part of it (the SSL runner: "Unexpected character '.'"). The
+		// token is unknown, which report leaves to unknown_token, a rule
+		// that is not run in a head.
+		if a := tokens[after]; a.Type == lexer.TokenUnknown && strings.HasPrefix(a.Text, ".") {
+			if head == "REGION" || head == "BEGININLINECODE" {
+				flag(after, fmt.Sprintf("Unexpected '%s' - ';' after the name in ':%s', which takes no dotted name", a.Text, head))
+			} else {
+				flag(after, fmt.Sprintf("Unexpected '%s' - a dotted name in ':%s' is written with no space before its dot", a.Text, head))
+			}
+			return
+		}
+		// A comment that took the head's `;` (`:REGION R1 /* c */ ;`) is
+		// the finding, not the body after it: no region is made, and
+		// GetRegion gives "" (the SSL runner).
+		for j := last + 1; j < after; j++ {
+			if tokens[j].Type == lexer.TokenComment && strings.HasSuffix(tokens[j].Text, ";") {
+				report(j, fmt.Sprintf("';' after the name in ':%s' - a comment runs to its first ';', so this one takes the head's, and no %s is made", head, madeBy[head]), "")
+				return
+			}
 		}
 		report(after, fmt.Sprintf("';' after the name in ':%s'", head),
 			fmt.Sprintf("(is the ':%s' line missing its ';'?)", head))
@@ -331,6 +444,33 @@ func bareKeywordTails(tokens []lexer.Token, reported map[int]bool) []Diagnostic 
 		}
 	}
 
+	// firstCase judges the statement after `:BEGINCASE;`: the compiler
+	// takes only a :CASE, an :OTHERWISE or the :ENDCASE there (the SSL
+	// runner: "Expected :, found x"), comments and regions aside, which it
+	// strips first. An :EXITCASE there is exitcase_last_in_branch's.
+	firstCase := func(semi int) {
+		at := following(semi)
+		for at >= 0 && strings.EqualFold(tokens[at].Text, ":REGION") {
+			for at < len(tokens) && !strings.EqualFold(tokens[at].Text, ":ENDREGION") {
+				at++
+			}
+			if at == len(tokens) {
+				return
+			}
+			if at = following(at); at >= 0 && tokens[at].Text == ";" {
+				at = following(at)
+			}
+		}
+		if at < 0 {
+			return
+		}
+		switch strings.ToUpper(tokens[at].Text) {
+		case ":CASE", ":OTHERWISE", ":ENDCASE", ":EXITCASE":
+			return
+		}
+		report(at, "':CASE', ':OTHERWISE' or ':ENDCASE' after ':BEGINCASE'", "")
+	}
+
 	for i, t := range tokens {
 		if !isColonKeyword(i) {
 			continue
@@ -345,6 +485,8 @@ func bareKeywordTails(tokens []lexer.Token, reported map[int]bool) []Diagnostic 
 			if tokens[next].Text != ";" {
 				report(next, fmt.Sprintf("';' after ':%s'", head),
 					fmt.Sprintf("(is ':%s' missing its ';'?)", head))
+			} else if head == "BEGINCASE" {
+				firstCase(next)
 			}
 		case head == "PROCEDURE":
 			if tokens[next].Type != lexer.TokenIdentifier {
@@ -363,6 +505,28 @@ func bareKeywordTails(tokens []lexer.Token, reported map[int]bool) []Diagnostic 
 			oneName(i, head, "a class name", true)
 		case head == "REGION":
 			oneName(i, head, "a region name", false)
+		case head == "BEGININLINECODE":
+			// Its name is inline_code_naming's; a comment in it, which
+			// takes its `;` (`:BEGININLINECODE I1 /* c */;`), is this rule's,
+			// and so is what stands between the name and the `;`.
+			comment := slices.IndexFunc(tokens[i+1:next], commentTakesSemicolon)
+			switch {
+			case comment >= 0: // before the name (`:BEGININLINECODE /* c */ Q;`)
+				report(i+1+comment, "a name after ':BEGININLINECODE' - a comment runs to its first ';', so this one takes the head's, and no inline code is made", "")
+			case tokens[next].Type == lexer.TokenIdentifier:
+				oneName(i, head, "an inline-code name", false)
+			case tokens[next].Type == lexer.TokenString:
+				// A quoted name is any text but its quote, then the `;`.
+				after, end := following(next), len(tokens)
+				if after >= 0 {
+					end = after
+				}
+				if comment := slices.IndexFunc(tokens[next+1:end], commentTakesSemicolon); comment >= 0 {
+					report(next+1+comment, "';' after the name in ':BEGININLINECODE' - a comment runs to its first ';', so this one takes the head's, and no inline code is made", "")
+				} else if after >= 0 && tokens[after].Text != ";" {
+					flag(after, fmt.Sprintf("Unexpected '%s' - ';' after the name in ':BEGININLINECODE': the compiler takes nothing more, and makes no inline code", tokens[after].Text))
+				}
+			}
 		case head == "INHERIT":
 			// A quoted parent is left alone: what the compiler makes of it
 			// is not documented (scenario classes/inherit_quoted_name).
@@ -391,7 +555,7 @@ func orphanColons(tokens []lexer.Token, reported map[int]bool) []Diagnostic {
 			continue
 		}
 		if t.Type == lexer.TokenPunctuation && t.Text == ":" && !reported[i] &&
-			(prev == nil || prev.Text == ";" || prev.Type == lexer.TokenComment) {
+			(prev == nil || prev.Text == ";") {
 			msg := "Unexpected ':' - a colon starts a keyword (written with no space, ':IF') or follows the object in a member access"
 			if next := nextSignificant(tokens, i); next != nil && next.Type == lexer.TokenIdentifier && next.Line == t.Line &&
 				isKeywordName(next.Text) {
@@ -401,11 +565,12 @@ func orphanColons(tokens []lexer.Token, reported map[int]bool) []Diagnostic {
 				Severity: SeverityError,
 				Range:    tokenToRange(t),
 				Message:  msg,
-				Source:   "ssl-lsp",
 				Code:     CodeUnexpectedToken,
 			})
 		}
-		if t.Type != lexer.TokenComment || prev == nil || prev.Line != t.Line {
+		// A comment between a receiver and its `:` is passed over, as the
+		// lexer passes it (the SSL runner: `oReq⏎/* c;⏎:body` is a member).
+		if t.Type != lexer.TokenComment {
 			prev = &tokens[i]
 		}
 	}
@@ -683,27 +848,32 @@ func bareLogicalOperatorPosition(tokens []lexer.Token, i int) bool {
 		return false
 	}
 	if upper == "NOT" {
-		return nextIdx >= 0 && operandStart(next) && !(prevIdx >= 0 && operandEnd(prev))
+		// A bare AND/OR before it is an operator too (`c AND NOT(c)`),
+		// not an operand, as checkBareLogicalOperators has it.
+		prevOperand := prevIdx >= 0 && operandEnd(prev) && !bareLogicalOperatorPosition(tokens, prevIdx)
+		return nextIdx >= 0 && notOperandStart(tokens, next) && !prevOperand
 	}
 	return prevIdx >= 0 && operandEnd(prev) && nextIdx >= 0 && operandStart(next)
 }
 
-// endsInStepMember reports whether a `:FOR` limit expression ends in a
-// member access named STEP — the parse of `:TO nMax:STEP 2`, where the
-// missing space glues the keyword to the limit as `nMax:STEP`.
-func endsInStepMember(e *parser.Expr) bool {
-	for e != nil {
-		switch e.Kind {
-		case parser.ExprMember:
-			return strings.EqualFold(e.Name, "STEP")
-		case parser.ExprBinary:
-			if len(e.Children) < 2 {
+// notOperandStart reports whether next can start the operand of a bare
+// prefix NOT. A `[` lexes as a subscript after a name, and SSL reads
+// `NOT [b]` as one of a variable NOT ("Variable [NOT] is undefined!" in the
+// SSL runner), and `NOT -a` as a subtraction from it: each is the operator
+// misspelt unless the file declares NOT.
+func notOperandStart(tokens []lexer.Token, next lexer.Token) bool {
+	if operandStart(next) {
+		return true
+	}
+	if next.Text != "[" && !(next.Type == lexer.TokenOperator && (next.Text == "-" || next.Text == "+")) {
+		return false
+	}
+	for _, d := range parser.CollectDeclarations(tokens) {
+		for _, v := range d.Names {
+			if strings.EqualFold(v.Name, "NOT") {
 				return false
 			}
-			e = e.Children[1]
-		default:
-			return false
 		}
 	}
-	return false
+	return true
 }

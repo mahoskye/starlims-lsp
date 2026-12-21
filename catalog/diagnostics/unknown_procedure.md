@@ -42,6 +42,18 @@ history:
       target names, in the folder it names, and no file on the way
       declares the name. Eleven of the names are called in one or two
       files and declared by none.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      The methods a property handler named by
+      OverridePropertyHandlers calls to reach the property itself
+      (`Me:_CallBuiltinSetProperty`, `_CallBuiltinGetProperty`,
+      `_CallBuiltinIsProperty`), and `Me:Invoke()` and
+      `Me:GetDynamicFieldNames()`, were reported as no method of the
+      class, which does not compile; the SSL runner compiles the
+      class and gives ["AB","AB",true]. They are methods every
+      object has now, for a call on an object of the class too
+      (unknown_method).
 issues: []
 ---
 
@@ -106,7 +118,10 @@ It must NOT flag:
   readings;
 - a one-part `ExecFunction("Name")`, a target built by an expression, and
   a one-part `DoProc` in a class (`doproc_in_class`);
-- a method every object has (`IsMethod`, `AddProperty`, ...) and
+- a method every object has (`IsMethod`, `AddProperty`, ...; the
+  `_CallBuiltinSetProperty`, `_CallBuiltinGetProperty` and
+  `_CallBuiltinIsProperty` a property handler calls; `Invoke` and
+  `GetDynamicFieldNames`, which compile and fail only when run) and
   `Constructor`;
 - `Base:Name()` in a class with no `:INHERIT` (`base_requires_inherit`);
 - a field of an object, read or written;

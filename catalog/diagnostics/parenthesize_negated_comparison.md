@@ -22,6 +22,13 @@ history:
       parenthesize_negated_comparison (warning), with error where the
       negated operand is a string or number literal, since that always
       raises.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A signed number after .NOT. (`.NOT. -1 < 2`, `.NOT. +1 < 2`)
+      was a warning; the SSL runner raises on it (".NOT. is not
+      implemented on type: SSLDouble"), and it is an error now, as
+      an unsigned number is.
 issues: []
 ---
 
@@ -35,7 +42,8 @@ negated comparison its layout suggests. The range covers the whole
 comparison, and the message suggests `.NOT. (a = b)`.
 
 Severity is warning. Where the negated operand is a string or number
-literal (`.NOT. 'AB' $ sList`), `.NOT.` always raises on it, so that case
+literal (`.NOT. 'AB' $ sList`, a signed number such as `.NOT. -1 < 2`
+too), `.NOT.` always raises on it, so that case
 is reported at error severity under the same code.
 
 It must NOT flag:

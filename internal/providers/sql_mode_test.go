@@ -619,7 +619,7 @@ func TestGetDiagnostics_CommentedOutDirectiveIsNotSSLMarker(t *testing.T) {
 
 	// Mid-line `--` does not hide a genuine SSL marker on the same line.
 	ssl := ":PARAMETERS nCount;\n:DECLARE nTotal;\nnTotal := nCount - -1;\n:RETURN nTotal;\n"
-	if !hasStrongSSLMarker(ssl) {
+	if !hasStrongSSLMarker(ssl, false) {
 		t.Error("SSL body with mid-line dashes should keep its strong marker")
 	}
 }

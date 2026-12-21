@@ -25,6 +25,12 @@ history:
       authority corrected to authoritative: the style-guide record
       base_member_access (level authoritative) names this rule in
       enforced_by, so the guide is not silent.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      An :INHERIT in an inline-code body is text, no parent: it hid the
+      finding on `Base:B()`, which the SSL runner refuses. Raised by an
+      independent checker.
 issues: []
 ---
 

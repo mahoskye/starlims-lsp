@@ -14,6 +14,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -390,18 +391,9 @@ func (n *classNav) reaches(holder *navFile, site providers.ClassSite, sym *class
 		return false
 	}
 	if sym.kind == symbolClass {
-		return got.uri == sym.uri || containsString(got.others, sym.uri)
+		return got.uri == sym.uri || slices.Contains(got.others, sym.uri)
 	}
 	return got.uri == sym.uri && strings.EqualFold(got.name, sym.name)
-}
-
-func containsString(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
 }
 
 // sites returns the sites that reach sym, each at the name it is written

@@ -197,7 +197,7 @@ func (b *treeBuilder) block(children []*parser.Node, i int, header Range, kw str
 		n.Header = &header
 		n.Children = b.list(children[i+1].Children, kw == "BEGINCASE")
 		if kw == "PROCEDURE" || kw == "REGION" || kw == "BEGININLINECODE" {
-			n.Name, n.NameRange = headerName(children[i])
+			n.Name, n.NameRange = headerName(children[i], kw == "PROCEDURE")
 		}
 	}
 	if j < len(children) {
@@ -330,7 +330,8 @@ func leadingKeyword(c *parser.Node) string {
 		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
 			continue
 		}
-		if t.Type == lexer.TokenKeyword {
+		// NIL, .T. and .F. are values the lexer gives as keywords.
+		if t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":") {
 			return strings.ToUpper(strings.TrimPrefix(t.Text, ":"))
 		}
 		return ""
@@ -340,14 +341,20 @@ func leadingKeyword(c *parser.Node) string {
 
 // headerName returns the name a block's opening statement gives it: the
 // first identifier after its keyword.
-func headerName(c *parser.Node) (string, *Range) {
+// A procedure's dotted name is written whole (`:PROCEDURE A.B`), as the
+// compiler reads it.
+func headerName(c *parser.Node, whole bool) (string, *Range) {
 	seenKeyword := false
-	for _, t := range c.Tokens {
+	for k, t := range c.Tokens {
 		switch {
 		case t.Type == lexer.TokenKeyword && !seenKeyword:
 			seenKeyword = true
 		case t.Type == lexer.TokenIdentifier && seenKeyword:
 			start := Position{Line: t.Line - 1, Character: t.Column - 1}
+			if whole {
+				name := parser.WrittenName(c.Tokens, k)
+				return name, &Range{Start: start, End: Position{Line: start.Line, Character: start.Character + utf8.RuneCountInString(name)}}
+			}
 			return t.Text, &Range{Start: start, End: tokenEnd(t)}
 		case t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment && seenKeyword:
 			return "", nil

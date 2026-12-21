@@ -39,7 +39,7 @@ func GetDocumentHighlights(
 		return nil
 	}
 	if tokens == nil {
-		tokens = lexer.NewLexer(text).Tokenize()
+		tokens = lexText(text)
 	}
 
 	lines := strings.Split(text, "\n")
@@ -113,15 +113,12 @@ func wordSpanAtPosition(lineText string, column int) (start, length int, ok bool
 	if column < 1 || column > len(runes)+1 {
 		return 0, 0, false
 	}
-	isWordChar := func(r rune) bool {
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
-	}
 	s := column - 1
 	e := column - 1
-	for s > 0 && isWordChar(runes[s-1]) {
+	for s > 0 && isIdentifierRune(runes[s-1]) {
 		s--
 	}
-	for e < len(runes) && isWordChar(runes[e]) {
+	for e < len(runes) && isIdentifierRune(runes[e]) {
 		e++
 	}
 	if s == e {
@@ -189,7 +186,7 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 		}
 	}
 	// Check immediately preceding token for prefix ++/-- or :FOR loop variable.
-	prev := prevSignificantToken(tokens, tokIdx-1)
+	prev := previousSignificantTokenIndex(tokens, tokIdx-1)
 	if prev >= 0 {
 		if tokens[prev].Type == lexer.TokenOperator && (tokens[prev].Text == "++" || tokens[prev].Text == "--") {
 			return DocumentHighlightWrite

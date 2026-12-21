@@ -91,25 +91,61 @@ func ExtractClassSites(tokens []lexer.Token) []ClassSite {
 // as for a method call, with no '(' after the name. The receiver is held
 // to the same limits.
 func ExtractClassMemberSites(tokens []lexer.Token) []ClassSite {
+	sites, _ := ExtractMemberSites(tokens)
+	return sites
+}
+
+// ExtractMemberSites returns ExtractClassMemberSites's sites and, apart,
+// the method calls on a variable whose class is not settled (a parameter,
+// or one assigned more than one way): the method may be any class's that
+// has one of the name.
+func ExtractMemberSites(tokens []lexer.Token) (sites, unsettled []ClassSite) {
 	scopes, classes := variableClasses(tokens)
-	var sites []ClassSite
 	for i, token := range tokens {
 		switch token.Type {
+		case lexer.TokenCodeBlock:
+			// A method a code block calls is called where the block runs,
+			// on an object of any class (Me there is whichever runs it): an
+			// unsettled site, which the problems rules do not judge.
+			if block := readCodeBlock(token); block != nil {
+				in, loose := ExtractMemberSites(block.body())
+				for _, site := range append(in, loose...) {
+					if site.Kind == ClassMethod {
+						site.Class, site.Receiver = "", ""
+						unsettled = append(unsettled, site)
+					}
+				}
+			}
+		case lexer.TokenPunctuation:
+			// A method called on what is not a whole name (`aObjs[1]:Get()`,
+			// `oP:oSelf:Get()`, `Make():Get()`) is called on an object of
+			// any class: an unsettled site.
+			if site, ok := methodOnAValue(tokens, i); ok {
+				unsettled = append(unsettled, site)
+			}
 		case lexer.TokenKeyword:
 			if !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "INHERIT") {
 				continue
 			}
-			if target, startCol, endCol := includePathAfter(tokens, i); target != "" {
+			if target, pathLine, startCol, endCol := includePathAfter(tokens, i); target != "" {
 				sites = append(sites, ClassSite{
 					Kind: ClassInherit,
 					Raw:  target,
 					Range: Range{
-						Start: Position{Line: token.Line - 1, Character: startCol},
-						End:   Position{Line: token.Line - 1, Character: endCol},
+						Start: Position{Line: pathLine - 1, Character: startCol},
+						End:   Position{Line: pathLine - 1, Character: endCol},
 					},
 				})
 			}
 		case lexer.TokenIdentifier:
+			// ExecInternal(o, "Step") calls the method Step on o: on Me as
+			// Me:Step() does, on anything else on an object of any class.
+			if strings.EqualFold(token.Text, "ExecInternal") {
+				if site, ok := execInternalSite(tokens, i); ok {
+					unsettled = append(unsettled, site)
+				}
+				continue
+			}
 			if str, ok := createdClassAt(tokens, i); ok {
 				content := str.Text[1 : len(str.Text)-1]
 				sites = append(sites, ClassSite{
@@ -128,6 +164,9 @@ func ExtractClassMemberSites(tokens []lexer.Token) []ClassSite {
 				default:
 					class := classes[scopes[i]][strings.ToLower(site.Receiver)]
 					if class == "" {
+						if site.Kind == ClassMethod {
+							unsettled = append(unsettled, site)
+						}
 						continue
 					}
 					site.Class = class
@@ -136,7 +175,7 @@ func ExtractClassMemberSites(tokens []lexer.Token) []ClassSite {
 			}
 		}
 	}
-	return sites
+	return sites, unsettled
 }
 
 // ClassSiteAt returns the site of sites that the 1-based line and column
@@ -161,7 +200,7 @@ func SettledClass(tokens []lexer.Token, idx int) string {
 		return ""
 	}
 	// A member of something else is not the variable of that name.
-	if prev := prevSignificantTokenIndex(tokens, idx-1); prev >= 0 &&
+	if prev := previousSignificantTokenIndex(tokens, idx-1); prev >= 0 &&
 		tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 		return ""
 	}
@@ -174,22 +213,18 @@ func SettledClass(tokens []lexer.Token, idx int) string {
 // first statement is not :CLASS. A statement with no name yet (a half-typed
 // file) answers the empty range at its keyword.
 func ClassStatement(tokens []lexer.Token) (name string, at Range, isClass bool) {
-	for i, token := range tokens {
-		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
-			continue
-		}
-		if token.Type != lexer.TokenKeyword || !strings.EqualFold(token.Text, ":CLASS") {
-			return "", Range{}, false
-		}
-		start := Position{Line: token.Line - 1, Character: token.Column - 1}
-		if next := nextSignificantTokenIndex(tokens, i+1); next >= 0 && tokens[next].Type == lexer.TokenIdentifier {
-			id := tokens[next]
-			start = Position{Line: id.Line - 1, Character: id.Column - 1}
-			return id.Text, Range{Start: start, End: Position{Line: start.Line, Character: start.Character + id.RuneLen()}}, true
-		}
-		return "", Range{Start: start, End: start}, true
+	i := firstStatement(tokens)
+	if i < 0 || tokens[i].Type != lexer.TokenKeyword || !strings.EqualFold(tokens[i].Text, ":CLASS") {
+		return "", Range{}, false
 	}
-	return "", Range{}, false
+	token := tokens[i]
+	start := Position{Line: token.Line - 1, Character: token.Column - 1}
+	if next := nextSignificantTokenIndex(tokens, i+1); next >= 0 && tokens[next].Type == lexer.TokenIdentifier {
+		id := tokens[next]
+		start = Position{Line: id.Line - 1, Character: id.Column - 1}
+		return id.Text, Range{Start: start, End: Position{Line: start.Line, Character: start.Character + id.RuneLen()}}, true
+	}
+	return "", Range{Start: start, End: start}, true
 }
 
 // createdClassAt reports whether the identifier at i begins
@@ -240,7 +275,7 @@ func memberSiteAt(tokens []lexer.Token, i int) (ClassSite, bool) {
 		kind = ClassMethod
 	}
 	// The receiver must be a whole name: not the member of something else.
-	if prev := prevSignificantTokenIndex(tokens, i-1); prev >= 0 &&
+	if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
 		tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 		return ClassSite{}, false
 	}
@@ -317,7 +352,7 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 			continue
 		}
 		// oObject:Property := … assigns a member, not the variable.
-		if prev := prevSignificantTokenIndex(tokens, i-1); prev >= 0 &&
+		if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
 			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 			continue
 		}
@@ -335,15 +370,27 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 			classes[scope][name] = class
 		}
 	}
+	// The scopes that assign each name without declaring it, listed once:
+	// looking through every scope for every settled name was quadratic in
+	// the procedures of a file.
+	borrowers := map[string][]int{}
+	for other, names := range assigned {
+		for name := range names {
+			if !declared[other][name] {
+				borrowers[name] = append(borrowers[name], other)
+			}
+		}
+	}
 	for scope, settled := range classes {
 		for name := range settled {
 			if public[name] {
 				delete(settled, name)
 				continue
 			}
-			for other, names := range assigned {
-				if other != scope && names[name] && !declared[other][name] {
+			for _, other := range borrowers[name] {
+				if other != scope {
 					delete(settled, name)
+					break
 				}
 			}
 		}
@@ -392,4 +439,92 @@ func wholeStatementCreate(tokens []lexer.Token, opIdx int) string {
 		}
 	}
 	return ""
+}
+
+// execInternalSite reads `ExecInternal(receiver, "Method"` at i as a method
+// site with no settled class: the receiver is Me when written so, and
+// unnamed otherwise.
+func execInternalSite(tokens []lexer.Token, i int) (ClassSite, bool) {
+	open := nextSignificantTokenIndex(tokens, i+1)
+	if open < 0 || tokens[open].Text != "(" {
+		return ClassSite{}, false
+	}
+	recv := nextSignificantTokenIndex(tokens, open+1)
+	// The receiver is any expression (`aObjs[1]`, `(oP)`): the method
+	// string follows the first ',' outside brackets.
+	comma, depth := -1, 0
+	for k := open + 1; k < len(tokens) && comma < 0; k++ {
+		switch tokens[k].Text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth == 0 {
+				return ClassSite{}, false
+			}
+			depth--
+		case ",":
+			if depth == 0 {
+				comma = k
+			}
+		case ";":
+			return ClassSite{}, false
+		}
+	}
+	if recv < 0 || comma < 0 {
+		return ClassSite{}, false
+	}
+	str := nextSignificantTokenIndex(tokens, comma+1)
+	if str < 0 || tokens[str].Type != lexer.TokenString || len(tokens[str].Text) < 3 {
+		return ClassSite{}, false
+	}
+	method := tokens[str].Text[1 : len(tokens[str].Text)-1]
+	receiver := ""
+	if strings.EqualFold(tokens[recv].Text, "Me") && nextSignificantTokenIndex(tokens, recv+1) == comma {
+		receiver = "Me"
+	}
+	start := Position{Line: tokens[str].Line - 1, Character: tokens[str].Column}
+	return ClassSite{
+		Kind:     ClassMethod,
+		Raw:      method,
+		Range:    Range{Start: start, End: Position{Line: start.Line, Character: start.Character + utf8.RuneCountInString(method)}},
+		Receiver: receiver,
+		Method:   method,
+	}, true
+}
+
+// methodOnAValue returns the method site at the ':' at i when what it is
+// called on is not a whole name memberSiteAt reads: a subscript, a call's
+// result, a bracketed value, or a member of a member.
+func methodOnAValue(tokens []lexer.Token, i int) (ClassSite, bool) {
+	if tokens[i].Text != ":" {
+		return ClassSite{}, false
+	}
+	prev := previousSignificantTokenIndex(tokens, i-1)
+	name := nextSignificantTokenIndex(tokens, i+1)
+	if prev < 0 || name < 0 || tokens[name].Type != lexer.TokenIdentifier {
+		return ClassSite{}, false
+	}
+	if paren := nextSignificantTokenIndex(tokens, name+1); paren < 0 || tokens[paren].Text != "(" {
+		return ClassSite{}, false
+	}
+	switch p := tokens[prev]; {
+	case p.Text == ")" || p.Text == "]":
+	case p.Type == lexer.TokenIdentifier:
+		// A whole name is memberSiteAt's; a member of a member is not.
+		if before := previousSignificantTokenIndex(tokens, prev-1); before < 0 || tokens[before].Text != ":" {
+			return ClassSite{}, false
+		}
+	default:
+		return ClassSite{}, false
+	}
+	n := tokens[name]
+	return ClassSite{
+		Kind:   ClassMethod,
+		Raw:    n.Text,
+		Method: n.Text,
+		Range: Range{
+			Start: Position{Line: n.Line - 1, Character: n.Column - 1},
+			End:   Position{Line: n.Line - 1, Character: n.Column - 1 + utf8.RuneCountInString(n.Text)},
+		},
+	}, true
 }

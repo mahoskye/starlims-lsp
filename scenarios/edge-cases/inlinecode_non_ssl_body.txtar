@@ -11,9 +11,9 @@ Hello world, this is prose;
 :ENDINLINECODE;
 -- format --
 :BEGININLINECODE Notes;
-	SELECT * FROM LabSamples WHERE Status = 'P';
-	Hello world, this is prose;
-	< b > bold < / b >;
+SELECT * FROM LabSamples WHERE Status = 'P';
+Hello world, this is prose;
+<b>bold</b>;
 :ENDINLINECODE;
 -- diagnostics --
 2:15-2:25 error unexpected_token: Unexpected identifier 'LabSamples' - expected an operator or ';'

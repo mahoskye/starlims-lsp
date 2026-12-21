@@ -331,6 +331,120 @@ history:
       A rule given a word that is no severity keeps the severity it had
       (A36), as the format settings do: `"ERROR"` then `"eror"` put the
       rule back to its default, which A36 already said it must not.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A count outside the range CONFIGURATION.md gives its setting is
+      ignored and named, as a negative one was (A36): `indentSize: 0` in
+      space mode flattened every block, and `indentSize: 1000` or
+      `maxLineLength: 500` were taken. `--indent-size` and
+      `--max-line-length` refuse the same values (cli_contract A18).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The counts with no upper bound, `maxBlockDepth`,
+      `maxProcedureCodeLines`, `maxScriptCodeLines`, `maxScriptProcedures`,
+      `maxScriptBytes` and `format.maxConsecutiveBlankLines`, are refused
+      and named when negative (A36); `-1` turned the check off without a
+      word. Found by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A change has the other open documents worked out again only when it
+      moves what they read from the file (its procedures, variables,
+      :INCLUDE targets, class and parent), and a save of unchanged text
+      publishes the findings sent last when the document's inputs did not
+      move. Measured by an independent checker: 63 ms a keystroke with
+      three large files open, and 391 ms for each save at 20,000 lines.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A document opened with text that is not on disk (an unsaved buffer an
+      editor restores) has the other open documents' problems follow that
+      text from the open on, as after a change (A49). Raised by an
+      independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Suppression comments in a SQL data source's header did not reach the
+      header's findings: the split blanks the header's comments. They are now
+      read from the header as written. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A suppression directive anywhere in a comment (`/* note: x@ssl-disable
+      *;`), or in a :BEGININLINECODE body, silenced the file, hiding a line the
+      SSL runner fails. A directive now opens its comment, as D3 gives it, and
+      an inline-code body holds none. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Rules that read expressions reported inside the name of a :LABEL,
+      :REGION or :BEGININLINECODE (bare_logical_operator, me_outside_class,
+      base_standalone); the SSL runner runs each. Their findings there are
+      dropped; the rules about those names keep theirs. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      An open script calling itself through `ExecFunction("Cat.Script.Proc")`
+      read its own summary again for each call: 2,400 calls took 6 s a
+      keystroke. It is read once a version (0.15 s). Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      With hundreds of documents open, checking them again after a
+      change held every request for about a second a keystroke. The
+      check now takes the server one document at a time, so a request
+      waits for one document at most. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A closed file whose lines end in CR alone is read with LF there,
+      as an open one is: rename edited the wrong line of one. Raised by
+      an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PARAMETERS with defaults written after a SQL data source's body,
+      the header holding the builder's, no longer makes it SSL: the SSL
+      runner's SQL builder sends it with the SQL.
+      Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A region closes where the compiler closes it: at the first
+      :ENDREGION that whitespace and then ';' follow, wherever it
+      stands; one without its ';' is body text, at the start of a line
+      too. A :PROCEDURE or :ENDPROC ends a :TRY or :BEGINCASE left open
+      for the clause-order and :EXITCASE rules. Raised by an independent
+      checker; confirmed in the SSL runner.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A builder directive after a SQL data source's SQL, which the
+      builder takes out from anywhere, no longer reads the file as SSL;
+      a region closes at `:ENDREGION` and any white space before its
+      `;`, a no-break space, VT, NEL and EM SPACE among them (the SSL
+      runner). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      An SSL data source whose :PARAMETERS holds a `--` note, or a `/*
+      note;` comment above a `*/` further down, was read as SQL and its
+      mistakes went unreported: a line starting with a keyword now ends a
+      header statement with no `;`, and a `/* note;` is read the SSL way
+      when that leaves SSL below it and no bare `*/` (the SSL runner:
+      RunDS returns [1, 2]). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A colon word before :PARAMETERS that is neither a builder directive
+      nor an SSL keyword (`:TABLENAMES t;`, misspelt) is a header
+      statement, which the builder drops (the SSL runner's RunDS returns
+      [[1]]): the file stays SQL, and only the word is reported, where the
+      SQL's `@nA` was reported too. After :PARAMETERS such a word is SQL
+      text. A name with a dot in it that a file declares is one name to
+      every rule. Raised by an independent checker.
 issues: []
 ---
 
@@ -399,6 +513,11 @@ rules (those are `diag.*` entries).
     directly before its procedure, so the comment cannot go between them.
   - Slug `*` matches any Code in either form. Slugs are matched
     case-insensitively against the canonical lowercase snake_case form.
+  - The directive opens its comment: one after other words
+    (`/* see @ssl-disable x;`) is prose, and a comment in an inline-code
+    body is text the script reads, so neither suppresses anything.
+- In a SQL data source, the suppression comments of the header reach every
+  finding of the document, the header's own included.
 - Suppression is applied before overrides; both run inside diagnostic
   collection so every consumer (publishDiagnostics, `--validate`, tooling)
   sees identical results.
@@ -543,7 +662,8 @@ rules (those are `diag.*` entries).
 - Line ends: a line ends with LF, with CR LF, or with CR alone, as the
   LSP has it. The lexer and the rules count LF. A document that has a CR
   with no LF after it is held with LF in its place: the same offsets,
-  and in every feature the lines the client counts (A48). The client's
+  and in every feature the lines the client counts (A48), and so is a
+  closed file the server reads from disk. The client's
   changes are applied to its own text, counting all three line ends.
   Edits change what they name and leave the line ends; Format Document
   writes the whole text with LF line endings, also when nothing else
@@ -603,11 +723,16 @@ rules (those are `diag.*` entries).
   `:REGION <name>;` header and its `:ENDREGION` closer is
   stored for `GetRegion()` retrieval, not executed, so the lexer captures
   it as a single raw token and NO diagnostic ever fires on body content —
-  regions legitimately hold HTML, JavaScript, XML, and SQL templates. A
-  line-leading `:ENDREGION` (optionally indented) closes the region, and
-  so does a complete `:ENDREGION;` later on a line (`}:ENDREGION;`), cut
-  at its colon so the text before it stays payload (issue #304). A
-  mid-line `:ENDREGION` without its `;` is body text. A region with no closer consumes to EOF as
+  regions legitimately hold HTML, JavaScript, XML, and SQL templates. As
+  the compiler reads it (the SSL runner), the first `:ENDREGION` that
+  whitespace, line ends included, and then `;` follow closes the region,
+  wherever it stands: at the start of a line (optionally indented), after
+  the body's last text (`}:ENDREGION;`, issue #304) or on the header's
+  line; the cut is at its colon, so the text before it, indentation and
+  the spaces of `:REGION R; :ENDREGION;` included, is payload. A
+  `:ENDREGION` with no `;` after it, at the start of a line too, is body
+  text (the runner: "first\n:ENDREGION\nmore"), and so is one a comment
+  parts from its `;`. A region with no closer consumes to EOF as
   raw text and still reports `unclosed_block` on the `:REGION`. The
   formatter emits bodies verbatim (no reindent, no semicolon enforcement).
 - A panic in any diagnostic check MUST NOT crash the server: it is
@@ -642,7 +767,7 @@ rules (those are `diag.*` entries).
 - A19: Given a SQL data-source body whose column or table names collide with SQL builtin-function names (`set FORMAT = …`, `delete from FORMAT`), or whose SQL comments and quoted string literals contain semicolons (`'all;msoffice->pdf'`), when diagnostics are collected, then the document classifies as SQL mode and no diagnostic fires on any of it.
 - A20: Given a SQL-mode data-source body containing a `;` outside comments and string literals, when diagnostics are collected, then exactly one `datasource_sql_semicolon` error fires per such semicolon at its position (offset past the header in the hybrid shape, whose own `;` terminators never flag); the error honors rule overrides and never fires outside data-source files.
 - A21: Given a SQL-mode data-source body containing a `@name` placeholder outside comments and string literals with no case-insensitive match among the header's `:PARAMETERS` names (all placeholders, when there is no header), when diagnostics are collected, then a `datasource_undeclared_placeholder` warning fires on the placeholder's span; `@@` system functions, declared placeholders, unused declared parameters, and `DECLARE`-scripted bodies stay silent.
-- A22: Given a `.ds` data-source document whose SQL body carries no strong SSL marker — a SELECT whose list uses implicit column aliases (`col alias`), or any query that fails strict SQL-statement validation — when diagnostics are collected, then it classifies as SQL mode and no SSL diagnostic (`bare_logical_operator` on lowercase `and`/`or`, `dot_property_access` on `table.column`, or otherwise) fires; conversely, a `.ds` body carrying a strong SSL marker (a non-directive colon keyword **in statement-leading position** — the start of the body or just after a `;`, which is where SSL writes them and where a SQL bind such as `WHERE s = :default` never is (issue #249) — a `:=` assignment, or a leading unterminated `/* …` comment) classifies as SSL and keeps the full data-source diagnostic set, so a bare `and` in SSL code still flags `bare_logical_operator` (issue #153).
+- A22: Given a `.ds` data-source document whose SQL body carries no strong SSL marker — a SELECT whose list uses implicit column aliases (`col alias`), or any query that fails strict SQL-statement validation — when diagnostics are collected, then it classifies as SQL mode and no SSL diagnostic (`bare_logical_operator` on lowercase `and`/`or`, `dot_property_access` on `table.column`, or otherwise) fires; conversely, a `.ds` body carrying a strong SSL marker (a non-directive colon keyword **in statement-leading position** — the start of the body or just after a `;`, which is where SSL writes them and where a SQL bind such as `WHERE s = :default` never is (issue #249) — a `:=` assignment other than a default of a `:PARAMETERS` in the body when the header holds one, which the builder sends with the SQL, or a leading unterminated `/* …` comment) classifies as SSL and keeps the full data-source diagnostic set, so a bare `and` in SSL code still flags `bare_logical_operator` (issue #153).
 - A27: Given default options, when a document emits an info-severity diagnostic, then it is dropped — the info tier is opt-in (`ssl.diagnostics.infoDiagnostics`); given the setting enabled, the same diagnostic is delivered; and given a rule explicitly configured in `ssl.diagnostics.rules` (including remapped *to* info), that rule's diagnostics are delivered regardless of the gate. Errors, warnings, and hints are never gated.
 - A24: Given a data-source document whose leading banner comment closes with `*/;` (optionally with spaces before the `;`) followed by a builder-directive / `:PARAMETERS` header and a SQL body, when diagnostics are collected, then the header still splits — no SSL diagnostic (`dot_property_access`, `bare_logical_operator`, or otherwise) fires on the SQL body, and the header lines keep their checks (issue #208). Masking that `;` is a parsing convenience only: in a SQL-mode document any separator with no statement before it is misplaced, and STARLIMS rejects the document with "Invalid SQL statement: remove any misplaced semicolons(;)", so the unmasked header region is additionally checked and reports a `datasource_sql_semicolon` error. A banner closed with a plain `*/` is clean, and a stray separator no longer ends the header scan (issue #249).
 - A25: Given a data-source header whose statements are interleaved with `--` line comments (`:DSN := x;` … `--note` … `:PARAMETERS p := v;`), when diagnostics are collected, then the header split includes every header statement — the comment lines mask to blanks inside the header and no diagnostic fires on them — while a `--` comment run followed by non-header content stays with the body (issue #208).
@@ -656,7 +781,7 @@ rules (those are `diag.*` entries).
 - A33: Given a document producing more than 100 diagnostics, when they are published, then the published 100 are the most severe — errors first, then warnings, info, and hints, each severity in position order — so an error is never dropped while a less severe diagnostic is published, whatever order the checks emitted them in (issue #258).
 - A34: Given a finding located on a `?name?` placeholder after non-ASCII text in the same string — `?oX:aIds?` after `'°C → µg/L'` in a `SQLExecute` string, on the string's first line or on a later line of a multi-line string — when diagnostics are collected, then the range covers exactly the placeholder's characters, the same columns as with ASCII text of equal character length in its place (issue #379).
 - A35: Given an open document that dispatches to a class file through `ExecFunction`, opened before the workspace index is complete, when indexing finishes, then `execfunction_class_target` is published without an edit; when the target becomes a script on disk, then the finding is withdrawn; and a document whose workspace inputs did not change is not published again.
-- A36: Given settings in which some values have the wrong type (`indentSize: "8"`, a rule set to `false`), are negative where a count is expected, or are not one of the words their setting takes (`indentStyle: "spaces"`, `builtinFunctionCase: "pascalCase"`, a `sql.style`, `sql.keywordCase` or `sql.identifierCase` that is none of its values, a rule set to `"eror"`), when they are applied, then each such value is ignored and named on stderr, for a word with the values the setting takes, the setting keeps the value it had (its default, or the last value that was taken), and every other setting applies; every documented value of such a setting is taken without a word.
+- A36: Given settings in which some values have the wrong type (`indentSize: "8"`, a rule set to `false`), are counts outside the range CONFIGURATION.md gives the setting (`indentSize: 0`, `maxLineLength: 500`, a negative count), or are not one of the words their setting takes (`indentStyle: "spaces"`, `builtinFunctionCase: "pascalCase"`, a `sql.style`, `sql.keywordCase` or `sql.identifierCase` that is none of its values, a rule set to `"eror"`), when they are applied, then each such value is ignored and named on stderr, for a word with the values the setting takes, the setting keeps the value it had (its default, or the last value that was taken), and every other setting applies; every documented value of such a setting is taken without a word.
 - A37: Given an open document with diagnostics, when it is closed, then an empty diagnostic set is published for it.
 - A38: Given a SQL data source whose header holds a `/* ... */` comment — on its own lines between two header statements (on one line or several, two on a line, with a `;` in it, holding a commented-out directive, or written the SSL way and closed by `;`), before a header statement on its line or closing on that line, after a directive or after `:PARAMETERS` on its line, or inside the `:PARAMETERS` list (on one line or over several) — or a `--` comment inside the list, or `:PARAMETERS` as the second statement on a line, when diagnostics are collected, then the header splits through the last line of the `:PARAMETERS` statement with every position kept, no diagnostic fires, and the entry parameters are the ones declared; a placeholder that is not declared is still reported below such a header; a comment followed by the SQL and not by a header statement stays with the body; and a `;` inside a quoted default does not end the statement. A finding after a comment on its line (`:PARAMETERS sDay := "", /* Größe */ sLab;`, `/* 日本 */ :parameters ...`, the same with a character outside the basic plane, and after a comment that began on an earlier line) is ranged on the text it names, counted in characters.
 - A39: Given a mistake an expression rule reports in a statement (`n > 1 and n < 5`, `oRow.Name`, `Helper(n, 1)` for a procedure of the file, `n === 1`, `aRows[0]`, `n * 1e5`, an unquoted `ExecFunction` target, `"a" + 1`, `"x" .AND. bFlag`, `Me:Total` outside a class, `select *` in a SQL string, `(n + 2]`, a string with no end, and the others listed in the test), when the same text is the body of a code block, then the same rule reports it with the same message and severity at its place in the block — in a block inside a block and in a block over several lines too, each once. A body that is not one expression (`{|n| n n}`, `{|n| n + 1, n + 2}`, `{|n| n +}`, an empty body) gets one `unexpected_token` on the token that breaks it, the closing `}` when the expression is cut short. Correct code in a block, a body that is an assignment, an assignment or an increment inside the body's expression, and a parameter named like a logical word get no diagnostic, and a suppression comment covers a finding in a block on its line.

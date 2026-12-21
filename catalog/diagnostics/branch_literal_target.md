@@ -23,6 +23,12 @@ history:
       left computed targets unchecked while their behavior was unknown.
       Matches ssl-style-guide's branch_literal_target (authoritative,
       error).
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): a `[...]` string target is flagged;
+      the runner resolves only a quoted target, and `Branch([LABEL
+      Top])` falls through.
 issues: []
 ---
 
@@ -30,7 +36,9 @@ issues: []
 
 Flags a `Branch(...)` call whose first argument is not a single string
 literal: a variable, a parameter, a call, a concatenation, or any other
-expression. Only a literal target is resolved against the labels; a
+expression, or a `[...]` string. Only a quoted literal target is
+resolved against the labels (the SSL runner: `Branch([LABEL Top])` falls
+through where `Branch("LABEL Top")` jumps); a
 computed target never jumps, and the call falls through to the next
 statement without an error, even when the computed text equals a label's
 text exactly (reference functions/Branch). The range covers the first
@@ -42,7 +50,7 @@ the two rules never judge the same argument.
 
 It must NOT flag:
 
-- a string-literal target, whichever quote style it uses;
+- a quoted string-literal target, in double or single quotes;
 - a member call `oObj:Branch(...)`, which is not the built-in;
 - `Branch()` with no first argument.
 

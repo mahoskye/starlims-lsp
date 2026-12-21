@@ -7,6 +7,7 @@ package server
 // catalog/features/call_graph.md.
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -125,21 +126,21 @@ func (s *SSLServer) handleCallGraph(params *CallGraphParams) (*CallGraphResult, 
 	// A call resolves as definition resolves it: against the procedures
 	// the open buffers have now, not the ones their files had when read.
 	s.syncLiveProcedures()
-	g := &callGraph{s: s, byID: map[string]int{}, files: map[string]*graphFile{}}
-	files := s.graphFiles()
-	for i := range files {
-		g.files[files[i].uri] = &files[i]
-		g.addFile(files[i])
-	}
-	for _, f := range files {
-		g.addCalls(f)
-		g.addClassSites(f)
+	indexing := s.workspaceIndex != nil && s.workspaceIndex.IsIndexing()
+	key := s.graphKey()
+	g := s.lastGraph.g
+	if indexing || g == nil || s.lastGraph.key != key {
+		g = s.buildCallGraph()
+		s.lastGraph.key, s.lastGraph.g = "", nil
+		if !indexing {
+			s.lastGraph.key, s.lastGraph.g = key, g
+		}
 	}
 
 	result := &CallGraphResult{
 		Nodes:    g.nodes,
 		Edges:    g.edges,
-		Indexing: s.workspaceIndex != nil && s.workspaceIndex.IsIndexing(),
+		Indexing: indexing,
 	}
 	if params.TextDocument != nil {
 		uri := canonicalURI(params.TextDocument.URI)
@@ -163,6 +164,36 @@ func (s *SSLServer) handleCallGraph(params *CallGraphParams) (*CallGraphResult, 
 		result.Edges = []CallGraphEdge{}
 	}
 	return result, nil
+}
+
+// buildCallGraph reads every indexed or open file into a graph.
+func (s *SSLServer) buildCallGraph() *callGraph {
+	g := &callGraph{s: s, byID: map[string]int{}, files: map[string]*graphFile{}}
+	files := s.graphFiles()
+	for i := range files {
+		g.files[files[i].uri] = &files[i]
+		g.addFile(files[i])
+	}
+	for _, f := range files {
+		g.addCalls(f)
+		g.addClassSites(f)
+	}
+	return g
+}
+
+// graphKey names the state a call graph is built from: the count of
+// workspace changes and each open document's version. While it stays the
+// same, so does the graph, and a request takes the one built last; the
+// whole graph of 6,000 files took 1.6 s to build for each request.
+func (s *SSLServer) graphKey() string {
+	uris := s.documents.URIs()
+	sort.Strings(uris)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d", s.inputsEpoch.Load())
+	for _, uri := range uris {
+		fmt.Fprintf(&b, "\n%s %d", uri, s.documentVersion[uri])
+	}
+	return b.String()
 }
 
 // graphFiles returns every indexed or open file, sorted by URI.
@@ -191,7 +222,7 @@ func (s *SSLServer) openGraphFile(uri string) graphFile {
 	f := graphFile{
 		uri:          uri,
 		name:         scriptDisplayName(&FileSymbols{Category: category, ScriptName: script}),
-		isClass:      isClassFileFromTokens(cache.Tokens),
+		isClass:      providers.IsClassFile(cache.Tokens),
 		isDataSource: isDataSourceURI(uri),
 		regions:      providers.ExtractRegions(cache.Tokens),
 		sites:        providers.ExtractCallSites(cache.Tokens),
@@ -481,11 +512,15 @@ func edgeKind(site providers.CallSite) string {
 	}
 }
 
-// resolve returns the node ids a call site resolves to: a 1-part dispatch
-// target is a procedure of the same file, anything else goes through the
+// resolve returns the node ids a call site resolves to: a 1-part DoProc
+// target is a procedure of the same file (a 1-part ExecFunction name is a
+// script's, which the server cannot place), anything else goes through the
 // workspace index (feature.cross_file_resolution).
 func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	if site.Kind == providers.CallDispatch && !strings.Contains(site.Raw, ".") {
+		if !site.IsDoProc {
+			return nil
+		}
 		for _, p := range f.procedures {
 			if strings.EqualFold(p.name, site.Raw) {
 				return []string{procedureID(f.uri, p.name)}

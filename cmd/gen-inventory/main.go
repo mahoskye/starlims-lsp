@@ -276,13 +276,6 @@ func emitKeywords(ref *referenceFile) []byte {
 	var buf bytes.Buffer
 	writeHeader(&buf, fmt.Sprintf("Generated keyword inventory and details (%d keywords).", len(ref.Keywords)))
 
-	buf.WriteString("// GeneratedKeywords lists every published SSL keyword in canonical (uppercase) form.\n")
-	buf.WriteString("var GeneratedKeywords = []string{\n")
-	for _, k := range canonicalSorted(ref.Keywords) {
-		fmt.Fprintf(&buf, "\t%s,\n", quote(k))
-	}
-	buf.WriteString("}\n\n")
-
 	buf.WriteString("// GeneratedKeywordDetails maps each keyword (uppercase, no leading colon) to its published title, summary, and syntax block.\n")
 	buf.WriteString("var GeneratedKeywordDetails = map[string]KeywordDetails{\n")
 	for _, k := range canonicalSorted(ref.Keywords) {
@@ -444,12 +437,11 @@ func emitTypes(ref *referenceFile) []byte {
 		if len(members) > 0 {
 			buf.WriteString("\t\tMembers: []TypeMember{\n")
 			for _, row := range members {
-				fmt.Fprintf(&buf, "\t\t\t{Name: %s, Kind: %s, Returns: %s, Description: %s, Group: %s},\n",
+				fmt.Fprintf(&buf, "\t\t\t{Name: %s, Kind: %s, Returns: %s, Description: %s},\n",
 					quote(cell(row, "member", "name")),
 					quote(cell(row, "kind")),
 					quote(cell(row, "returns")),
-					quote(cell(row, "description")),
-					quote(cell(row, "group")))
+					quote(cell(row, "description")))
 			}
 			buf.WriteString("\t\t},\n")
 		}
@@ -471,13 +463,6 @@ func emitTypes(ref *referenceFile) []byte {
 func emitClasses(ref *referenceFile) []byte {
 	var buf bytes.Buffer
 	writeHeader(&buf, fmt.Sprintf("Generated class inventory: constructors, methods, properties (%d classes).", len(ref.Classes)))
-
-	buf.WriteString("// GeneratedClassNames is the canonical PascalCase list of built-in SSL classes.\n")
-	buf.WriteString("var GeneratedClassNames = []string{\n")
-	for _, k := range canonicalSorted(ref.Classes) {
-		fmt.Fprintf(&buf, "\t%s,\n", quote(k))
-	}
-	buf.WriteString("}\n\n")
 
 	buf.WriteString("// GeneratedClassDetails maps each class name (lowercase) to its constructors, properties, and methods.\n")
 	buf.WriteString("var GeneratedClassDetails = map[string]ClassDetails{\n")
@@ -544,13 +529,6 @@ func emitReturns(ref *referenceFile) []byte {
 	var buf bytes.Buffer
 	writeHeader(&buf, fmt.Sprintf("Generated returns-object inventory: properties and methods of objects returned by built-in class methods (%d objects).", len(ref.ReturnsObjects)))
 
-	buf.WriteString("// GeneratedReturnsObjectNames is the canonical PascalCase list of returns-category objects.\n")
-	buf.WriteString("var GeneratedReturnsObjectNames = []string{\n")
-	for _, k := range canonicalSorted(ref.ReturnsObjects) {
-		fmt.Fprintf(&buf, "\t%s,\n", quote(k))
-	}
-	buf.WriteString("}\n\n")
-
 	buf.WriteString("// GeneratedReturnsObjectDetails maps each returns-object name (lowercase) to its properties and methods.\n")
 	buf.WriteString("var GeneratedReturnsObjectDetails = map[string]ReturnsObjectDetails{\n")
 	for _, k := range canonicalSorted(ref.ReturnsObjects) {
@@ -587,36 +565,7 @@ func emitReturns(ref *referenceFile) []byte {
 
 func emitFunctions(ref *referenceFile) []byte {
 	var buf bytes.Buffer
-	writeHeader(&buf, fmt.Sprintf("Generated function inventory (%d functions): names, summaries, and full signatures. Deliberate, documented overrides live in function_overrides.go and are applied in canonical.go.", len(ref.Functions)))
-
-	buf.WriteString("// GeneratedFunctionNames is the canonical PascalCase list of built-in SSL functions.\n")
-	buf.WriteString("var GeneratedFunctionNames = []string{\n")
-	for _, k := range canonicalSorted(ref.Functions) {
-		fmt.Fprintf(&buf, "\t%s,\n", quote(k))
-	}
-	buf.WriteString("}\n\n")
-
-	buf.WriteString("// GeneratedFunctionSummaries maps each function (lowercase) to its published one-line summary and signature.\n")
-	buf.WriteString("var GeneratedFunctionSummaries = map[string]struct {\n")
-	buf.WriteString("\tTitle     string\n")
-	buf.WriteString("\tSummary   string\n")
-	buf.WriteString("\tSignature string\n")
-	buf.WriteString("\tReturns   string\n")
-	buf.WriteString("}{\n")
-	for _, k := range canonicalSorted(ref.Functions) {
-		entry := ref.Functions[k]
-		fmt.Fprintf(&buf, "\t%s: {\n", quote(strings.ToLower(k)))
-		fmt.Fprintf(&buf, "\t\tTitle:     %s,\n", quote(entry.Title))
-		fmt.Fprintf(&buf, "\t\tSummary:   %s,\n", quote(entry.Summary))
-		if entry.Signature != "" {
-			fmt.Fprintf(&buf, "\t\tSignature: %s,\n", quote(entry.Signature))
-		}
-		if entry.Returns != nil && entry.Returns.Type != "" {
-			fmt.Fprintf(&buf, "\t\tReturns:   %s,\n", quote(entry.Returns.Type))
-		}
-		buf.WriteString("\t},\n")
-	}
-	buf.WriteString("}\n\n")
+	writeHeader(&buf, fmt.Sprintf("Generated function inventory (%d functions): names and full signatures. Deliberate, documented overrides live in function_overrides.go and are applied in canonical.go.", len(ref.Functions)))
 
 	buf.WriteString("// GeneratedFunctionSignatures maps each function (lowercase) to its full\n")
 	buf.WriteString("// published signature: parameter names, types, required-ness, defaults and\n")
@@ -638,6 +587,9 @@ func emitFunctions(ref *referenceFile) []byte {
 		}
 		if strings.Contains(entry.Signature, "...") {
 			buf.WriteString("\t\tVariadic: true,\n")
+		}
+		if open, close := strings.IndexByte(entry.Signature, '('), strings.LastIndexByte(entry.Signature, ')'); open < 0 || close <= open {
+			buf.WriteString("\t\tArityUnknown: true,\n")
 		}
 		if len(entry.Parameters) > 0 {
 			buf.WriteString("\t\tParameters: []FunctionParameter{\n")

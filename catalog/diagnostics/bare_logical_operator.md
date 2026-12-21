@@ -37,7 +37,69 @@ history:
       word: direct_procedure_call no longer also reports `AND (`/`NOT (`
       as a call, and unexpected_token no longer reports the operand
       after a prefix bare `Not`.
-issues: []
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A bare `Not` after a flagged bare `And`/`Or`, and a bare `And`/`Or`
+      after `o.Name`, are flagged at once. They were reported only after
+      the first mistake was mended, so Fix All left code the SSL runner
+      refuses (`Expected ;, found bC`). Found by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix turned `0AND` into `0.AND.`, which SSL reads as the number `0.`
+      and a name (glued_logical_operator; the runner: "Expected ,, found AND").
+      It now writes `0 .AND.`, which runs. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A bare AND or OR before a bracket string (`s AND [b]`) was an
+      unexpected_token, since `[` after a name lexes as a subscript, and had no
+      fix. Between two operands it is the operator misspelt, reported and
+      fixed; the fixed line runs in the SSL runner. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A bare NOT before a bracket string (`NOT [b] == [b]`) got no finding,
+      and Fix All left it: SSL reads it as a subscript of a variable NOT
+      ("Variable [NOT] is undefined!"). It is reported unless the file
+      declares NOT. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      After a bare AND or OR (or a spaced bare NOT), a `[...]` bracket string was
+      read as a subscript, so its words were reported and Fix All rewrote the
+      string (`a AND [x AND y] == s` went from True to False in the SSL runner).
+      It is a string there now. The name of a :LABEL, :REGION or
+      :BEGININLINECODE is no expression: `:LABEL SKIP AND EXIT;` runs, and its
+      fix made a label that does not compile. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix wrote `.NOT. n == 1` for `NOT n == 1`, which fails in the SSL
+      runner; before a comparison it writes `.NOT. (n == 1)`. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A bare NOT before a sign (`:IF NOT -nDelta > 0;`) was not reported; the
+      SSL runner reads it as a subtraction from a variable NOT ("Variable
+      [NOT] is undefined!"). It is, unless the file declares NOT, and Fix All
+      writes `.NOT. (-nDelta > 0)`. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A compact label's text (`:LABELSTEP A OR B;`) was read as an expression,
+      as a spaced one's no longer is, and its fix broke the label; and a bare
+      AND or OR after .T., .F., NIL or `n++` was unexpected_token with no fix.
+      Both mended. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      After a member written with a dot (`o.p AND [x AND y]`), a bare AND
+      or OR is the operator misspelt and the bracket after it a string, as
+      after any operand: the AND was missed, the string read as code, and
+      Fix All rewrote it (the SSL runner: .F. where .T.). Raised by an
+      independent checker.
 ---
 
 ## Behavior
@@ -47,7 +109,9 @@ Flags an identifier token spelled `AND`, `OR`, or `NOT`
 operators are the period-delimited forms `.AND.`, `.OR.`, `.NOT.`; the
 bare words are not operators and the runtime rejects them there. The
 message suggests the correct period-delimited replacement, and the range
-covers the bare word.
+covers the bare word. Its fix puts a space before the replacement when
+the bare word is glued to a number or a name (`0AND` becomes `0 .AND.`),
+since `0.AND.` would read as the number `0.`.
 
 Operator position (issue #165):
 
@@ -56,7 +120,12 @@ Operator position (issue #165):
   `)`/`]`/`}`) and the next can start one (identifier, number, string,
   literal, opening `(`/`{`, prefix `!`/`.NOT.`).
 - `Not` flags in prefix position — an operand follows and no operand
-  precedes.
+  precedes. A bare `And`/`Or` flagged just before it is an operator, not
+  an operand: `bB AND NOT bC` has two findings.
+- An operand written `o.Name`, which `diag.dot_property_access` reports,
+  ends an operand too: in `o.N AND bA` the `AND` is flagged.
+
+Each mistake is reported at once, so Fix All leaves no bare word behind.
 
 The bare word is the one finding: `bA AND (bB)` and `NOT (bA)` are not
 also reported as calls by `diag.direct_procedure_call`, and in
@@ -96,6 +165,18 @@ Followed by a parenthesis, the bare word is still an operator, not a call.
 :IF bReady AND (bDone);
 :ENDIF;
 :IF NOT (bDone);
+:ENDIF;
+:ENDPROC;
+```
+
+### Flags
+
+Both bare words: the `AND` before `NOT` is no operand.
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE bReady, bDone;
+:IF bReady AND NOT bDone;
 :ENDIF;
 :ENDPROC;
 ```

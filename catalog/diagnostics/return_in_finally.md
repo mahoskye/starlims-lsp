@@ -26,6 +26,12 @@ history:
     note: >-
       schema_ref corrected to lints.compile_errors.rules.return_in_finally; the old path stopped resolving
       when the style guide moved these lints under a rules list.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE or :ENDPROC ends a :TRY left open, so the :RETURN of
+      the next procedure is no longer flagged. Raised by an independent
+      checker.
 issues: []
 ---
 
@@ -33,9 +39,11 @@ issues: []
 
 Flags every `:RETURN` token that sits lexically inside a `:FINALLY`
 region — from the `:FINALLY` keyword up to the matching `:ENDTRY` — of any
-enclosing `:TRY` block, mirroring the SSL compiler's rejection. The check
-is token-based: nesting a procedure-like construct inside the `:FINALLY`
-body does not exempt the `:RETURN`.
+enclosing `:TRY` block, mirroring the SSL compiler's rejection. A
+`:PROCEDURE` or `:ENDPROC` ends every block left open before it: a block
+cannot hold either (the SSL runner: "Unsupported directive"), and
+unclosed_block reports the open one, so a `:RETURN` after it is in no
+`:FINALLY`. The same holds for `:LOOP`, `:EXITFOR` and `:EXITWHILE`.
 
 It must NOT flag `:RETURN`:
 

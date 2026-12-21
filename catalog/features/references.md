@@ -133,6 +133,54 @@ history:
       "class-method channel" gap is closed for the receivers the call
       graph settles. The workspace index keeps the field sites of each
       file for that.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Right after a comment's closing `;`, at the start of a name
+      (`/* set;nTotal`), the caret is on the name for hover and rename as for
+      definition, references and highlight: the column after a closed comment
+      or string is no longer counted as inside it. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      With includeDeclaration false, a procedure whose name stands on
+      the line after :PROCEDURE, or past a comment, kept its header in
+      the list, in its own file and from a call in another. The
+      declaration is read from the tokens after :PROCEDURE now. Raised
+      by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      Hover answers on the variable of a `?name?` placeholder in a
+      :REGION body, as definition, highlight and rename did. Raised by
+      an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      References answer nothing on a word of an :INCLUDE path, as
+      highlight did, where they listed a variable or procedure of the
+      same spelling or the word itself. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A `?name?` inside a single-quoted SQL value of a string that is a
+      built-in's whole argument is text, no use of the variable (the SSL
+      runner returns "?nA?" for SQLExecute("SELECT '?nA?' AS a")). In a
+      string joined to others it is still listed, and rename refuses it,
+      as the joined text may pair the quotes otherwise. Raised by an
+      independent checker.
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -226,15 +274,19 @@ issues: ["#42", "#43", "#125"]
   the cursor in a comment, in a string or in a `:REGION` body there is a
   symbol only on a string that is a use — a 1-part dispatch target, the
   variable of a `?name?` placeholder, or a dotted target the workspace
-  resolves. Anywhere else in such text the answer is empty, though a
+  resolves. A `?name?` inside a single-quoted SQL value (`'?nA?'`) of a
+  string that is a built-in's whole argument is text, no placeholder
+  (diag.named_sql_param_unsupported); in a string joined to others it is
+  a use, and rename refuses it, as the text joined to it may pair the
+  quotes otherwise. Anywhere else in such text the answer is empty, though a
   procedure or a variable of that spelling exists. Document highlight,
   definition, hover and rename read the cursor the same way.
 - Matches inside comments and non-dispatch strings MUST NOT be returned;
-  the only legitimate string-context references are `DoProc`/`ExecFunction`
-  first arguments. Each text match is classified against the lexer tokens:
-  comment-token matches are dropped; string-token matches are dropped unless
-  the string is the first argument of `DoProc`/`ExecFunction`
-  (case-insensitive) and the match spans the entire string content — the
+  the only legitimate string-context references are `DoProc` first
+  arguments (a one-part `ExecFunction` name is a script's). Each text match
+  is classified against the lexer tokens: comment-token matches are
+  dropped; string-token matches are dropped unless the string is the first
+  argument of `DoProc` (case-insensitive) and the match spans the entire string content — the
   dispatch-target case, or the match is in a `?name?` placeholder. Matches in
   code are kept.
 - A code block is read as code: a member name (`o:Total`) or a string inside

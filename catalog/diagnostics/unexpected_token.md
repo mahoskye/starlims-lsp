@@ -188,6 +188,122 @@ history:
       block was one token no rule looked into, so `{|n| n n}`,
       `{|n| n + 1, n + 2}` and an empty body got no diagnostic
       (feature.diagnostics_pipeline A39).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      `:DEFAULT nA, 1, nB, 2;` is a whole statement: the compiler reads pairs
+      until the `;`, and the SSL runner gives {1, 2}. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A statement starting with a number, a string, `{` or .T., .F. or NIL was
+      never parsed, so `5 when;` and the rest of a comment a `;` ended (`/*
+      Limit; 100 rows per page;`) had no finding while the SSL runner refused
+      them; and an initializer .T. or NIL in a declaration list got a second
+      error saying the list missed its `;`. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A statement starting with a comma (a list's `;` typed too early:
+      `:DECLARE nA;⏎, nB;`) had no finding; the SSL runner refuses it
+      ("Expected expression, found ,"). Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Unary plus is a sign, reversing issue #244: the compiler's parser
+      takes `+` with `-`, `!` and `.NOT.`, and the SSL runner gives 5 for
+      `x := +5;` and 8 for `2 * +y` with y 4. Read as nothing, its operand
+      was misread too, so rename from `+nK` also renamed a member `o:nK`.
+      Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A whole-line comment between a receiver and the `:` that continues
+      its member chain is passed over, as the lexer passes it: `oReq⏎/*
+      c;⏎:body;` got an error, and the SSL runner gives "x". Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      `.AND`, `.OR` or `.NOT` with no closing dot, after an operand and
+      before one (`b .AND b`), is reported as the operator misspelt, with
+      no fix; the SSL runner refuses it ("Unexpected character '.'"). It
+      was dot_property_access, whose fix wrote `b :AND b`. Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A statement between `:BEGINCASE;` and its first clause is flagged:
+      the SSL runner refuses one ("Expected :, found x"), and it had no
+      finding. Comments and regions, which the runner strips first, may
+      stand there. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-sixth pass (C13): a member named NIL (`o:NIL := 1`,
+      which the SSL runner sets and reads) was lexed as the NIL
+      value and got "Unexpected ':'" twice; a word after a member's
+      `:` is a name.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-seventh pass (C14): a procedure named NIL (`:PROCEDURE
+      NIL;`, which the SSL runner runs with DoProc("NIL") and
+      Me:NIL()) was lexed as the value: the word after :PROCEDURE is
+      a name. `.AND` or `.OR` with no closing dot before a sign or a
+      `[` (`b .AND-1 < 0`) got dot_property_access and its colon
+      fix, whose `b :AND-1` passed clean and failed ("Invalid
+      property: AND"); it gets the closing-dot message.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): `.AND` with no closing dot before
+      `++`, `--` or a comment got dot_property_access and a colon
+      fix that still failed; it gets the closing-dot message. A
+      dotted name set apart by a space in a :CLASS, :REGION,
+      :INHERIT or :INCLUDE head (`:CLASS A .B;`) passed (the runner:
+      "Unexpected character '.'"). A comment that takes a :REGION
+      head's `;` is the finding, not the body after it.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-ninth pass (C16): a name of a declaration list split at
+      its dot (`:DECLARE a .b;`, :PUBLIC, :PARAMETERS, :DEFAULT,
+      :FOR) got dot_property_access and a colon fix that gave
+      another error; it is this rule's, with no fix. A comment that
+      takes a :BEGININLINECODE head's `;` is reported, as one in a
+      :REGION head is.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fiftieth pass (C17): a comment before an inline-code name
+      (`:BEGININLINECODE /* c */ Q;`) drew no finding; it takes the
+      head's `;` and no inline code is made.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-first pass (C18): a region or inline-code head the
+      compiler makes no block of (a name with `.`, `-`, `$` or a
+      non-ASCII letter, a word after a quoted inline-code name)
+      validated clean; an assignment to a literal, call or
+      expression (`:IF a == 1 .AND. b := 2;`) drew none, though none
+      compiles. After a value, `:LabelText` and `:Label...` not in
+      capitals, on the next line too, and any keyword on the value's
+      line in a statement that reads an expression (`o :Default`, `o
+      :Error + 1`) are members, and drew keyword_uppercase and this
+      rule; `o:LABELID` in capitals, which does not compile, drew
+      nothing.
+      A comment after a quoted inline-code name is reported where
+      it stands, not at the next line's first token.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): a keyword-named member on the line
+      after a value, by what follows it; `:TO` and `:STEP` where a
+      FOR head is due them; an assignment in a subscript is
+      accepted; a member of a bracketed literal or operation, and a
+      comment before an inline head's `;`, are reported.
 issues: ["#240", "#244", "#246", "#291"]
 ---
 
@@ -259,7 +375,12 @@ The statements in scope are the ones the parser models:
   an operand the keyword does not take (`:NEXT i;`, `:ENDPROC Run;`), a
   statement written on the keyword's line (`:ELSE nX := 1;`), and a
   keyword whose `;` is missing before the next statement, where the
-  message asks whether it is. `:CATCH` is such a keyword too;
+  message asks whether it is. After `:BEGINCASE;` the next statement
+  must be a `:CASE`, an `:OTHERWISE` or the `:ENDCASE`: comments and
+  regions may stand between, and anything else is flagged
+  (`Unexpected identifier 'x' - expected ':CASE', ':OTHERWISE' or
+  ':ENDCASE' after ':BEGINCASE'`); an `:EXITCASE` there is
+  `exitcase_last_in_branch`'s. `:CATCH` is such a keyword too;
   `catch_clause_form` reports what follows it;
 
 - the `:PROCEDURE` header, which is the keyword, one name and the `;`
@@ -289,16 +410,49 @@ The statements in scope are the ones the parser models:
   identifier and everything written against it with no space, and it is
   not judged: the lexer gives the rest of a dotted name as several
   tokens, and a name it cannot read whole (`:CLASS Name[];`) is left
-  alone. A quoted `:INCLUDE` target is `include_quoted_target`'s, and
+  alone. A `:REGION` or `:BEGININLINECODE` name is judged: the compiler
+  takes letters, digits and `_` alone (`:REGION\s+name\s*;`), or for
+  inline code a quoted name and then the `;`, and with any other head
+  (`:REGION Sql.Main;`, `R-1`, `R$`, `Ré`, `:BEGININLINECODE "R" x;`)
+  makes no block: a region's text runs as code, an inline body not at
+  all (the SSL runner).
+
+- an assignment to what is no variable, member or element, in brackets
+  or not (`1 := 2;`, `Len(x) := 2;`, `a + n := 20;`, and the condition
+  `:IF a == 1 .AND. b := 2;`, which is `(a == 1 .AND. b) := 2`), flagged
+  on its operator: none compiles, even where it never runs (the SSL
+  runner: "Assignment: invalid left-hand side"). `(x) := 1`, `{a}[1] :=
+  3`, `x := y := 3` and an assignment in a subscript (`a[y := 1]`)
+  compile.
+
+- a member of a literal or an operation in brackets (`(NIL):Name`,
+  `("a"):Name`, `({1}):Name`, `(1 + 2):Name`, `(-o):Name`, `(o :=
+  o):Name`), flagged on its `:`: none compiles, even where it never runs.
+  `(o):Name`, `(Len("a")):Name` and `(o:Name):Name` run.
+
+- a comment between a `:BEGININLINECODE` name and its `;`
+  (`:BEGININLINECODE Q /* c;;`): the comment takes the head's `;`, and no
+  inline code is made.
+
+A `:Word` after a value, on its line or the next, is a member when what
+follows it can only go on from one (`x := o` then `:Default;`,
+`:Default (21);` or `:Return;`), as the SSL runner reads it; it is the
+keyword where a name follows it, where a block keyword stands alone, or
+where an operand begins after a space following `:RETURN`, `:IF`,
+`:WHILE`, `:CASE`, `:TO` or `:STEP`, and then the lost `;` is reported.
+In a `:FOR` head `:TO`, then `:STEP`, is the keyword wherever it is
+due, glued or not (`:TO nMax:STEP 2`).
+
+A quoted `:INCLUDE` target is `include_quoted_target`'s, and
   `:INHERIT` with an unqualified or a quoted name is
   `inherit_qualified_name`'s.
 
 A required operand that is missing is unexpected at whatever token stands
 in its place, including the `;` itself (`nCount := ;`, `:IF;`). Where the
 operand is optional the terminator is expected: `:RETURN;` is complete.
-SSL has no unary plus — its unary operators are `-`, `!`, and `.NOT.`, and
-a numeric literal never carries a leading sign — so in `x := +5;` the `+`
-is unexpected where an expression was due (issue #244).
+The unary operators are `-`, `+`, `!` and `.NOT.`: `x := +5;` and
+`2 * +y` are whole expressions. A sign with no operand after it is
+unexpected at the token in its place (`x := + ;`).
 
 `++` and `--` take a variable, an array element, or an object property
 (`nHits++`, `aCounts[1]++`, `oStats:nHits++`), in prefix or postfix
@@ -517,7 +671,15 @@ x := (1 + );
 
 ```ssl
 :DECLARE x;
-x := +5;
+x := + ;
+```
+
+### Does not flag
+
+```ssl
+:DECLARE x, y;
+y := 4;
+x := +5 + 2 * +y;
 ```
 
 ### Flags

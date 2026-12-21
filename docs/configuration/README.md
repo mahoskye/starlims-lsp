@@ -13,8 +13,8 @@ This directory contains configuration documentation for the SSL Language Server.
 - **Formatting options**: [CONFIGURATION.md#3-formatting-options](CONFIGURATION.md#3-formatting-options)
 - **SQL formatting**: [CONFIGURATION.md#4-sql-formatting-options](CONFIGURATION.md#4-sql-formatting-options)
 - **Diagnostics**: [CONFIGURATION.md#5-diagnostic-options](CONFIGURATION.md#5-diagnostic-options)
-- **Examples**: [CONFIGURATION.md#7-configuration-examples](CONFIGURATION.md#7-configuration-examples)
-- **VS Code setup**: [CONFIGURATION.md#8-vs-code-integration](CONFIGURATION.md#8-vs-code-integration)
+- **Examples**: [CONFIGURATION.md#9-configuration-examples](CONFIGURATION.md#9-configuration-examples)
+- **VS Code setup**: [CONFIGURATION.md#10-vs-code-integration](CONFIGURATION.md#10-vs-code-integration)
 
 ## Minimal Configuration
 

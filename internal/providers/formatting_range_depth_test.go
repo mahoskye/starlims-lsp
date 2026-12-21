@@ -9,7 +9,7 @@ import (
 // whole document.
 func applyRange(t *testing.T, doc string, first, last int, opts FormattingOptions) string {
 	t.Helper()
-	edits := FormatDocumentRange(doc, first, 0, last, 0, opts)
+	edits := FormatDocumentRange(doc, first, last, 0, opts)
 	if len(edits) != 1 {
 		t.Fatalf("lines %d..%d: want one edit, got %d", first, last, len(edits))
 	}

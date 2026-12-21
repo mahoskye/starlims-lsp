@@ -86,16 +86,6 @@ type regionEvent struct {
 	End Position
 }
 
-// GetDocumentSymbols returns all document symbols.
-// API (no production caller): the text-input form of GetDocumentSymbolsFromTokens, which the server calls.
-func GetDocumentSymbols(text string) []DocumentSymbol {
-	lex := lexer.NewLexer(text)
-	tokens := lex.Tokenize()
-	p := parser.NewParser(tokens)
-	ast := p.Parse()
-	return buildDocumentSymbols(tokens, ast, p)
-}
-
 // GetDocumentSymbolsFromTokens returns document symbols from cached tokens/AST.
 func GetDocumentSymbolsFromTokens(tokens []lexer.Token, ast *parser.Node) []DocumentSymbol {
 	if len(tokens) == 0 {
@@ -116,6 +106,16 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 	variables := p.ExtractVariables()
 	regions := ExtractRegions(tokens)
 
+	// The parameters in line order, so each procedure finds its own by a
+	// search rather than a walk over every variable of the file.
+	var params []parser.VariableInfo
+	for _, v := range variables {
+		if v.Scope == parser.ScopeParameter {
+			params = append(params, v)
+		}
+	}
+	sort.SliceStable(params, func(a, b int) bool { return params[a].Line < params[b].Line })
+
 	// Build procedure symbols
 	procSymbols := make([]DocumentSymbol, 0, len(procedures))
 	for _, proc := range procedures {
@@ -126,7 +126,7 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 				Start: Position{Line: proc.StartLine - 1, Character: 0},
 				End:   procedureEnd(tokens, proc),
 			},
-			SelectionRange: procedureNameSelectionRange(tokens, proc),
+			SelectionRange: ProcedureNameRange(tokens, proc),
 			Children:       nil,
 		}
 
@@ -136,9 +136,10 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 		// (issue #255). The procedure's extracted parameter list is the
 		// fallback when no declaration info is available.
 		var paramNames []string
-		for _, v := range variables {
-			if v.Scope != parser.ScopeParameter || v.Line < proc.StartLine || v.Line > proc.EndLine {
-				continue
+		first := sort.Search(len(params), func(k int) bool { return params[k].Line >= proc.StartLine })
+		for _, v := range params[first:] {
+			if v.Line > proc.EndLine {
+				break
 			}
 			paramNames = append(paramNames, v.Name)
 			nameRange := Range{
@@ -298,7 +299,8 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 func procedureEnd(tokens []lexer.Token, proc parser.ProcedureInfo) Position {
 	// The :ENDPROC that ends proc is the first one after its header.
 	header := -1
-	for i, token := range tokens {
+	for i := firstTokenOnLine(tokens, proc.StartLine); i < len(tokens); i++ {
+		token := tokens[i]
 		if token.Line > proc.EndLine {
 			break
 		}
@@ -325,6 +327,14 @@ func procedureEnd(tokens []lexer.Token, proc parser.ProcedureInfo) Position {
 	return textEnd(tokens)
 }
 
+// firstTokenOnLine returns the index of the first token that starts on line
+// (1-based) or later. Tokens are in source order, so it is found by binary
+// search: every procedure of a file looks up its own header, and a walk
+// from the start for each was quadratic in the file.
+func firstTokenOnLine(tokens []lexer.Token, line int) int {
+	return sort.Search(len(tokens), func(i int) bool { return tokens[i].Line >= line })
+}
+
 // textEnd returns the position just after the last character the tokens
 // were read from.
 func textEnd(tokens []lexer.Token) Position {
@@ -336,21 +346,16 @@ func textEnd(tokens []lexer.Token) Position {
 	return Position{}
 }
 
-// ProcedureNameRange returns the range of proc's name on its header, in
-// characters: where a jump to the procedure lands, in its own file or from
-// another one.
-func ProcedureNameRange(tokens []lexer.Token, proc parser.ProcedureInfo) Range {
-	return procedureNameSelectionRange(tokens, proc)
-}
-
-// procedureNameSelectionRange returns the range covering exactly the
-// procedure's name identifier on its declaration line — not the :PROCEDURE
+// ProcedureNameRange returns the range covering exactly the procedure's
+// name on its declaration line, in characters — not the :PROCEDURE
 // keyword, whitespace, or the trailing semicolon (spec
-// feature.document_symbols/A4). Falls back to a start-of-line range when the
-// name token cannot be located.
-func procedureNameSelectionRange(tokens []lexer.Token, proc parser.ProcedureInfo) Range {
-	for i, token := range tokens {
-		if token.Line != proc.StartLine || token.Type != lexer.TokenKeyword ||
+// feature.document_symbols/A4): where a jump to the procedure lands, in its
+// own file or from another one. Falls back to a start-of-line range when
+// the name token cannot be located.
+func ProcedureNameRange(tokens []lexer.Token, proc parser.ProcedureInfo) Range {
+	for i := firstTokenOnLine(tokens, proc.StartLine); i < len(tokens) && tokens[i].Line == proc.StartLine; i++ {
+		token := tokens[i]
+		if token.Type != lexer.TokenKeyword ||
 			!strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PROCEDURE") {
 			continue
 		}
@@ -359,11 +364,11 @@ func procedureNameSelectionRange(tokens []lexer.Token, proc parser.ProcedureInfo
 			if next.Type == lexer.TokenWhitespace || next.Type == lexer.TokenComment {
 				continue
 			}
-			if next.Type == lexer.TokenIdentifier && strings.EqualFold(next.Text, proc.Name) {
-				return Range{
-					Start: Position{Line: next.Line - 1, Character: next.Column - 1},
-					End:   Position{Line: next.Line - 1, Character: next.Column - 1 + next.RuneLen()},
-				}
+			// A dotted name is written whole (`:PROCEDURE A.B`).
+			if next.Type == lexer.TokenIdentifier && strings.EqualFold(parser.WrittenName(tokens, j), proc.Name) {
+				r := tokenToRange(next)
+				r.End.Character = r.Start.Character + utf8.RuneCountInString(proc.Name)
+				return r
 			}
 			break
 		}
@@ -491,16 +496,6 @@ func regionNameSpan(token lexer.Token, name string) (int, int) {
 	}
 	start := after + idx
 	return token.Column - 1 + utf8.RuneCountInString(token.Text[:start]), utf8.RuneCountInString(name)
-}
-
-// GetFoldingRanges returns folding ranges for the document.
-// API (no production caller): the text-input form of GetFoldingRangesFromTokens, which the server calls.
-func GetFoldingRanges(text string) []FoldingRange {
-	lex := lexer.NewLexer(text)
-	tokens := lex.Tokenize()
-	p := parser.NewParser(tokens)
-	ast := p.Parse()
-	return buildFoldingRanges(tokens, ast, p)
 }
 
 // GetFoldingRangesFromTokens returns folding ranges from cached tokens/AST.

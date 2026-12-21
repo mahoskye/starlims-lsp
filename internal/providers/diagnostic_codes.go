@@ -18,7 +18,7 @@ const (
 // here uses that slug verbatim (snake_case). Codes for parser/lexer-level
 // findings — which the schema does not enumerate — are derived from the
 // producing check function. Codes are namespaceless strings (no `ssl-`
-// prefix) so they pair naturally with the diagnostic `Source: "ssl-lsp"`.
+// prefix) so they pair naturally with the diagnostics' source, `ssl-lsp`.
 const (
 	// Schema lints (ssl-style-guide.schema.yaml — compile_errors).
 	CodeExitForInFinally       = "exitfor_in_finally"
@@ -83,6 +83,8 @@ const (
 	CodeCommentTextAfterTerminator  = "comment_text_after_terminator"
 	CodeCommentSwallowsCode         = "comment_swallows_code"
 	CodeCommentRunsIntoCode         = "comment_runs_into_code"
+	CodeGluedLogicalOperator        = "glued_logical_operator"
+	CodeDuplicateProcedure          = "duplicate_procedure"
 	CodeAssignmentInCondition       = "assignment_in_condition"
 	CodeDotPropertyAccess           = "dot_property_access"
 	CodeClassInstantiationCurly     = "class_instantiation_curly"
@@ -145,6 +147,7 @@ const (
 	CodeRegionEndMismatch           = "region_end_mismatch"
 	CodeCodeBlockStructure          = "code_block_structure"
 	CodeBuilderDirectiveCase        = "builder_directive_case"
+	CodeBuilderDirectiveLeftInSQL   = "builder_directive_left_in_sql"
 	CodeIdentifierTooLong           = "identifier_too_long"
 	CodeSqlInjection                = "sql_injection"
 	CodeClassNameCollision          = "class_name_collision"

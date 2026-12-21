@@ -970,8 +970,15 @@ type DispatchCompletionContext struct {
 	SameFileProcs []parser.ProcedureInfo
 	Categories    []string
 	Scripts       []ScriptCompletion
-	TargetProcs   []WorkspaceProcInfo
-	ScriptDisplay string // defining script for TargetProcs' documentation
+	TargetProcs   []DispatchProc
+}
+
+// DispatchProc is a procedure offered as a dispatch target's last segment,
+// with the script it is in: of two scripts of one name, each procedure is
+// said to be in its own.
+type DispatchProc struct {
+	WorkspaceProcInfo
+	Script string // "Cat.Script" or the bare name
 }
 
 // GetDispatchTargetSegmentCompletions builds the completion list for a
@@ -1016,11 +1023,11 @@ func GetDispatchTargetSegmentCompletions(ctx DispatchCompletionContext) []Comple
 			StartLine:  proc.StartLine,
 			EndLine:    proc.EndLine,
 		}
-		doc := renderProcedureCompletionDoc(info, fmt.Sprintf("Defined in `%s`.", ctx.ScriptDisplay))
+		doc := renderProcedureCompletionDoc(info, fmt.Sprintf("Defined in `%s`.", proc.Script))
 		items = append(items, CompletionItem{
 			Label:            proc.Name,
 			Kind:             CompletionKindFunction,
-			Detail:           fmt.Sprintf("Procedure in %s", ctx.ScriptDisplay),
+			Detail:           fmt.Sprintf("Procedure in %s", proc.Script),
 			Documentation:    doc,
 			InsertText:       proc.Name,
 			InsertTextFormat: InsertTextFormatPlainText,

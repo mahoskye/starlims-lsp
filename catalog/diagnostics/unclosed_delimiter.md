@@ -45,6 +45,14 @@ history:
       takes a comment in a block as text too, so a brace in one neither
       opens nor closes anything; `{|q| /* a { brace; q + 1}` would
       otherwise have been called unclosed, and it runs.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A `;` inside an open bracket (`Max(a; 2)`, `{a; b}`) got no finding,
+      since the closer after it matched; the SSL runner refuses it ("Expected
+      ,, found ;"). A `;` now ends the brackets open in its statement, which
+      are reported, and the closers written after it for them are taken as
+      theirs, so one mistake is one finding. Raised by an independent checker.
 issues: []
 ---
 
@@ -72,8 +80,7 @@ belongs), not at end-of-file. Two paths emit it:
   missing its `]` once, and the `(` pairs with its `)`. This mirrors the
   block scanner's recovery (`unclosed_block`).
 
-Gated by the `CheckUnmatchedParens` option, which defaults on and has no
-user-facing configuration key; per-rule severity/off is available through
+Always runs; per-rule severity/off is available through
 `ssl.diagnostics.rules`.
 
 It must NOT flag:

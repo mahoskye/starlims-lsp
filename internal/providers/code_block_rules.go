@@ -51,13 +51,15 @@ func codeBlockBodies(tokens []lexer.Token) [][]lexer.Token {
 // statement of its own (one_assignment_per_statement,
 // increment_as_statement) are not run either: a block holds one
 // expression and has no statement to move anything to.
-func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInfo, typeInfo map[string]string, opts DiagnosticOptions) []Diagnostic {
+func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInfo, opts DiagnosticOptions) []Diagnostic {
 	var diagnostics []Diagnostic
 	bodies := codeBlockBodies(tokens)
 	if len(bodies) == 0 {
 		return nil
 	}
 	class := classReferenceContextOf(tokens)
+	procIndex := indexProcsByName(procedures)
+	dotted := declaredNamesOf(tokens)
 	for _, body := range bodies {
 		stmts := parser.ExtractValueExpressions(body)
 		calls := parser.CollectCallsIn(stmts)
@@ -94,13 +96,13 @@ func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInf
 		diagnostics = append(diagnostics, checkIIfGuardIneffective(body, calls)...)
 		diagnostics = append(diagnostics, checkBuiltinExcessArguments(body, calls)...)
 		diagnostics = append(diagnostics, checkNilMethodCalls(body)...)
-		diagnostics = append(diagnostics, checkDotPropertyAccess(body)...)
+		diagnostics = append(diagnostics, checkDotPropertyAccess(body, dotted)...)
+		diagnostics = append(diagnostics, checkGluedLogicalOperators(body)...)
 		diagnostics = append(diagnostics, checkClassInstantiationSyntax(body)...)
 		diagnostics = append(diagnostics, checkCreateUdObjectBuiltinClassMisuse(body)...)
-		diagnostics = append(diagnostics, checkZeroBasedArrayIndex(body, stmts)...)
 		diagnostics = append(diagnostics, checkNamedSQLParamsWithWrongFunction(body)...)
 		diagnostics = append(diagnostics, checkRunSQLNonDML(body, calls)...)
-		diagnostics = append(diagnostics, checkDirectProcedureCalls(body, procedures)...)
+		diagnostics = append(diagnostics, checkDirectProcedureCalls(body, procIndex)...)
 		diagnostics = append(diagnostics, checkMissingQuotesInExecFunction(body)...)
 		diagnostics = append(diagnostics, checkNegatedComparison(body, stmts)...)
 		diagnostics = append(diagnostics, checkArrayIndexWholeNumber(body, stmts)...)
@@ -111,11 +113,12 @@ func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInf
 		diagnostics = append(diagnostics, checkSQLConcatenationInjection(body, calls)...)
 		diagnostics = append(diagnostics, checkComplexSQLPlaceholders(body)...)
 		diagnostics = append(diagnostics, checkUDObjectArrayInClause(body)...)
-		diagnostics = append(diagnostics, checkSQLAdvisories(body, opts)...)
-		diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(body)...)
-		diagnostics = append(diagnostics, checkCollateJustification(body)...)
+		sqlPieces := sqlCallFirstArgPieces(body)
+		diagnostics = append(diagnostics, checkSQLAdvisories(body, sqlPieces, opts)...)
+		diagnostics = append(diagnostics, checkUnicodeLiteralPrefix(body, sqlPieces)...)
+		diagnostics = append(diagnostics, checkCollateJustification(body, sqlPieces)...)
 		diagnostics = append(diagnostics, checkEmptyOptionalParamArrays(body)...)
-		diagnostics = append(diagnostics, checkLiteralTypeSafety(body, typeInfo)...)
+		diagnostics = append(diagnostics, checkLiteralTypeSafety(body)...)
 		diagnostics = append(diagnostics, checkBranchLiteralTarget(body, calls)...)
 		diagnostics = append(diagnostics, checkNonLogicalCondition(body, stmts)...)
 		diagnostics = append(diagnostics, checkClassReferenceFormsIn(body, class)...)
@@ -158,7 +161,6 @@ func checkCodeBlockBodyGrammar(body []lexer.Token, stmts []parser.StatementExprs
 			Severity: SeverityError,
 			Range:    tokenToRange(body[idx]),
 			Message:  "Unexpected " + describeToken(body[idx]) + " - expected " + strings.ReplaceAll(expected, "';'", "'}'"),
-			Source:   "ssl-lsp",
 			Code:     CodeUnexpectedToken,
 		})
 	}
@@ -193,7 +195,6 @@ func checkUnclosedCodeBlocks(tokens []lexer.Token) []Diagnostic {
 			Severity: SeverityError,
 			Range:    Range{Start: start, End: Position{Line: start.Line, Character: start.Character + 1}},
 			Message:  "Unclosed '{' - the code block has no closing '}', so the rest of the file is read as its body",
-			Source:   "ssl-lsp",
 			Code:     CodeUnclosedDelimiter,
 		})
 	}

@@ -52,6 +52,19 @@ history:
       third argument after the array (it is ignored), an empty array
       literal, and `DoProc(sName, aArgs,)`. None of the newly reported
       shapes occurs in the production corpus.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      In a class file, DoProc(sName,) with the name in a variable is reported
+      as in a script: the class exemption is for literal targets, which
+      doproc_in_class reports. The SSL runner raises "Wrong parameters" when
+      the call runs. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A literal target in parentheses (`DoProc(("Helper"), a)`) is read as
+      the literal: parentheses change nothing on the target either, and the
+      SSL runner refuses the call. Raised by an independent checker.
 issues: []
 ---
 
@@ -102,8 +115,10 @@ It must NOT flag:
   compiles depends on how the server compiles, so the call is left alone
   (D17);
 - `ExecFunction(...)` in any form, for the same reason;
-- a call in a class file: a one-part literal target there is already
-  `doproc_in_class`, and one finding per call is enough;
+- a call in a class file with a literal target: a one-part one there is
+  already `doproc_in_class`, and one finding per call is enough. A name
+  in a variable is resolved when the call runs there too, and
+  `DoProc(sName,)` is reported as in a script;
 - a member call `oObject:DoProc(...)`, which is not the built-in (D10);
 - an array literal in parentheses (`DoProc("Name", ({1, 2}))`), which
   compiles and runs;

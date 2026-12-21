@@ -54,6 +54,13 @@ history:
       was always silent, so the calls of a method through `Me` and `Base`
       and the uses of a field were not marked, from the member or from the
       declaration.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A dotted dispatch call (`ExecFunction("Rep.Calc.Total")`) that
+      references lists was not marked, from the header, from the call or in a
+      file that only calls. Highlight now marks the dotted calls of the file
+      that reach the procedure. Raised by an independent checker.
 issues: []
 ---
 
@@ -63,7 +70,7 @@ The server answers `textDocument/documentHighlight` with all in-document
 occurrences of the symbol under the cursor, classifying each occurrence as
 `Write` (`3`) or `Read` (`2`):
 
-- **Scope & role parity with references:** reuses `FindReferences` (same-file,
+- **Scope & role parity with references:** reuses `FindReferencesWithScope` (same-file,
   `includeDeclaration: true`) so local/parameter scope isolation, file-wide
   shadowing skips, identifier role separation (variable vs procedure vs member),
   case-insensitivity, and `DoProc`/`ExecFunction` dispatch string matching match

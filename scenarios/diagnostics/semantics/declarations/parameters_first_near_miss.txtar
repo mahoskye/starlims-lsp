@@ -24,9 +24,8 @@ sResult := DoProc("Normalize", {sOrderNo});
 
 sResult := DoProc("Normalize", {sOrderNo});
 :BEGININLINECODE Doubler;
-	:PARAMETERS nValue;
-
-	:RETURN nValue * 2;
+:PARAMETERS nValue;
+:RETURN nValue * 2;
 :ENDINLINECODE;
 
 :PROCEDURE Normalize;

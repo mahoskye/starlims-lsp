@@ -17,6 +17,9 @@ import (
 // never closes, and an opener with no closer. So is a last statement the
 // parser could not read (found): where it ends is not known, and what is
 // wrong with it is already said.
+// missingLastSemicolon is the message for the file's last statement.
+const missingLastSemicolon = "Missing ';' - the last statement of the file is not ended"
+
 func checkMissingSemicolon(tokens []lexer.Token, found []Diagnostic) []Diagnostic {
 	last := -1
 	for i := len(tokens) - 1; i >= 0 && last < 0; i-- {
@@ -47,6 +50,7 @@ func checkMissingSemicolon(tokens []lexer.Token, found []Diagnostic) []Diagnosti
 	}
 	// The dotted part of an `:INCLUDE` or `:INHERIT` path is a token the
 	// lexer does not know (`Chk` then `.Lib`), and is the path all the same.
+	// (A SQL data source's directive ending so is openLastDirective's.)
 	if tok.Type == lexer.TokenUnknown && strings.HasPrefix(tok.Text, ".") && pathDirectiveAt(tokens, start) {
 		tok.Type = lexer.TokenIdentifier
 	}
@@ -71,14 +75,13 @@ func checkMissingSemicolon(tokens []lexer.Token, found []Diagnostic) []Diagnosti
 	return []Diagnostic{{
 		Severity: SeverityError,
 		Range:    tokenToRange(tok),
-		Message:  "Missing ';' - the last statement of the file is not ended",
-		Source:   "ssl-lsp",
+		Message:  missingLastSemicolon,
 		Code:     CodeMissingSemicolon,
 	}}
 }
 
 // pathDirectiveAt reports whether the statement that starts at start is an
-// `:INCLUDE` or an `:INHERIT`.
+// `:INCLUDE` or an `:INHERIT`, whose path is a dotted name.
 func pathDirectiveAt(tokens []lexer.Token, start int) bool {
 	i := nextSignificantTokenIndex(tokens, start)
 	if i < 0 || tokens[i].Type != lexer.TokenKeyword {
@@ -105,12 +108,11 @@ func checkDataSourceHeaderStatementEnds(header string) []Diagnostic {
 			open = false
 		case headerKeywordAt(tokens, i):
 			if open {
-				if prev := prevSignificantTokenIndex(tokens, i-1); prev >= 0 {
+				if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 {
 					out = append(out, Diagnostic{
 						Severity: SeverityError,
 						Range:    tokenToRange(tokens[prev]),
 						Message:  "Missing ';' - the header statement is not ended before the next one",
-						Source:   "ssl-lsp",
 						Code:     CodeMissingSemicolon,
 					})
 				}
@@ -119,6 +121,35 @@ func checkDataSourceHeaderStatementEnds(header string) []Diagnostic {
 		}
 	}
 	return out
+}
+
+// openLastDirective returns the index of the keyword of a header's last
+// statement when that statement is a builder directive other than
+// `:PARAMETERS` and no `;` ends it; -1 otherwise. The builder reads its
+// value as text, a dotted name (`dbo.T`) too, and with no `;` sends the
+// directive to the database (the SSL runner: "near ":TABLENAME": syntax
+// error").
+func openLastDirective(tokens []lexer.Token) int {
+	last := -1
+	for i, tok := range tokens {
+		switch {
+		case tok.Type == lexer.TokenPunctuation && tok.Text == ";":
+			last = -1
+		case headerKeywordAt(tokens, i):
+			last = i
+		}
+	}
+	if last < 0 {
+		return -1
+	}
+	word := tokens[last].Text
+	if word == ":" {
+		word = tokens[last+1].Text
+	}
+	if strings.EqualFold(strings.TrimPrefix(word, ":"), "PARAMETERS") {
+		return -1
+	}
+	return last
 }
 
 // headerKeywordAt reports whether a header statement's keyword starts at

@@ -34,6 +34,13 @@ history:
     note: >-
       A method of an object that shares the built-in's name
       (`oX:Name(...)`) is no longer read as the built-in.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A side that is more than the call or the literal is not judged: `"N"
+      + LimsTypeEx(x) == "NNUMERIC"` was an error and is true (the SSL
+      runner), and `LimsTypeEx(x) == "NUM" + "ERIC"` was reported too.
+      Raised by an independent checker.
 issues: []
 ---
 
@@ -66,7 +73,10 @@ It must NOT flag:
 - comparison against a non-literal (`LimsTypeEx(x) == sExpected`) — the
   value is not provable;
 - `LimsTypeEx` results used in other operations (assignment, `IIf`,
-  concatenation) — only direct comparisons are checked;
+  concatenation) — only direct comparisons are checked: a side with an
+  operator that binds closer than the comparison (`"N" + LimsTypeEx(x) ==
+  "NNUMERIC"`, `LimsTypeEx(x) == "NUM" + "ERIC"`) is more than the call or
+  the literal, and is not judged;
 - other functions compared against arbitrary strings — the fixed result
   set is specific to `LimsTypeEx`;
 - a method of an object with that name (`oInfo:LimsTypeEx(x) == "NUMBER"`) —

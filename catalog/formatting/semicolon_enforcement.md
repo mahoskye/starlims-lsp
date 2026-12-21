@@ -98,6 +98,21 @@ history:
       after it one level out. The formatter now reads such a member as
       the member it is when the code after it shows it (feature.formatting
       A19).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :BEGINCASE whose own `;` stood on a later line got a second one, an
+      empty statement before the first :CASE that does not compile ("Expected
+      :, found ;" in the SSL runner). The `;` below now ends it. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A `(` or `[` after a keyword that takes only names (`:Default`,
+      `:Include`, `:Declare`, `:Procedure`, `:For`), as after one that
+      stands alone, makes the word a member, kept on its receiver: `o`
+      then `:Default(21)` was cut into `o;` and `:DEFAULT (21);`, which no
+      longer ran (the SSL runner: 42, then an error). Raised by an
+      independent checker.
 issues: ["#38", "#89", "#326", "#351", "#355"]
 ---
 
@@ -141,12 +156,14 @@ No semicolon is added when the expression continues past the line break:
   reads `:Next` there as the keyword, and a `;` before it would make two
   statements of one. The formatter reads the word as a member, and leaves
   its casing alone, when the code after it on the line is what follows a
-  member and never what follows that keyword: a `(` after a keyword that
-  takes no operand (`:Next(10)`, `:Default(1)`), a `:=`, a `,`, a closing
+  member and never what follows that keyword: a `(` or `[` after a
+  keyword that takes no expression, one that stands alone or takes only
+  names (`:Next(10)`, `:Default(1)`, `:Include(21)`, `:Next[1]`; the SSL
+  runner: 42 and 63 before and after), a `:=`, a `,`, a closing
   delimiter, a further `:Member`, or an operator that cannot start an
   operand. What it cannot tell apart stays the keyword, so the repair of
   a lost `;` stands: a keyword-named word followed by `;` or the end of
-  the line (`:NEXT;`, `:ENDIF;`), a keyword that takes an operand
+  the line (`:NEXT;`, `:ENDIF;`), a keyword that takes an expression
   followed by one (`:RETURN (5);`, `:IF (bA);`), and a `:REGION` or
   `:LABEL` line (feature.formatting A19).
 

@@ -126,8 +126,8 @@ nCount := 1;
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p, root := parseInput(t, tc.input)
-			got, line := p.ExtractTopLevelParameters(root)
+			p, _ := parseInput(t, tc.input)
+			got, line := p.ExtractTopLevelParameters()
 			if !reflect.DeepEqual(got, tc.want) || line != tc.wantLine {
 				t.Errorf("got (%v, %d), want (%v, %d)", got, line, tc.want, tc.wantLine)
 			}

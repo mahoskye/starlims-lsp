@@ -152,6 +152,77 @@ history:
       now says what go to definition lands on: the method with its
       parameters, docblock and class, the class with its parent and file,
       the field with the class that declares it.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Literals and operators answer on their tokens. `=`, `!=`, `:=` and
+      the dotted tokens got no hover (the cursor's word was read by its
+      letters alone, and `=` has none), and with a variable `t` declared,
+      hover on `.T.` showed the variable. Found by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A variable that shares a procedure's name is shown as the variable where
+      it is used or declared as one, as definition finds it; a call shows the
+      procedure. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      On a :LABEL, :REGION or :BEGININLINECODE name, the variable of that
+      spelling answered; the name is its own, as references reads it, and
+      nothing answers now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A name spelled like a keyword without its colon (`Step`) showed the
+      keyword; a keyword is written with its colon, and the name answers now.
+      Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      With the caret at the end of a name spelled like a keyword (`Step|`),
+      hover answered the keyword; it answers the name now, as one character
+      inside does. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A variable named like a keyword (`step`, `IF`) hovers as the
+      variable inside a code block too, at every place in the name (the
+      SSL runner: 25). Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A code-block parameter spelled like a keyword is the parameter in
+      its `|…|` list too, not the keyword. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): the name of a procedure called NIL
+      was hovered as the literal; a name is a name.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-ninth pass (C16): a label spelled like NIL hovered as
+      the literal and got no highlight or references, and one
+      spelled like a built-in (`:LABEL Len;`) hovered as the built-
+      in; the first word after :LABEL is a name.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fiftieth pass (C17): a region or inline-code name spelled NIL
+      hovered as the literal and got no highlight or reference; the
+      word after :REGION or :BEGININLINECODE is a name.
 issues: ["#252"]
 ---
 
@@ -161,6 +232,10 @@ issues: ["#252"]
   keywords, built-in functions, built-in classes, core SSL value types,
   special forms (`Me`, `Base`, `Constructor`, ...), literals (`.T.`, `.F.`,
   `NIL`), operators, user-defined procedures, and declared variables.
+  A literal or operator answers on every character of its token, a dotted
+  one's letters included (the `T` of `.T.` is no word of its own), and a
+  variable spelled like those letters is not shown there. A cursor that
+  also touches an identifier (`.NOT.bDone`) shows the identifier.
 - Built-in function hover MUST show, in this order: the call form(s) as an
   SSL code block, the description, each parameter with its type,
   optional/required status, and documented default, the return type with
@@ -209,8 +284,9 @@ issues: ["#252"]
   targets that resolve through the workspace resolver
   (feature.cross_file_resolution) show the target procedure's
   signature/docblock with a "defined in" origin, or the target script's
-  entry-point summary for 2-part targets, while bare 1-part targets keep
-  same-file semantics (mirroring go-to-definition) and show the matching
+  entry-point summary for 2-part targets, while bare 1-part DoProc targets
+  keep same-file semantics (mirroring go-to-definition; a 1-part
+  ExecFunction name is a script's and shows nothing) and show the matching
   local procedure's hover, case-insensitively — and RunDS string targets
   that resolve to a workspace data source, which show the data-source
   summary (identity and entry parameters). An unresolvable dispatch or

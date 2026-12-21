@@ -28,6 +28,19 @@ history:
       blocks.inline_code.identifier_required, now the schema_ref.
       authority set to authoritative (reference
       keywords/BEGININLINECODE: the block name is required).
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fiftieth pass (C17): a comment before the name was skipped and
+      the head taken as named; the comment takes the head's `;` and
+      the SSL runner makes no inline code (GetInlineCode gives "").
+      It is unexpected_token's finding now.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-first pass (C18): an empty quoted name (`""`) and a name
+      in brackets make no inline code (the SSL runner) and are
+      flagged; a word after the name is unexpected_token's.
 issues: []
 ---
 
@@ -39,9 +52,14 @@ token is not a name, in two forms:
 - **Missing name** (range on the keyword): the next significant token is
   `;` or the file ends — the block has no name at all.
 - **Wrong token type** (range on the offending token): the next significant
-  token is neither an identifier nor a quoted string (e.g. a number).
+  token is neither an identifier nor a string in double or single quotes
+  (e.g. a number, or `[R]`).
+- **Empty name** (range on the string): `""` or `''`, which the compiler
+  does not take: no inline code is made (the SSL runner).
 
-Comments and whitespace between the keyword and the name are skipped.
+Whitespace between the keyword and the name is skipped. A comment
+there runs to its first `;` and takes the head's: no inline code is
+made, and unexpected_token reports it.
 
 It must NOT flag when the block is named with a bare identifier
 (`:BEGININLINECODE MyBlock;`) or a quoted string

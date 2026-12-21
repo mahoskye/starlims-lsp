@@ -33,6 +33,12 @@ history:
       The stray-placement bullet named "the block-structure checks" as
       owner, but no check reported it. It now points at
       stray_block_keyword, added for exactly that case.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE or :ENDPROC ends every block left open before it
+      (unclosed_block's): a clause in the next procedure is no clause of
+      that block. Raised by an independent checker.
 issues: ["#292"]
 ---
 

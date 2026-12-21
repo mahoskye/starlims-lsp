@@ -1,6 +1,7 @@
 Member access on something known to be NIL (diag.nil_method_call,
-warning, ranged on the NIL expression): on the NIL literal itself, and
-on a local whose most recent assignment was NIL. An :OR. guard does not
+ranged on the NIL expression): on the NIL literal itself, an error
+because it does not compile, and, a warning, on a local whose most
+recent assignment was NIL. An :OR. guard does not
 protect the use (only a top-level .AND. chain does).
 -- input.ssl --
 :PROCEDURE Teardown;
@@ -34,10 +35,10 @@ protect the use (only a top-level .AND. chain does).
 	:RETURN sText;
 :ENDPROC;
 -- diagnostics --
-4:11-4:14 warning nil_method_call: Calling a method on NIL raises an error. Check for NIL before accessing members.
+4:11-4:14 error nil_method_call: NIL has no members: the compiler takes no `NIL:Name`, even where it never runs.
 7:2-7:7 warning nil_method_call: Variable 'oConn' may be NIL at this point. Calling methods on NIL raises an error.
 10:3-10:8 warning nil_method_call: Variable 'oPrev' may be NIL at this point. Calling methods on NIL raises an error.
 -- diagnostics [--strict --info] --
-4:11-4:14 warning nil_method_call: Calling a method on NIL raises an error. Check for NIL before accessing members.
+4:11-4:14 error nil_method_call: NIL has no members: the compiler takes no `NIL:Name`, even where it never runs.
 7:2-7:7 warning nil_method_call: Variable 'oConn' may be NIL at this point. Calling methods on NIL raises an error.
 10:3-10:8 warning nil_method_call: Variable 'oPrev' may be NIL at this point. Calling methods on NIL raises an error.

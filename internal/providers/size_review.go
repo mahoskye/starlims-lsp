@@ -93,7 +93,6 @@ func checkSizeReview(tokens []lexer.Token, maxProcLines, maxScriptLines, maxProc
 			Severity: SeverityInfo,
 			Range:    r,
 			Message:  fmt.Sprintf("%s has %d code lines (review trigger: %d). Check whether it does more than one thing", what, n, maxProcLines),
-			Source:   "ssl-lsp",
 			Code:     CodeProcedureLengthReview,
 		})
 	}
@@ -135,8 +134,7 @@ func checkSizeReview(tokens []lexer.Token, maxProcLines, maxScriptLines, maxProc
 			Range:    Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: firstLineWidth(tokens)}},
 			Message: fmt.Sprintf("This script has %d code lines and %d procedures (review triggers: %d lines, %d procedures). Check its responsibilities and move each one that stands alone into its own script",
 				total, procCount, maxScriptLines, maxProcs),
-			Source: "ssl-lsp",
-			Code:   CodeScriptSizeReview,
+			Code: CodeScriptSizeReview,
 		})
 	}
 	return out

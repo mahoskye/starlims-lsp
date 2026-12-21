@@ -28,6 +28,9 @@ func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.Com
 	if beforeMark {
 		params.Position.Character = 1
 	}
+	// The members of an object are read from its class, which may be open
+	// and not yet saved.
+	s.syncLiveProcedures()
 	items := s.completionItems(uri, params)
 	if beforeMark {
 		insertAt(items, params.Position)
@@ -83,9 +86,16 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 		// segment-aware cross-file levels are feature.completion A7-A10):
 		// level 0 = same-file procedures + categories, "Cat." = its
 		// scripts, "Cat.Script."/"Script." = that script's procedures.
-		if isDoProcStringContext(cache.Tokens, line, column) {
+		if callee := dispatchCallee(cache.Tokens, line, column); callee != "" {
 			prefix := dispatchStringPrefix(cache.Tokens, line, column)
-			ctx := (liveResolver{s}).dispatchCompletionContext(prefix, cache.Procedures)
+			// A one-part ExecFunction name is a script's, never a
+			// procedure's (the SSL runner): the file's procedures are
+			// offered for DoProc alone.
+			own := cache.Procedures
+			if callee == "execfunction" {
+				own = nil
+			}
+			ctx := (liveResolver{s}).dispatchCompletionContext(prefix, own)
 			return toProtocolCompletionItems(providers.GetDispatchTargetSegmentCompletions(ctx))
 		}
 		return []protocol.CompletionItem{}
@@ -111,6 +121,14 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 	// list is names that stand on their own, and its `Me:Method()` items
 	// accepted here wrote `Me:Me:Method()` (feature.completion A21).
 	if typingMemberName(cache.Tokens, line, column) {
+		return []protocol.CompletionItem{}
+	}
+
+	// A name being written after :PROCEDURE, :CLASS, :LABEL, :REGION or
+	// :BEGININLINECODE is new: the list's items are calls and names that
+	// stand elsewhere, and the procedure itself among them, accepted, made
+	// the header a call (`:PROCEDURE DoProc("Show")`).
+	if namingAStatement(cache.Tokens, line, column) {
 		return []protocol.CompletionItem{}
 	}
 
@@ -316,6 +334,29 @@ func typingMemberName(tokens []lexer.Token, line, column int) bool {
 	return memberNameColon(tokens, idx, line, column, true) >= 0
 }
 
+// namingAStatement reports whether the cursor is on the name a
+// :PROCEDURE, :CLASS, :LABEL, :REGION or :BEGININLINECODE statement
+// declares, or at the place it goes.
+func namingAStatement(tokens []lexer.Token, line, column int) bool {
+	idx := indexOfTokenBefore(tokens, line, column)
+	if idx < 0 {
+		return false
+	}
+	if t := tokens[idx]; t.Type == lexer.TokenIdentifier && t.Line == line && t.Column+t.RuneLen() == column {
+		idx = indexOfPriorSignificantToken(tokens, idx)
+	} else if t.Line != line {
+		return false
+	}
+	if idx < 0 || tokens[idx].Type != lexer.TokenKeyword {
+		return false
+	}
+	switch strings.ToUpper(tokens[idx].Text) {
+	case ":PROCEDURE", ":CLASS", ":LABEL", ":REGION", ":BEGININLINECODE":
+		return true
+	}
+	return false
+}
+
 // afterReceiverColon reports whether the last token that ends before the
 // cursor, on the cursor's line, is a colon that stands directly against a
 // receiver (`oOther:|`, `aRows[1]:|`, `"abc":|`): the cursor is where the
@@ -397,22 +438,30 @@ func mergeShapeCompletions(existing []providers.CompletionItem, shape providers.
 // anywhere within the string (including at the closing quote) and is
 // case-insensitive on the function name.
 func isDoProcStringContext(tokens []lexer.Token, line, column int) bool {
+	return dispatchCallee(tokens, line, column) != ""
+}
+
+// dispatchCallee returns "doproc" or "execfunction" when the position is
+// in the string that is the first argument of that call, or "".
+func dispatchCallee(tokens []lexer.Token, line, column int) string {
 	stringIdx := tokenContainingPosition(tokens, line, column)
 	if stringIdx < 0 || tokens[stringIdx].Type != lexer.TokenString {
-		return false
+		return ""
 	}
 
 	parenIdx := indexOfPriorSignificantToken(tokens, stringIdx)
 	if parenIdx < 0 || tokens[parenIdx].Text != "(" {
-		return false
+		return ""
 	}
 
 	nameIdx := indexOfPriorSignificantToken(tokens, parenIdx)
 	if nameIdx < 0 || tokens[nameIdx].Type != lexer.TokenIdentifier {
-		return false
+		return ""
 	}
-	name := strings.ToLower(tokens[nameIdx].Text)
-	return name == "doproc" || name == "execfunction"
+	if name := strings.ToLower(tokens[nameIdx].Text); name == "doproc" || name == "execfunction" {
+		return name
+	}
+	return ""
 }
 
 // tokenContainingPosition returns the index of the token whose source range
@@ -514,17 +563,11 @@ func indexOfNextSignificantToken(tokens []lexer.Token, idx int) int {
 }
 
 func isClassMethodContext(tokens []lexer.Token, procedures []parser.ProcedureInfo, line int) bool {
-	if !isClassFileFromTokens(tokens) {
+	if !providers.IsClassFile(tokens) {
 		return false
 	}
 
-	for _, proc := range procedures {
-		if line >= proc.StartLine && line <= proc.EndLine {
-			return true
-		}
-	}
-
-	return false
+	return parser.FindProcedureAtLine(procedures, line) != nil
 }
 
 // handleHover handles hover requests.
@@ -537,13 +580,12 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 		return nil, nil
 	}
 
-	cache := s.documents.ParseDocument(uri, version)
-
 	// LSP positions are 0-based UTF-16; our functions expect 1-based
 	// line and rune column.
 	line, column := s.positionIn(uri, content, params.Position)
+	s.syncLiveProcedures()
 	// A SQL data source is read as its header and its placeholders.
-	content, cache, _, column = s.symbolView(uri, version, content, line, column)
+	content, cache, _, column := s.symbolView(uri, version, content, line, column)
 
 	// The lexer keeps a code block as one token. Inside one, its content
 	// answers as any other code does.
@@ -583,7 +625,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 				var md string
 				if len(dt.Parts) >= 2 {
 					md = (liveResolver{s}).dispatchHoverMarkdown(dt.Raw)
-				} else {
+				} else if dt.IsDoProc {
 					md = providers.ProcedureHoverMarkdown(dt.Raw, cache.Procedures)
 				}
 				if md != "" {
@@ -714,10 +756,9 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 		return nil, nil
 	}
 
-	cache := s.documents.ParseDocument(uri, version)
 	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
-	content, cache, _, column = s.symbolView(uri, version, content, line, column)
+	content, cache, _, column := s.symbolView(uri, version, content, line, column)
 
 	s.syncLiveProcedures()
 	// A class site and the name on :CLASS go to the declaration in the
@@ -767,10 +808,9 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 
 	// Get cached procedures and variables for scope-aware search
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
 	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
-	content, cache, _, column = s.symbolView(uri, version, content, line, column)
+	content, cache, _, column := s.symbolView(uri, version, content, line, column)
 	s.syncLiveProcedures()
 
 	// Cursor on a dotted dispatch string: the subject is the resolved
@@ -870,7 +910,7 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 		// Match the index's classification: procedures in a :CLASS file are
 		// methods, so a symbol keeps its kind whether its file is open or not.
 		kind := protocol.SymbolKindFunction
-		if isClassFileFromTokens(cache.Tokens) {
+		if providers.IsClassFile(cache.Tokens) {
 			kind = protocol.SymbolKindMethod
 		}
 		for _, proc := range cache.Procedures {
@@ -909,10 +949,7 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 		results = results[:maxSymbolResults]
 	}
 
-	if len(results) == 0 {
-		return nil, nil
-	}
-
+	// No match is an empty list, not null (A5).
 	return results, nil
 }
 
@@ -1191,7 +1228,10 @@ func (s *SSLServer) handleFormatting(context *glsp.Context, params *protocol.Doc
 	}
 	if s.documents.HasMark(uri) {
 		places, bytes := leadingMarks(content)
-		edits := providers.FormatDocument(content[bytes:], s.settings.Formatting)
+		edits := providers.FormatDocument(content[bytes:], s.formattingFor(uri))
+		if formatsToItself(edits, content[bytes:]) {
+			return []protocol.TextEdit{}, nil
+		}
 		for i := range edits {
 			r := &edits[i].Range
 			if r.Start.Line == 0 {
@@ -1203,9 +1243,20 @@ func (s *SSLServer) handleFormatting(context *glsp.Context, params *protocol.Doc
 		}
 		return s.mapperFor(uri, content).textEdits(edits), nil
 	}
-	edits := providers.FormatDocument(content, s.settings.Formatting)
+	edits := providers.FormatDocument(content, s.formattingFor(uri))
+	if formatsToItself(edits, content) {
+		return []protocol.TextEdit{}, nil
+	}
 
 	return s.mapperFor(uri, content).textEdits(edits), nil
+}
+
+// formatsToItself reports whether a whole-document format of text gives
+// text back. The answer is then no edit: a whole-document edit of the
+// same text made the client send the document again, and the server
+// check it again, for nothing.
+func formatsToItself(edits []providers.TextEdit, text string) bool {
+	return len(edits) == 1 && edits[0].NewText == text
 }
 
 // formatBareCR formats the open document uri, whose client's text has a
@@ -1214,16 +1265,24 @@ func (s *SSLServer) handleFormatting(context *glsp.Context, params *protocol.Doc
 // or a `:REGION` body is part of a value and stays as the client has it
 // (feature.formatting A10). content is the stored text, in which every
 // line is one the client counts.
+// formattingFor is the formatting settings for the document at uri: a
+// data source's say so.
+func (s *SSLServer) formattingFor(uri string) providers.FormattingOptions {
+	opts := s.settings.Formatting
+	opts.DataSource = isDataSourceURI(uri)
+	return opts
+}
+
 func (s *SSLServer) formatBareCR(uri, content string) []protocol.TextEdit {
 	raw, _ := s.documents.ClientText(uri)
 	// The client's text without the marks at its start, which stay.
 	places, bytes := 0, 0
 	if s.documents.HasMark(uri) {
 		places, bytes = leadingMarks(content)
-		raw = raw[len(byteOrderMark)+bytes-len(markPlace):]
+		raw = raw[len(providers.ByteOrderMark)+bytes-len(markPlace):]
 	}
 	formatted := providers.KeepValueLineEnds(raw)
-	if edits := providers.FormatDocument(formatted, s.settings.Formatting); len(edits) > 0 {
+	if edits := providers.FormatDocument(formatted, s.formattingFor(uri)); len(edits) > 0 {
 		formatted = edits[0].NewText
 	}
 	if formatted == raw {
@@ -1280,10 +1339,9 @@ func (s *SSLServer) handleRangeFormatting(context *glsp.Context, params *protoco
 	edits := providers.FormatDocumentRange(
 		text,
 		int(params.Range.Start.Line),
-		int(params.Range.Start.Character),
 		lastSelectedLine(params.Range),
 		int(params.Range.End.Character),
-		s.settings.Formatting,
+		s.formattingFor(uri),
 	)
 	if marked {
 		for i := range edits {
@@ -1321,12 +1379,10 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	}
 
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
-
 	line, column := s.positionIn(uri, content, params.Position)
 	// A SQL data source is read as its header and its placeholders.
 	stored := content
-	content, cache, _, column = s.symbolView(uri, version, content, line, column)
+	content, cache, _, column := s.symbolView(uri, version, content, line, column)
 	result := providers.PrepareRename(
 		content,
 		line,
@@ -1336,14 +1392,63 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 		cache.Variables,
 	)
 
-	if result == nil {
+	if result == nil || s.namesAScript(cache, line, column) {
 		return nil, nil
+	}
+	// What rename refuses whatever the new name, prepare refuses too, so
+	// an editor does not ask for a name it cannot use, and for the reason
+	// rename gives: the other scripts' checks go first, as there.
+	if err := s.renameWaitsForTheIndex(content, line, column); err != nil {
+		return nil, err
+	}
+	defer s.keepAnswers()()
+	if err := s.variableSharedByInclude(uri, content, cache, line, column); err != nil {
+		return nil, err
+	}
+	if why := providers.RenameSplitsABinding(content, line, column, cache.Procedures, cache.Variables); why != "" {
+		return nil, fmt.Errorf("cannot rename: %s", why)
 	}
 
 	return protocol.RangeWithPlaceholder{
 		Range:       s.mapperFor(uri, stored).rng(result.Range),
 		Placeholder: result.Placeholder,
 	}, nil
+}
+
+// namesAScript reports whether the cursor is on a dotted dispatch string
+// that names a script, not a procedure (`ExecFunction("Core.Lib")`):
+// renaming a script is renaming its file, so prepare rename refuses.
+func (s *SSLServer) namesAScript(cache *DocumentCache, line, column int) bool {
+	if s.workspaceIndex == nil {
+		return false
+	}
+	dt := providers.DispatchTargetAt(cache.Tokens, line, column)
+	if dt == nil || len(dt.Parts) < 2 {
+		return false
+	}
+	res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))
+	return len(res) > 0 && !slices.ContainsFunc(res, func(r IndexResolution) bool { return !r.IsEntry })
+}
+
+// countTargets says what a dispatch target may mean: "2 procedures", or
+// "1 script and 1 procedure" when a candidate is a script's entry point.
+func countTargets(res []IndexResolution) string {
+	scripts := 0
+	for _, r := range res {
+		if r.IsEntry {
+			scripts++
+		}
+	}
+	of := func(n int, what string) string {
+		if n == 1 {
+			return "1 " + what
+		}
+		return fmt.Sprintf("%d %ss", n, what)
+	}
+	if scripts == 0 {
+		return of(len(res), "procedure")
+	}
+	return of(scripts, "script") + " and " + of(len(res)-scripts, "procedure")
 }
 
 // handleRename handles rename requests. Procedure subjects rename
@@ -1382,7 +1487,34 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		}
 		return nil, nil
 	}
+	// A new name that is no user name (`Me`, a keyword) is refused with
+	// no edits, and said, before any other check gives a reason that is
+	// not it.
+	if !providers.IsValidNewName(params.NewName) {
+		return nil, fmt.Errorf("cannot rename: '%s' is not a name rename gives: a name starts with a letter or '_', then letters, digits or '_', and is not a keyword, a built-in function or class, NIL, Me, Base or Constructor", params.NewName)
+	}
+	if providers.RenameMakesAMarkerANumber(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
+		return nil, fmt.Errorf("cannot rename: this name stands in a ?name? placeholder of SQL, where SQLExecute reads '%s' as a number, not a variable", params.NewName)
+	}
 	s.syncLiveProcedures()
+	if err := s.renameWaitsForTheIndex(content, line, column); err != nil {
+		return nil, err
+	}
+	defer s.keepAnswers()()
+	// A name taken in this file refuses the rename whatever other files
+	// hold: the cheap look goes before theirs.
+	if providers.RenameNameMayBeBuilt(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
+		return nil, fmt.Errorf("cannot rename: '%s' may be a name this file builds where it runs (a ?name? placeholder of SQL made of pieces, GetByName or ExecUdf of built text), which would find this variable; rename does not edit that", params.NewName)
+	}
+	if providers.RenameConflicts(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
+		return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+	}
+	if err := s.variableSharedByInclude(uri, content, cache, line, column); err != nil {
+		return nil, err
+	}
+	if err := s.variableNameTakenByInclude(uri, content, cache, line, column, params.NewName); err != nil {
+		return nil, err
+	}
 
 	if s.workspaceIndex != nil {
 		// Subject: dotted dispatch string under the cursor. Conservative
@@ -1391,10 +1523,34 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil && len(dt.Parts) >= 2 {
 			res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))
 			if len(res) == 1 && !res[0].IsEntry {
+				if err := s.procedureRenameRefused(res[0].URI, res[0].ProcName, params.NewName); err != nil {
+					return nil, err
+				}
 				if changes, left := s.crossFileRename(res[0].URI, res[0].ProcName, params.NewName); changes != nil {
 					s.tellCallsLeft(context, res[0].ProcName, left)
 					return s.outputPositions().workspaceEdit(changes), nil
 				}
+				// Say why, as the header does, when the target script has
+				// the name already.
+				if text, procs, vars, ok := s.definitionFileSymbols(res[0].URI); ok {
+					if l, c := procedureNamePosition(text, procs, res[0].ProcName); l > 0 && providers.RenameConflicts(text, l, c, params.NewName, procs, vars) {
+						return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+					}
+				}
+			}
+			// Say why, as the header path does for the calls it leaves:
+			// a null answer looks like a rename that did nothing.
+			if len(dt.Parts) >= 3 && len(res) > 0 && s.inNamedCategory(strings.Join(dt.Parts[:len(dt.Parts)-1], "."), res) == nil {
+				// Found by the script's name alone, in another category.
+				res = nil
+			}
+			switch {
+			case len(res) == 1 && res[0].IsEntry:
+				return nil, fmt.Errorf("cannot rename: '%s' names a script, not a procedure; a script is renamed with its file", dt.Raw)
+			case len(res) == 0:
+				return nil, fmt.Errorf("cannot rename: no procedure in the workspace is '%s'", dt.Raw)
+			case len(res) > 1:
+				return nil, fmt.Errorf("cannot rename: '%s' may be any of %s in the workspace; rename the one you mean from its :PROCEDURE line", dt.Raw, countTargets(res))
 			}
 			return nil, nil
 		}
@@ -1404,10 +1560,21 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		// back to the same-file path below.
 		if word := lexer.GetWordAtPosition(content, line, column); word != "" {
 			if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
+				if err := s.procedureRenameRefused(uri, procName, params.NewName); err != nil {
+					return nil, err
+				}
 				if changes, left := s.crossFileRename(uri, procName, params.NewName); changes != nil {
 					s.tellCallsLeft(context, procName, left)
 					return s.outputPositions().workspaceEdit(changes), nil
 				}
+			}
+		}
+	}
+
+	if word := lexer.GetWordAtPosition(content, line, column); word != "" {
+		if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
+			if err := s.procedureRenameRefused(uri, procName, params.NewName); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -1423,10 +1590,10 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	)
 
 	if result == nil {
-		// Say why when the name is taken: an editor shows the message,
-		// where a null answer looks like a rename that did nothing.
-		if providers.RenameConflicts(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
-			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+		// Say why: an editor shows the message, where a null answer looks
+		// like a rename that did nothing. A name taken was said above.
+		if why := providers.RenameSplitsABinding(content, line, column, cache.Procedures, cache.Variables); why != "" {
+			return nil, fmt.Errorf("cannot rename: %s", why)
 		}
 		return nil, nil
 	}

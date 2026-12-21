@@ -80,6 +80,12 @@ history:
       (completion A25-A26); signature help now answers nothing there
       (A16). The sentence that called the constructor form unreachable
       over LSP is gone: A8 has held since issue #40.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A call left open answered signature help at every later position of the
+      file; it stops at the ';' that ends its statement now (A7). Raised by an
+      independent checker.
 issues: ["#40", "#252"]
 ---
 

@@ -273,7 +273,7 @@ func TestFormatDocument_OpenStringThatReadsAsAQueryGetsNoEdit(t *testing.T) {
 			if edits := FormatDocument(doc, sqlDetecting()); len(edits) != 0 {
 				t.Errorf("want no edit, got:\n%s", edits[0].NewText)
 			}
-			if edits := FormatDocumentRange(doc, 2, 0, 2, 5, sqlDetecting()); len(edits) != 0 {
+			if edits := FormatDocumentRange(doc, 2, 2, 5, sqlDetecting()); len(edits) != 0 {
 				t.Errorf("a range on the line: want no edit, got:\n%s", edits[0].NewText)
 			}
 		})

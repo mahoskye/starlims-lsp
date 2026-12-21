@@ -81,6 +81,36 @@ history:
       authoritative: the style-guide record names this rule in
       enforced_by. The retired banner_has_no_semicolon is folded into
       no_semicolon_in_comment_text.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      After a comment over several lines, a statement that starts with a
+      keyword name (`Step++;`, `Case:AddProperty("Closed", .T.);`,
+      `Label[1] := 5;`) was called stranded comment text, an error, on code the
+      SSL runner runs. A statement that parses whole and holds more than the
+      name is code; a lone `Loop;` is still reported. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      Prose a `;` cut from its comment was not reported when it started with a
+      number, a string, .T., .F. or NIL (`/* Returns the row count; 0 when the
+      table is empty;`), though the SSL runner refuses it. Raised by an
+      independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A statement after a comment's ';' that starts with a number glued
+      to its exponent (`1e2;`) is scientific_notation's alone: one
+      cause, one finding (the SSL runner compiles it). Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A line that starts with a name with a dot in it that the file
+      declares (`/* note;` then `o.a := 5;`) parses and is not reported
+      (the SSL runner: 5); nor is a suppression comment, whose line below
+      is the code it speaks of: the Suppress fix for dot_property_access
+      wrote one and drew this error. Raised by an independent checker.
 issues: []
 ---
 

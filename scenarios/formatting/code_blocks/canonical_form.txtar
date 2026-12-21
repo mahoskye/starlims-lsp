@@ -8,7 +8,7 @@ but is still normalized.
 :PROCEDURE Blocks;
 :DECLARE fnAdd, fnPred, fnNeg, fnNone, fnNoArgs, aSorted;
 fnAdd := {| a ,b |a+b};
-fnPred := {|x|x>=10.AND.x<=20};
+fnPred := {|x|x>=10 .AND.x<=20};
 fnNeg := {|n|   -n};
 fnNone := {|x|};
 fnNoArgs := {||Now()};

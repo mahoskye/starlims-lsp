@@ -1,0 +1,22 @@
+builder_directive_left_in_sql: the data source builder lifts `:NAME :=
+value;` only when the value is one word, and drops what stands before the
+first :PARAMETERS. A directive after it whose value is not one word goes
+to the database with the SQL, which fails (the SSL runner: `near
+":NULLASBLANK": syntax error`). No SSL rule speaks of `dbo.ORDERS`, which
+is SQL text, not member access.
+-- input.ds --
+:PARAMETERS sMember := "";
+:TABLENAME := dbo.ORDERS;
+:NULLASBLANK := .F.;
+SELECT member_code, phone FROM member WHERE member_code = @sMember
+-- format --
+:PARAMETERS sMember := "";
+:TABLENAME := dbo.ORDERS;
+:NULLASBLANK := .F.;
+SELECT member_code, phone FROM member WHERE member_code = @sMember
+-- diagnostics --
+2:15-2:25 error builder_directive_left_in_sql: The data source builder takes ':TABLENAME' out of the SQL only when its value is one word of letters, digits and '_'; this line goes to the database with the SQL, which fails
+3:17-3:20 error builder_directive_left_in_sql: The data source builder takes ':NULLASBLANK' out of the SQL only when its value is one word of letters, digits and '_'; this line goes to the database with the SQL, which fails
+-- diagnostics [--strict --info] --
+2:15-2:25 error builder_directive_left_in_sql: The data source builder takes ':TABLENAME' out of the SQL only when its value is one word of letters, digits and '_'; this line goes to the database with the SQL, which fails
+3:17-3:20 error builder_directive_left_in_sql: The data source builder takes ':NULLASBLANK' out of the SQL only when its value is one word of letters, digits and '_'; this line goes to the database with the SQL, which fails

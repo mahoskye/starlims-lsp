@@ -218,6 +218,31 @@ history:
       came back as `SELECT COUNT, YEAR, LEVEL` under `identifierCase:
       preserve`, and `update summary set Level = 2` was not taken for SQL
       at all.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The `expanded` style puts each column of a SELECT with several on
+      its own line, one level in, as CONFIGURATION.md 4.2 shows it; it
+      laid them out on the SELECT line as `canonicalCompact` does. A
+      subquery's own columns stay on its SELECT line. Found by an
+      independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A string before `+` whose last line is a `--` comment keeps its
+      closing quote on that line, though it ends in whitespace: the line
+      break ended the comment, and the SQL joined after it, which the
+      comment hid, ran (the SSL runner: 4 before the format, 0 after).
+      Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A string passed to a like-named method of an object
+      (`oLog:SQLExecute("…")`, `o:LSearch(…)`) is the object's own
+      argument and is left as written when detection is off; it was laid
+      out as a query (the SSL runner: Len 83 before, 107 after). A
+      variable a name built from pieces may read (`GetByName("s" +
+      "SQL")`) keeps its string. Raised by an independent checker.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -247,7 +272,8 @@ taken for one. Within the exception:
   containing newlines, is reflowed to the configured
   `ssl.format.sql.style` / `ssl.format.sql.keywordCase` /
   `ssl.format.sql.identifierCase` (defaults: canonicalCompact, upper,
-  preserve). A rewrite ALWAYS takes the rule-F multi-line form — a
+  preserve). Under `expanded`, each column of a top-level SELECT that
+  lists several goes on its own line, one level in. A rewrite ALWAYS takes the rule-F multi-line form — a
   changed string is never emitted as a padded single line (issue #219
   decision: the string's runtime value changes only when real relayout
   happens). The opening quote stays on the assignment line
@@ -269,8 +295,10 @@ taken for one. Within the exception:
   `-` (which trims trailing spaces), or the SQL stops inside a name (its
   last character is `_`, `.` or `@`). A line break there would become part
   of the statement and split `log_` from the year in
-  `"... FROM log_" + sYear`. A string before `+` that ends in whitespace
-  takes the normal closing line.
+  `"... FROM log_" + sYear`. So does a string before `+` whose last line
+  is a `--` comment, which hides what is joined after it: a line break
+  would end the comment and run that text. Any other string before `+`
+  that ends in whitespace takes the normal closing line.
 - Layout only adds or removes space between tokens; it never joins two or
   splits one. These are single tokens, kept as written: names holding `#`,
   `$` or `@` (`#tmp`, `@x`, `v$x`, `$to_char(`); bracketed names, interior

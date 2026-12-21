@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -200,12 +201,21 @@ func shortJSON(data json.RawMessage) string {
 	return string(runes)
 }
 
-// dropNegative clears a numeric setting below zero and describes it. The
-// formatter repeats these counts as text, and cannot repeat one a negative
-// number of times.
-func dropNegative(value **int, path string, problems *[]string) {
-	if *value != nil && **value < 0 {
-		*problems = append(*problems, fmt.Sprintf("%s: expected 0 or more, got %d", path, **value))
-		*value = nil
+// dropOutside clears a count outside the range CONFIGURATION.md gives its
+// setting, from low to high, and describes it. The formatter repeats these
+// counts as text and cannot repeat one a negative number of times, an
+// indent of 0 spaces flattened every block, and one of 1000 was taken.
+func dropOutside(value **int, path string, low, high int, problems *[]string) {
+	if *value == nil || (**value >= low && **value <= high) {
+		return
 	}
+	expected := fmt.Sprintf("%d to %d", low, high)
+	if high == noLimit {
+		expected = fmt.Sprintf("%d or more", low)
+	}
+	*problems = append(*problems, fmt.Sprintf("%s: expected %s, got %d", path, expected, **value))
+	*value = nil
 }
+
+// noLimit is the high end of a count CONFIGURATION.md gives no upper bound.
+const noLimit = math.MaxInt

@@ -74,6 +74,16 @@ history:
       asks the editor to fetch the hints again (A16). An editor asks again
       only when the text changes, so it went on showing the hints of the
       old settings.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
 issues: ["#46"]
 ---
 
@@ -95,8 +105,9 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - A function with alternative call forms (`CreateUdObject`) is hinted only
   when exactly one form can take the call's argument count; otherwise the
   form is ambiguous and the call gets no hints.
-- When the first DoProc/ExecFunction argument is a string literal naming a
-  `:PROCEDURE` in the current document and the second is an array literal
+- When the first DoProc argument is a string literal naming a
+  `:PROCEDURE` in the current document (a one-part ExecFunction name is a
+  script's, not the procedure's) and the second is an array literal
   `{...}`, the procedure's own parameter names are additionally hinted
   inside the array; when the name is a variable, only the outer hints are
   shown. The literal is one string alone, of any of the three kinds

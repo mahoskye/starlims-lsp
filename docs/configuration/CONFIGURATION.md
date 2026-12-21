@@ -29,7 +29,7 @@ This document specifies all configuration options available in the starlims-lsp 
 
 Configuration is sent to the language server as `initializationOptions` in the `initialize` request, via the LSP `workspace/didChangeConfiguration` notification, or both. Both routes accept the same `ssl` object and apply only the fields present; a configuration change re-validates every open document.
 
-Each setting is read on its own. A value the setting cannot take is ignored as if it had not been sent: a value of the wrong type (`"indentSize": "8"`), a negative count, or a word that is not one of the setting's values (`"indentStyle": "spaces"`). The setting keeps the value it had, the settings beside it still apply, and the server names each ignored value on stderr, which an editor shows as the server's output:
+Each setting is read on its own. A value the setting cannot take is ignored as if it had not been sent: a value of the wrong type (`"indentSize": "8"`), a count outside the range its section gives (`"indentSize": 0`), or a word that is not one of the setting's values (`"indentStyle": "spaces"`). The setting keeps the value it had, the settings beside it still apply, and the server names each ignored value on stderr, which an editor shows as the server's output:
 
 ```
 ssl-lsp: setting ignored: ssl.format.indentStyle: expected "tab" or "space", got "spaces"
@@ -317,6 +317,7 @@ or `:REGION` body are user content and are never trimmed. See catalog entry
 |----------|-------|
 | **Type** | `number` |
 | **Default** | `2` |
+| **Range** | `0` (keep every blank line) or greater |
 | **File** | `internal/providers/formatting.go` |
 
 Collapse runs of blank lines longer than this threshold. `0` preserves all
@@ -983,27 +984,7 @@ the server restarts.
 
 These are provider-level options. Most are fixed; where one is reachable from a client setting or a CLI flag, its section says so.
 
-### 8.1 CheckUnclosedBlocks
-
-| Property | Value |
-|----------|-------|
-| **Type** | `boolean` |
-| **Value** | `true` (always on) |
-| **File** | `internal/providers/diagnostics.go` |
-
-Always checks for unclosed block statements (`:IF` without `:ENDIF`, etc.).
-
-### 8.2 CheckUnmatchedParens
-
-| Property | Value |
-|----------|-------|
-| **Type** | `boolean` |
-| **Value** | `true` (always on) |
-| **File** | `internal/providers/diagnostics.go` |
-
-Always checks for unmatched parentheses, brackets, and braces.
-
-### 8.3 CheckUndeclaredVars
+### 8.1 CheckUndeclaredVars
 
 | Property | Value |
 |----------|-------|
@@ -1014,7 +995,7 @@ Always checks for unmatched parentheses, brackets, and braces.
 
 Checks for usage of undeclared variables (`undeclared_variable`). Not exposed as an LSP client setting; the `--validate --strict` CLI profile enables it.
 
-### 8.4 CheckUnusedVars
+### 8.2 CheckUnusedVars
 
 | Property | Value |
 |----------|-------|
@@ -1025,7 +1006,7 @@ Checks for usage of undeclared variables (`undeclared_variable`). Not exposed as
 
 Checks for declared but unused variables (`unused_variable`). Exposed to LSP clients as [`ssl.diagnostics.unusedVariables`](#52-ssldiagnosticsunusedvariables); the `--validate --strict` CLI profile also enables it.
 
-### 8.5 CheckSQLParams
+### 8.3 CheckSQLParams
 
 | Property | Value |
 |----------|-------|
@@ -1036,7 +1017,7 @@ Checks for declared but unused variables (`unused_variable`). Exposed to LSP cli
 
 Checks named SQL placeholders against declared variables (`invalid_sql_param`). Not exposed as an LSP client setting; the `--validate --strict` CLI profile enables it.
 
-### 8.6 MaxNumberOfProblems
+### 8.4 MaxNumberOfProblems
 
 | Property | Value |
 |----------|-------|

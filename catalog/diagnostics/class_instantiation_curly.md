@@ -29,6 +29,12 @@ history:
       authority corrected to authoritative: the style-guide record
       builtin_classes_curly_braces (level authoritative) names this rule
       in enforced_by, so the guide is not silent.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      The fix writes the curly form only with a constructor the
+      reference lists for that many arguments. Raised by an independent
+      checker.
 issues: ["#32"]
 ---
 
@@ -40,6 +46,11 @@ Flags an identifier that names a built-in SSL class (the generated
 Built-in classes are instantiated with curly braces — `Email{}` — and the
 call form `Email()` fails at runtime. The message shows the curly-brace
 form; the range covers the class-name identifier.
+
+Its fix writes the curly form only where the reference lists a
+constructor of the class that takes that many arguments: `SSLRegex()`
+and `SSLExpando()` get none, as `SSLRegex{}` and `SSLExpando{}` do not
+compile (the SSL runner).
 
 It must NOT flag:
 

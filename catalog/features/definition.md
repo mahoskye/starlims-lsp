@@ -135,6 +135,33 @@ history:
       on its `:CLASS` statement. A member is followed only up a chain of
       classes that each resolve to one file. The workspace index keeps the
       place of each class's name and of each field for that.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Definition on the letters of `.T.` or `.AND.` jumped to a variable
+      `t` or `and`; it answers nothing there now. Found by an independent
+      checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Go to definition on a word of a comment in an :INCLUDE line opened the
+      included script; it is prose and answers nothing. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      On a :LABEL, :REGION or :BEGININLINECODE name, the variable of that
+      spelling answered; the name is its own, as references reads it, and
+      nothing answers now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
 issues: ["#41"]
 ---
 
@@ -145,9 +172,13 @@ issues: ["#41"]
     covering the procedure name;
   - variable and parameter uses to their `:DECLARE`, `:PARAMETERS`, or
     `:PUBLIC` declaration line.
+- The letters of `.T.`, `.F.`, `.AND.`, `.OR.` and `.NOT.` are part of the
+  token, not an identifier (rename A25): definition there answers nothing,
+  even when a variable has that spelling.
 - Procedure names inside the first string argument of `DoProc("Name", ...)`
-  and `ExecFunction("Name", ...)` MUST resolve to the same-file
-  `:PROCEDURE Name` declaration when one exists; single-quoted targets
+  MUST resolve to the same-file `:PROCEDURE Name` declaration when one
+  exists. A one-part `ExecFunction("Name", ...)` names a script, never a
+  procedure, and answers nothing; single-quoted targets
   (`DoProc('Name')`) resolve the same way. Targets are found by the token
   walk shared with feature.references, so a call whose string sits on the
   line after `DoProc(` resolves, and call-shaped text inside a comment
@@ -277,7 +308,7 @@ issues: ["#41"]
 - A4: Given a file-level `:PUBLIC globalVar;` and a procedure-local `:DECLARE globalVar;`, when go-to-definition is invoked on a use inside that procedure, then the local declaration is returned, not the file-level one.
 - A5: Given `SQLExecute(...)` or a keyword such as `:IF`, when go-to-definition is invoked on it, then the response is null — built-ins and keywords must not navigate anywhere.
 - A6: Given `DoProc("SomeProc")` where `SomeProc` is not defined in the current file, when go-to-definition is invoked, then the response is null — 1-part targets are same-script by language semantics and never resolve cross-file; a dotted target that resolves nowhere in the workspace is null too.
-- A7: Given `ExecFunction("Calculate")` with a same-file `:PROCEDURE Calculate;`, when go-to-definition is invoked inside the string, then the `Calculate` declaration is returned.
+- A7: Given `ExecFunction("Calculate")` with a same-file `:PROCEDURE Calculate;`, when go-to-definition is invoked inside the string, then nothing is returned: a one-part ExecFunction name is a script's.
 - A8: Given `ExecFunction("Cat.Script.Proc")` where the workspace contains that script with that procedure, when go-to-definition is invoked inside the string, then a Location in the target file at the procedure's line is returned.
 - A9: Given `ExecFunction("Cat.Script")` resolving to a workspace script with a file-level `:PARAMETERS`, when go-to-definition is invoked, then the Location is that script's entry point at the `:PARAMETERS` line.
 - A10: Given `:INCLUDE SharedLib;`, `:INCLUDE Cat.SharedLib;`, or the non-compiling quoted form `:INCLUDE "SharedLib";` (which `include_quoted_target` reports) with the cursor on the keyword or path, when go-to-definition is invoked, then the resolved file is returned at line 0.
