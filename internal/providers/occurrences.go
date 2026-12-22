@@ -47,6 +47,8 @@ type occurrence struct {
 	// there nor passed or returned: kept in a variable, a field or an
 	// array, it may run under any procedure.
 	stored bool
+	// inInline marks an occurrence inside a :BEGININLINECODE body.
+	inInline bool
 	// quoted marks a `?name?` that stands in a single-quoted SQL value of
 	// text that is not all of a built-in's argument, or of a :REGION
 	// payload: text where the quotes pair as they do in what is written
@@ -63,12 +65,27 @@ type occurrenceScanner struct {
 	out          []occurrence
 	nextBindings int
 	deferred     bool
+	depth        int
 	kept         bool
 	stored       bool
+	inInline       bool
+	declaredDotted map[string]bool
 	// chain is the `+` chain of the last string scanned, with its markers.
 	chain       *sqlChain
 	chainTokens *lexer.Token
 	chainMarks  []sqlMarker
+}
+
+func isDottedProcedureLiteral(name string) bool {
+	if !strings.Contains(name, ".") {
+		return false
+	}
+	for _, seg := range strings.Split(name, ".") {
+		if !isUserDefinedIdentifier(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // VariableLines returns the 1-based lines on which name is used or
@@ -79,7 +96,7 @@ func VariableLines(text, name string) []int {
 	var lines []int
 	lower := strings.ToLower(name)
 	for _, o := range scanOccurrences(lexer.NewLexer(text).Tokenize()) {
-		if o.lower == lower && o.binding == 0 && symbolFamily(o.role) == familyVariable {
+		if !o.inInline && o.lower == lower && o.binding == 0 && symbolFamily(o.role) == familyVariable {
 			lines = append(lines, o.Range.Start.Line+1)
 		}
 	}
@@ -103,16 +120,18 @@ func VariableLines(text, name string) []int {
 // (feature.rename). top lists, in lower case, the variables the file
 // names outside every procedure, from the same reading.
 func UnboundNames(tokens []lexer.Token, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) (out map[string]Unbound, top map[string]bool) {
+	variables = nonInlineVariables(tokens, variables)
 	nested := nestedDeclareLines(tokens)
+	spans := buildProcSpans(tokens, procedures)
 	out, top = map[string]Unbound{}, map[string]bool{}
 	type decl struct{ proc, from, to int }
 	own := map[string][]decl{}
 	for _, v := range variables {
 		lower := strings.ToLower(v.Name)
-		p := parser.FindProcedureAtLine(procedures, v.Line)
+		p := findProcAtPos(spans, procedures, v.Line, v.Column)
 		at, to := -1, 1<<30 // outside every procedure
 		if p != nil {
-			at, to = p.StartLine, p.EndLine
+			at, to = procKey(spans, p), p.EndLine
 		}
 		if v.Scope == parser.ScopePublic {
 			out[lower] |= UnboundPublic
@@ -129,14 +148,49 @@ func UnboundNames(tokens []lexer.Token, procedures []parser.ProcedureInfo, varia
 	for w := range BuiltTextWords(tokens) {
 		out[w] |= UnboundRead
 	}
+	// Fetched :BEGININLINECODE SQL bodies executed by SQLExecute/passed-code
+	// runners read `?...?` placeholder variables at run time, and those
+	// returned via GetInlineCode may be executed by the caller (UnboundPassed).
+	if RunsPassedCode(tokens) {
+		for _, blk := range fetchedInlineBlocks(tokens) {
+			var sb strings.Builder
+			for _, u := range blk.body {
+				sb.WriteString(u.Text)
+			}
+			if raw := sb.String(); strings.Count(raw, "?") > 1 {
+				for _, m := range scanMarkers(raw, true, false) {
+					if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+						for _, name := range markerNames(raw[m.start+1 : m.end-1]) {
+							out[strings.ToLower(name.Text)] |= UnboundRead
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, blk := range fetchedInlineBlocks(tokens) {
+		var sb strings.Builder
+		for _, u := range blk.body {
+			sb.WriteString(u.Text)
+		}
+		if raw := sb.String(); strings.Count(raw, "?") > 1 {
+			for _, m := range scanMarkers(raw, true, false) {
+				if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+					for _, name := range markerNames(raw[m.start+1 : m.end-1]) {
+						out[strings.ToLower(name.Text)] |= UnboundPassed
+					}
+				}
+			}
+		}
+	}
 	for _, o := range scanOccurrences(tokens) {
-		if o.binding != 0 || symbolFamily(o.role) != familyVariable {
+		if o.inInline || o.binding != 0 || symbolFamily(o.role) != familyVariable {
 			continue
 		}
-		line := o.Range.Start.Line + 1
+		line, col := o.Range.Start.Line+1, o.Range.Start.Character+1
 		at := -1
-		if p := parser.FindProcedureAtLine(procedures, line); p != nil {
-			at = p.StartLine
+		if p := findProcAtPos(spans, procedures, line, col); p != nil {
+			at = procKey(spans, p)
 		} else {
 			top[o.lower] = true
 		}
@@ -160,16 +214,269 @@ func UnboundNames(tokens []lexer.Token, procedures []parser.ProcedureInfo, varia
 	return out, top
 }
 
-// BlockParameter reports whether a code block of tokens, nested ones
-// among them, has a parameter named word (`{|k| Eval(b, k)}`).
+// BlockParameter reports whether a code block of tokens, nested ones and
+// code blocks inside SQL `?...?` or `:REGION` spans among them, has a
+// parameter named word (`{|k| Eval(b, k)}`).
 func BlockParameter(tokens []lexer.Token, word string) bool {
 	lower := strings.ToLower(word)
 	for _, o := range scanOccurrences(tokens) {
-		if o.binding != 0 && o.role == parser.RoleDeclaredName && o.lower == lower {
+		if !o.inInline && o.binding != 0 && o.role == parser.RoleDeclaredName && o.lower == lower {
 			return true
 		}
 	}
+	for _, d := range sqlBlockParamDecls(tokens) {
+		if d.lower == lower {
+			return true
+		}
+	}
+	if fetches := inlineFetches(tokens); len(fetches) > 0 {
+		for _, blk := range allInlineBlocks(tokens) {
+			fetched := false
+			for _, f := range fetches {
+				if f.block == "" || f.block == blk.name {
+					fetched = true
+					break
+				}
+			}
+			if fetched && BlockParameter(blk.body, word) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// InlineBlocksWithBlockParam returns the lower-case names of :BEGININLINECODE
+// blocks in tokens whose body (as plain SSL or inside SQL `?...?` markers)
+// declares a code-block parameter named word (`{|word| ...}`).
+func InlineBlocksWithBlockParam(tokens []lexer.Token, word string) map[string]bool {
+	lower := strings.ToLower(word)
+	var out map[string]bool
+	for _, blk := range allInlineBlocks(tokens) {
+		has := BlockParameter(blk.body, word)
+		if !has {
+			var sb strings.Builder
+			for _, u := range blk.body {
+				sb.WriteString(u.Text)
+			}
+			raw := sb.String()
+			if strings.Count(raw, "?") > 1 && strings.Contains(raw, "{") && strings.Contains(raw, "|") {
+				var decls []sqlBlockParamDecl
+				for _, m := range scanMarkers(raw, true, false) {
+					if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+						spanText := raw[m.start+1 : m.end-1]
+						if strings.Contains(spanText, "{") && strings.Contains(spanText, "|") {
+							collectMarkerBlockParamDecls(markerTokens(spanText), Position{}, 1, &decls)
+						}
+					}
+				}
+				for _, d := range decls {
+					if d.lower == lower {
+						has = true
+						break
+					}
+				}
+			}
+		}
+		if has {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[blk.name] = true
+		}
+	}
+	return out
+}
+
+type sqlBlockParamDecl struct {
+	lower string
+	pos   Position // 0-based document position of the enclosing SQL/region token
+}
+
+func markChainLiterals(seen *map[int]bool, c sqlChain) {
+	if *seen == nil {
+		*seen = map[int]bool{}
+	}
+	for idx := range c.at {
+		(*seen)[idx] = true
+	}
+}
+
+func sqlBlockParamDecls(tokens []lexer.Token) []sqlBlockParamDecl {
+	var out []sqlBlockParamDecl
+	sqlBlockParamDeclsDepth(tokens, Position{}, 0, &out)
+	return out
+}
+
+func sqlBlockParamDeclsDepth(tokens []lexer.Token, origin Position, depth int, out *[]sqlBlockParamDecl) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	var inInline func(Position) bool
+	unspelled := false
+	if depth == 0 {
+		inInline = InlineBodyAt(tokens)
+		unspelled = runsUnspelledCode(tokens)
+	}
+	var seenChain map[int]bool
+	var seenUnspelled map[int]bool
+	for i, t := range tokens {
+		if inInline != nil && inInline(tokenToRange(t).Start) {
+			continue
+		}
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil {
+				pos := origin
+				if depth == 0 {
+					pos = Position{Line: t.Line - 1, Character: t.Column - 1}
+				}
+				sqlBlockParamDeclsDepth(b.body(), pos, depth+1, out)
+			}
+			continue
+		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			pos := origin
+			if depth == 0 {
+				pos = Position{Line: t.Line - 1, Character: t.Column - 1}
+			}
+			sqlBlockParamDeclsDepth(inner, pos, depth+1, out)
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody {
+			pos := origin
+			if depth == 0 {
+				pos = Position{Line: t.Line - 1, Character: t.Column - 1}
+			}
+			if unspelled && strings.Contains(t.Text, "{") && strings.Contains(t.Text, "|") {
+				collectMarkerBlockParamDecls(lexer.NewLexer(t.Text).Tokenize(), pos, depth+1, out)
+			}
+			if strings.Contains(t.Text, "?") {
+				for _, m := range scanMarkers(t.Text, true, false) {
+					if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && !m.built {
+						spanText := t.Text[m.start+1 : m.end-1]
+						if strings.Contains(spanText, "{") && strings.Contains(spanText, "|") {
+							collectMarkerBlockParamDecls(markerTokens(spanText), pos, depth+1, out)
+						}
+					}
+				}
+			}
+			continue
+		}
+		if unspelled && !seenUnspelled[i] && t.Type == lexer.TokenString {
+			if joined, count := joinedLiteralChain(tokens, i, &seenUnspelled); count > 0 && strings.Contains(joined, "{") && strings.Contains(joined, "|") {
+				pos := origin
+				if depth == 0 {
+					pos = Position{Line: t.Line - 1, Character: t.Column - 1}
+				}
+				collectMarkerBlockParamDecls(lexer.NewLexer(joined).Tokenize(), pos, depth+1, out)
+			}
+		}
+		if !seenChain[i] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?") {
+			c := sqlChainOf(tokens, i)
+			markChainLiterals(&seenChain, c)
+			pos := origin
+			if depth == 0 {
+				pos = Position{Line: tokens[c.first].Line - 1, Character: tokens[c.first].Column - 1}
+			}
+			hasUnquoted := false
+			for _, m := range c.markers() {
+				if m.start >= 0 && m.end <= len(c.text) && m.end-m.start > 2 && !m.built && !(m.quoted && c.call != "" && !m.unsure) {
+					hasUnquoted = true
+					spanText := c.text[m.start+1 : m.end-1]
+					if strings.Contains(spanText, "{") && strings.Contains(spanText, "|") {
+						collectMarkerBlockParamDecls(markerTokens(spanText), pos, depth+1, out)
+					}
+				}
+			}
+			if hasUnquoted && strings.Contains(c.text, "{") && strings.Contains(c.text, "|") && strings.Contains(c.text, "(") {
+				collectMarkerBlockParamDecls(lexer.NewLexer(c.text).Tokenize(), pos, depth+1, out)
+			}
+		}
+	}
+	if depth == 0 {
+		if inlineCalls := inlineFetches(tokens); len(inlineCalls) > 0 {
+			for _, blk := range allInlineBlocks(tokens) {
+				var sb strings.Builder
+				for _, u := range blk.body {
+					sb.WriteString(u.Text)
+				}
+				raw := sb.String()
+				if strings.Count(raw, "?") <= 1 || !strings.Contains(raw, "{") || !strings.Contains(raw, "|") {
+					continue
+				}
+				for _, f := range inlineCalls {
+					if f.block != "" && f.block != blk.name {
+						continue
+					}
+					pos := Position{Line: -1}
+					if f.at >= 0 && f.at < len(tokens) {
+						pos = Position{Line: tokens[f.at].Line - 1, Character: tokens[f.at].Column - 1}
+					}
+					for _, m := range scanMarkers(raw, true, false) {
+						if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+							spanText := raw[m.start+1 : m.end-1]
+							if strings.Contains(spanText, "{") && strings.Contains(spanText, "|") {
+								collectMarkerBlockParamDecls(markerTokens(spanText), pos, depth+1, out)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func collectMarkerBlockParamDecls(inner []lexer.Token, pos Position, depth int, out *[]sqlBlockParamDecl) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	var seenChain map[int]bool
+	for k, t := range inner {
+		switch {
+		case t.Type == lexer.TokenCodeBlock:
+			raw := strings.TrimSuffix(t.Text, "}")
+			open := strings.IndexByte(raw, '|')
+			if open < 0 {
+				continue
+			}
+			length := strings.IndexByte(raw[open+1:], '|')
+			if length < 0 {
+				continue
+			}
+			bodyStart := open + length + 2
+			headerToks := lexer.NewLexer(raw[open+1 : bodyStart-1]).Tokenize()
+			for hi := 0; hi < len(headerToks); hi++ {
+				if headerToks[hi].Type != lexer.TokenIdentifier {
+					continue
+				}
+				if dotted, end := dottedNameFromOpt(headerToks, hi, false); dotted != "" {
+					*out = append(*out, sqlBlockParamDecl{lower: dotted, pos: pos})
+					hi = end - 1
+				} else {
+					*out = append(*out, sqlBlockParamDecl{lower: strings.ToLower(headerToks[hi].Text), pos: pos})
+				}
+			}
+			collectMarkerBlockParamDecls(lexer.NewLexer(raw[bodyStart:]).Tokenize(), pos, depth+1, out)
+		case t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(inner, k) == textCode:
+			collectMarkerBlockParamDecls(lexer.NewLexer(t.Text[1 : len(t.Text)-1]).Tokenize(), pos, depth+1, out)
+		case !seenChain[k] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?"):
+			c := sqlChainOf(inner, k)
+			markChainLiterals(&seenChain, c)
+			hasUnquoted := false
+			for _, m := range c.markers() {
+				if m.start >= 0 && m.end <= len(c.text) && m.end-m.start > 2 && !m.built && !(m.quoted && c.call != "" && !m.unsure) {
+					hasUnquoted = true
+					spanText := c.text[m.start+1 : m.end-1]
+					if strings.Contains(spanText, "{") && strings.Contains(spanText, "|") {
+						collectMarkerBlockParamDecls(markerTokens(spanText), pos, depth+1, out)
+					}
+				}
+			}
+			if hasUnquoted && strings.Contains(c.text, "{") && strings.Contains(c.text, "|") && strings.Contains(c.text, "(") {
+				collectMarkerBlockParamDecls(lexer.NewLexer(c.text).Tokenize(), pos, depth+1, out)
+			}
+		}
+	}
 }
 
 // Unbound is how a file reads a name no variable of its own has.
@@ -193,7 +500,10 @@ func scanOccurrences(tokens []lexer.Token) []occurrence {
 // scanOccurrencesWith is scanOccurrences with the tokens' roles known.
 func scanOccurrencesWith(tokens []lexer.Token, roles []parser.IdentifierRole) []occurrence {
 	var s occurrenceScanner
+	s.declaredDotted = declaredDottedOf(tokens)
+	inline := InlineBodyAt(tokens)
 	for i := range tokens {
+		s.inInline = inline(tokenToRange(tokens[i]).Start)
 		s.token(tokens, i, roles[i], Position{}, nil)
 	}
 	return s.out
@@ -207,14 +517,62 @@ func (s *occurrenceScanner) token(tokens []lexer.Token, i int, role parser.Ident
 	start := offsetPosition(origin, Position{Line: tok.Line - 1, Character: tok.Column - 1})
 	switch tok.Type {
 	case lexer.TokenIdentifier:
+		if role == parser.RoleProcedureName {
+			if written := parser.WrittenName(tokens, i); written != tok.Text {
+				s.add(written, start, role, params)
+				return
+			}
+		}
+		if symbolFamily(role) == familyVariable || role == parser.RoleUnclassified {
+			if s.inInline {
+				s.add(tok.Text, start, role, params)
+				return
+			}
+			if dottedNameAround(tokens, i) != "" || dotGluedIdent(tokens, i) {
+				return
+			}
+			if isParityShiftedDotKeyword(tokens, i+1) {
+				return
+			}
+			if hasAdjacentDotNumber(tokens, i) {
+				return
+			}
+			if hasGluedLogicalOrBareDotAfter(tokens, i) {
+				return
+			}
+			dotted, endIdx := dottedNameFrom(tokens, i)
+			if raw, rawEnd := dottedNameFromOpt(tokens, i, false); raw != "" &&
+				(params[raw] != 0 || s.declaredDotted[raw]) && (dotted == "" || rawEnd > endIdx) {
+				dotted, endIdx = raw, rawEnd
+			}
+			if dotted != "" {
+				if gluedLogicalOperator(tokens, endIdx) {
+					return
+				}
+				if isUnclosedLogicalOpAt(tokens, endIdx) {
+					return
+				}
+				var sb strings.Builder
+				for j := i; j < endIdx; j++ {
+					sb.WriteString(tokens[j].Text)
+				}
+				s.add(sb.String(), start, role, params)
+				return
+			}
+			if isUnclosedLogicalOpAt(tokens, i+1) {
+				return
+			}
+		}
 		s.add(tok.Text, start, role, params)
 	case lexer.TokenString:
 		runes := []rune(tok.Text)
-		if n := len(runes) - 2; n > 0 && isDispatchTargetMatch(tokens, i, tok.Offset+1, n) {
-			if name := string(runes[1 : 1+n]); isUserDefinedIdentifier(name) {
-				s.add(name, Position{Line: start.Line, Character: start.Character + 1}, parser.RoleCall, nil)
+		if !s.inInline {
+			if n := len(runes) - 2; n > 0 && isDispatchTargetMatch(tokens, i, tok.Offset+1, n) {
+				if name := string(runes[1 : 1+n]); isUserDefinedIdentifier(name) || isDottedProcedureLiteral(name) {
+					s.add(name, Position{Line: start.Line, Character: start.Character + 1}, parser.RoleCall, nil)
+				}
+				return
 			}
-			return
 		}
 		if n := len(runes) - 2; n > 0 && !tok.Unterminated {
 			switch textArgument(tokens, i) {
@@ -226,11 +584,16 @@ func (s *occurrenceScanner) token(tokens []lexer.Token, i int, role parser.Ident
 				return
 			case textCode:
 				// ExecUdf("nK * 2") runs the text here, as code.
+				if s.depth >= maxNestedCodeBlockDepth {
+					return
+				}
+				s.depth++
 				inner := lexer.NewLexer(string(runes[1 : 1+n])).Tokenize()
 				at := Position{Line: start.Line, Character: start.Character + 1}
 				for k := range inner {
 					s.token(inner, k, nestedRole(inner, k), at, params)
 				}
+				s.depth--
 				return
 			}
 		}
@@ -264,6 +627,7 @@ func (s *occurrenceScanner) add(name string, start Position, role parser.Identif
 		deferred:    s.deferred,
 		kept:        s.kept,
 		stored:      s.stored,
+		inInline:    s.inInline,
 	}
 	if symbolFamily(role) == familyVariable {
 		o.binding = params[o.lower]
@@ -306,7 +670,7 @@ func (s *occurrenceScanner) markers(text string, skip, n int, chain sqlChain, i 
 		}
 		innerText := chain.text[m.start+1 : m.end-1]
 		runeAt, byteAt := 0, 0 // a name's rune offset, kept with its byte offset
-		for _, name := range markerNames(innerText) {
+		for _, name := range s.markerNames(innerText, params) {
 			for ; runeAt < name.Offset && byteAt < len(innerText); runeAt++ {
 				_, w := utf8.DecodeRuneInString(innerText[byteAt:])
 				byteAt += w
@@ -320,7 +684,8 @@ func (s *occurrenceScanner) markers(text string, skip, n int, chain sqlChain, i 
 				continue // another literal's
 			}
 			advance(skip + p - from)
-			s.add(name.Text, pos, parser.RoleVariable, params)
+			useParams := mergeBlockParams(params, markerInnerBlockParams(innerText, name.Offset))
+			s.add(name.Text, pos, parser.RoleVariable, useParams)
 			o := &s.out[len(s.out)-1]
 			o.quoted = m.quoted || m.unsure
 			if whole := strings.TrimSpace(innerText); strings.TrimSpace(strings.TrimLeft(whole, "+-")) == name.Text {
@@ -331,6 +696,88 @@ func (s *occurrenceScanner) markers(text string, skip, n int, chain sqlChain, i 
 			}
 		}
 	}
+}
+
+func (s *occurrenceScanner) markerNames(text string, params map[string]int) []lexer.Token {
+	return namesInDepth(markerTokens(text), 0, 0, params, s.declaredDotted)
+}
+
+// markerInnerBlockParams returns code-block parameter names enclosing
+// targetOffset (a rune offset within innerText) inside a SQL `?...?` marker
+// span so renaming an outer variable to a capturing block parameter is refused.
+func markerInnerBlockParams(innerText string, targetOffset int) map[string]int {
+	if !strings.Contains(innerText, "{") || !strings.Contains(innerText, "|") {
+		return nil
+	}
+	var out map[string]int
+	markerInnerBlockParamsDepth(markerTokens(innerText), 0, targetOffset, 0, &out)
+	return out
+}
+
+func markerInnerBlockParamsDepth(inner []lexer.Token, base, targetOffset, depth int, out *map[string]int) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	for k, t := range inner {
+		tokStart := base + t.Offset
+		tokEnd := tokStart + utf8.RuneCountInString(t.Text)
+		if targetOffset < tokStart || targetOffset >= tokEnd {
+			continue
+		}
+		switch {
+		case t.Type == lexer.TokenCodeBlock:
+			raw := strings.TrimSuffix(t.Text, "}")
+			open := strings.IndexByte(raw, '|')
+			if open < 0 {
+				continue
+			}
+			length := strings.IndexByte(raw[open+1:], '|')
+			if length < 0 {
+				continue
+			}
+			bodyStart := open + length + 2
+			bodyBase := tokStart + utf8.RuneCountInString(raw[:bodyStart])
+			if targetOffset < bodyBase {
+				continue
+			}
+			headerToks := lexer.NewLexer(raw[open+1 : bodyStart-1]).Tokenize()
+			for hi := 0; hi < len(headerToks); hi++ {
+				if headerToks[hi].Type != lexer.TokenIdentifier {
+					continue
+				}
+				if *out == nil {
+					*out = map[string]int{}
+				}
+				if dotted, end := dottedNameFromOpt(headerToks, hi, false); dotted != "" {
+					(*out)[dotted] = -1
+					hi = end - 1
+				} else {
+					(*out)[strings.ToLower(headerToks[hi].Text)] = -1
+				}
+			}
+			bodyToks := lexer.NewLexer(raw[bodyStart:]).Tokenize()
+			markerInnerBlockParamsDepth(bodyToks, bodyBase, targetOffset, depth+1, out)
+		case t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(inner, k) == textCode:
+			content := t.Text[1 : len(t.Text)-1]
+			markerInnerBlockParamsDepth(lexer.NewLexer(content).Tokenize(), tokStart+1, targetOffset, depth+1, out)
+		}
+	}
+}
+
+func mergeBlockParams(base, extra map[string]int) map[string]int {
+	if len(extra) == 0 {
+		return base
+	}
+	merged := make(map[string]int, len(base)+len(extra))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range extra {
+		if _, exists := merged[k]; !exists {
+			merged[k] = v
+		}
+	}
+	return merged
 }
 
 // markerNames lists the variables a marker's text reads, each with its
@@ -345,10 +792,53 @@ func markerNames(text string) []lexer.Token {
 // offsets in the text past base, the names in strings of strings too
 // (`?ExecUdf('GetByName([nA])')?`).
 func namesIn(inner []lexer.Token, base int) []lexer.Token {
+	return namesInDepth(inner, base, 0, nil, nil)
+}
+
+func namesInDepth(inner []lexer.Token, base, depth int, params map[string]int, declared map[string]bool) []lexer.Token {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
 	var out []lexer.Token
-	for k, t := range inner {
+	for k := 0; k < len(inner); k++ {
+		t := inner[k]
 		switch {
-		case t.Type == lexer.TokenIdentifier && nestedRole(inner, k) == parser.RoleVariable:
+		case t.Type == lexer.TokenIdentifier && (nestedRole(inner, k) == parser.RoleVariable || nestedRole(inner, k) == parser.RoleUnclassified):
+			if dottedNameAround(inner, k) != "" || dotGluedIdent(inner, k) {
+				continue
+			}
+			if isParityShiftedDotKeyword(inner, k+1) {
+				continue
+			}
+			if hasAdjacentDotNumber(inner, k) {
+				continue
+			}
+			if hasGluedLogicalOrBareDotAfter(inner, k) {
+				continue
+			}
+			dotted, endIdx := dottedNameFrom(inner, k)
+			if raw, rawEnd := dottedNameFromOpt(inner, k, false); raw != "" &&
+				(params[raw] != 0 || declared[raw]) && (dotted == "" || rawEnd > endIdx) {
+				dotted, endIdx = raw, rawEnd
+			}
+			if dotted != "" && (gluedLogicalOperator(inner, endIdx) || isUnclosedLogicalOpAt(inner, endIdx)) {
+				k = endIdx - 1
+				continue
+			}
+			if dotted != "" {
+				var sb strings.Builder
+				for j := k; j < endIdx; j++ {
+					sb.WriteString(inner[j].Text)
+				}
+				t.Text = sb.String()
+				t.Offset += base
+				out = append(out, t)
+				k = endIdx - 1
+				continue
+			}
+			if isUnclosedLogicalOpAt(inner, k+1) {
+				continue
+			}
 			t.Offset += base
 			out = append(out, t)
 		case t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2:
@@ -359,7 +849,38 @@ func namesIn(inner []lexer.Token, base int) []lexer.Token {
 					out = append(out, lexer.Token{Type: lexer.TokenIdentifier, Text: content, Offset: base + t.Offset + 1})
 				}
 			case textCode:
-				out = append(out, namesIn(lexer.NewLexer(content).Tokenize(), base+t.Offset+1)...)
+				out = append(out, namesInDepth(lexer.NewLexer(content).Tokenize(), base+t.Offset+1, depth+1, params, declared)...)
+			}
+		case t.Type == lexer.TokenCodeBlock:
+			text := strings.TrimSuffix(t.Text, "}")
+			open := strings.IndexByte(text, '|')
+			if open < 0 {
+				continue
+			}
+			length := strings.IndexByte(text[open+1:], '|')
+			if length < 0 {
+				continue
+			}
+			bodyStart := open + length + 2
+			blockParams := map[string]bool{}
+			headerToks := lexer.NewLexer(text[open+1 : bodyStart-1]).Tokenize()
+			for hi := 0; hi < len(headerToks); hi++ {
+				if headerToks[hi].Type != lexer.TokenIdentifier {
+					continue
+				}
+				if dotted, end := dottedNameFromOpt(headerToks, hi, false); dotted != "" {
+					blockParams[dotted] = true
+					hi = end - 1
+				} else {
+					blockParams[strings.ToLower(headerToks[hi].Text)] = true
+				}
+			}
+			bodyToks := lexer.NewLexer(text[bodyStart:]).Tokenize()
+			bodyBase := base + t.Offset + utf8.RuneCountInString(text[:bodyStart])
+			for _, nested := range namesInDepth(bodyToks, bodyBase, depth+1, params, declared) {
+				if !blockParams[strings.ToLower(nested.Text)] {
+					out = append(out, nested)
+				}
 			}
 		}
 	}
@@ -370,12 +891,25 @@ func namesIn(inner []lexer.Token, base int) []lexer.Token {
 // strings, gives one of textBuiltins text other than string literals
 // (`?ExecUdf('n' + 'A')?`).
 func spanBuildsText(inner []lexer.Token) bool {
+	return spanBuildsTextDepth(inner, 0)
+}
+
+func spanBuildsTextDepth(inner []lexer.Token, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
 	if builtinBuildsText(inner) {
 		return true
 	}
 	for k, t := range inner {
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil && spanBuildsTextDepth(b.body(), depth+1) {
+				return true
+			}
+			continue
+		}
 		if t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(inner, k) == textCode {
-			if spanBuildsText(lexer.NewLexer(t.Text[1 : len(t.Text)-1]).Tokenize()) {
+			if spanBuildsTextDepth(lexer.NewLexer(t.Text[1 : len(t.Text)-1]).Tokenize(), depth+1) {
 				return true
 			}
 		}
@@ -438,6 +972,11 @@ func (s *occurrenceScanner) chainMarkers(c sqlChain) []sqlMarker {
 // the lexer keeps as one token. Its parameters hide the enclosing names of
 // the same spelling inside the body.
 func (s *occurrenceScanner) codeBlock(text string, start Position, outer map[string]int) {
+	if s.depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	s.depth++
+	defer func() { s.depth-- }()
 	open := strings.IndexByte(text, '|')
 	if open < 0 {
 		return
@@ -454,11 +993,17 @@ func (s *occurrenceScanner) codeBlock(text string, start Position, outer map[str
 		params[name] = id
 	}
 	headerTokens := lexer.NewLexer(header).Tokenize()
-	for _, t := range headerTokens {
-		if t.Type == lexer.TokenIdentifier {
-			s.nextBindings++
-			params[strings.ToLower(t.Text)] = s.nextBindings
+	for i := 0; i < len(headerTokens); i++ {
+		if headerTokens[i].Type != lexer.TokenIdentifier {
+			continue
 		}
+		name, end := dottedNameFromOpt(headerTokens, i, false)
+		if name == "" {
+			name = strings.ToLower(headerTokens[i].Text)
+		}
+		s.nextBindings++
+		params[name] = s.nextBindings
+		i = end - 1
 	}
 	headerStart := advancePosition(start, text[:open+1])
 	for i := range headerTokens {
@@ -695,6 +1240,9 @@ func textArgument(tokens []lexer.Token, i int) textUse {
 			if colon := previousSignificantTokenIndex(tokens, name-1); colon >= 0 && tokens[colon].Text == ":" {
 				return textNone
 			}
+			if IsDotGluedName(tokens, name) {
+				return textNone
+			}
 			switch strings.ToLower(tokens[name].Text) {
 			case "isdefined", "getbyname", "setbyname", "lkill", "createlocal", "createpublic":
 				if arg == 0 && !inList {
@@ -738,27 +1286,110 @@ func BuiltTextWords(tokens []lexer.Token) map[string]bool {
 		return nil
 	}
 	words := map[string]bool{}
-	add := func(text string) {
-		for _, u := range lexer.NewLexer(text).Tokenize() {
-			if u.Type == lexer.TokenIdentifier {
+	var addTokens func(toks []lexer.Token, depth int)
+	addTokens = func(toks []lexer.Token, depth int) {
+		if depth >= maxNestedCodeBlockDepth {
+			return
+		}
+		for _, u := range toks {
+			switch u.Type {
+			case lexer.TokenIdentifier:
 				words[strings.ToLower(u.Text)] = true
+			case lexer.TokenString:
+				if inner, ok := closedStringContent(u); ok && inner != "" {
+					addTokens(lexer.NewLexer(inner).Tokenize(), depth+1)
+					if strings.Contains(inner, "?") {
+						for _, m := range scanMarkers(inner, true, false) {
+							if m.start >= 0 && m.end <= len(inner) && m.end-m.start > 2 && !m.built {
+								addTokens(markerTokens(inner[m.start+1:m.end-1]), depth+1)
+							}
+						}
+					}
+				}
+			case lexer.TokenCodeBlock:
+				if b := readCodeBlock(u); b != nil {
+					addTokens(b.body(), depth+1)
+				}
 			}
 		}
 	}
-	inline := InlineCodeLines(tokens)
+	add := func(text string) {
+		addTokens(lexer.NewLexer(text).Tokenize(), 0)
+		if strings.Contains(text, "?") {
+			for _, m := range scanMarkers(text, true, false) {
+				if m.start >= 0 && m.end <= len(text) && m.end-m.start > 2 && !m.built {
+					addTokens(markerTokens(text[m.start+1:m.end-1]), 1)
+				}
+			}
+		}
+	}
+	inline := InlineBodyAt(tokens)
 	for i, t := range tokens {
 		switch {
 		case t.Type == lexer.TokenString && textArgument(tokens, i) == textNone:
-			if s, ok := stringContent(t); ok {
+			if s, ok := closedStringContent(t); ok {
 				add(s)
 			}
 		case t.Type == lexer.TokenRegionBody:
 			add(t.Text)
-		case t.Type == lexer.TokenIdentifier && inline(t.Line):
+		case t.Type == lexer.TokenIdentifier && inline(tokenToRange(t).Start):
 			words[strings.ToLower(t.Text)] = true
+		case t.Type == lexer.TokenCodeBlock && !inline(tokenToRange(t).Start):
+			if b := readCodeBlock(t); b != nil {
+				addBuiltTextWords(b.body(), 1, add)
+			}
+		case t.Type == lexer.TokenString && !inline(tokenToRange(t).Start) && textArgument(tokens, i) == textCode:
+			if inner, ok := textCodeInnerTokens(tokens, i); ok {
+				addBuiltTextWords(inner, 1, add)
+			}
+		case t.Type == lexer.TokenCodeBlock && inline(tokenToRange(t).Start):
+			if b := readCodeBlock(t); b != nil {
+				addTokens(b.body(), 1)
+			}
+		case t.Type == lexer.TokenString && inline(tokenToRange(t).Start):
+			if s, ok := closedStringContent(t); ok {
+				add(s)
+			}
 		}
 	}
 	return words
+}
+
+// textCodeInnerTokens returns the lexed tokens of tokens[i] when it is a
+// complete closed string literal (single- or multi-line) passed as code to
+// ExecUdf, LimsType, or LCase (textArgument == textCode).
+func textCodeInnerTokens(tokens []lexer.Token, i int) ([]lexer.Token, bool) {
+	t := tokens[i]
+	if t.Type != lexer.TokenString || t.Unterminated || len(t.Text) <= 2 || textArgument(tokens, i) != textCode {
+		return nil, false
+	}
+	s, ok := closedStringContent(t)
+	if !ok || s == "" {
+		return nil, false
+	}
+	return lexer.NewLexer(s).Tokenize(), true
+}
+
+func addBuiltTextWords(tokens []lexer.Token, depth int, add func(string)) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	for i, t := range tokens {
+		switch {
+		case t.Type == lexer.TokenString && textArgument(tokens, i) == textNone:
+			if s, ok := closedStringContent(t); ok {
+				add(s)
+			}
+		case t.Type == lexer.TokenCodeBlock:
+			if b := readCodeBlock(t); b != nil {
+				addBuiltTextWords(b.body(), depth+1, add)
+			}
+		case t.Type == lexer.TokenString && textArgument(tokens, i) == textCode:
+			if inner, ok := textCodeInnerTokens(tokens, i); ok {
+				addBuiltTextWords(inner, depth+1, add)
+			}
+		}
+	}
 }
 
 // BuildsText reports whether one of textBuiltins in tokens gets text other
@@ -773,9 +1404,40 @@ func BuildsText(tokens []lexer.Token) bool {
 // runs (sqlTextArgument) holds text that is not a literal, or is code
 // that builds text (spanBuildsText). Other SQL built-ins read no marker.
 func markerBuildsName(tokens []lexer.Token) bool {
-	read := -1 // the last token of the chain read last: each chain is read once
+	return markerBuildsNameDepth(tokens, 0)
+}
+
+func markerBuildsNameDepth(tokens []lexer.Token, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	inline := InlineBodyAt(tokens)
+	var seenChain map[int]bool // literals of chains read so far: each chain is read once
 	for i, t := range tokens {
-		if i <= read || t.Type != lexer.TokenString || !strings.Contains(t.Text, "?") {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil && markerBuildsNameDepth(b.body(), depth+1) {
+				return true
+			}
+			continue
+		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			if markerBuildsNameDepth(inner, depth+1) {
+				return true
+			}
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody && strings.Contains(t.Text, "?") {
+			for _, m := range scanMarkers(t.Text, true, false) {
+				if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && !m.built && spanBuildsText(markerTokens(t.Text[m.start+1:m.end-1])) {
+					return true
+				}
+			}
+			continue
+		}
+		if seenChain[i] || t.Type != lexer.TokenString || !strings.Contains(t.Text, "?") {
 			continue
 		}
 		// A built-in may make a marker of a whole one in its text
@@ -784,7 +1446,19 @@ func markerBuildsName(tokens []lexer.Token) bool {
 			return true
 		}
 		c := sqlChainOf(tokens, i)
-		read = c.last
+		markChainLiterals(&seenChain, c)
+		if c.call == "" && !isDotGluedCallArg(tokens, c.first) {
+			for _, m := range c.markers() {
+				if !m.built && spanBuildsText(markerTokens(c.text[m.start+1:m.end-1])) {
+					return true
+				}
+				if m.built && m.start >= 0 && m.end <= len(c.text) && m.end-m.start > 2 &&
+					c.text[m.start] == '?' && c.text[m.end-1] == '?' &&
+					strings.Contains(c.text[m.start+1:m.end-1], opaqueText) {
+					return true
+				}
+			}
+		}
 		if c.call != "sqlexecute" {
 			continue
 		}
@@ -793,6 +1467,34 @@ func markerBuildsName(tokens []lexer.Token) bool {
 				return true
 			}
 		}
+	}
+	if depth == 0 {
+		for _, blk := range fetchedInlineBlocks(tokens) {
+			var sb strings.Builder
+			for _, u := range blk.body {
+				sb.WriteString(u.Text)
+			}
+			if raw := sb.String(); strings.Count(raw, "?") > 1 {
+				for _, m := range scanMarkers(raw, true, false) {
+					if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built &&
+						spanBuildsText(markerTokens(raw[m.start+1:m.end-1])) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isDotGluedCallArg(tokens []lexer.Token, first int) bool {
+	before := previousSignificantTokenIndex(tokens, first-1)
+	for before >= 0 && tokens[before].Text == "(" {
+		name := previousSignificantTokenIndex(tokens, before-1)
+		if name >= 0 && tokens[name].Type == lexer.TokenIdentifier {
+			return IsDotGluedName(tokens, name)
+		}
+		before = previousSignificantTokenIndex(tokens, before-1)
 	}
 	return false
 }
@@ -803,13 +1505,36 @@ func markerBuildsName(tokens []lexer.Token) bool {
 // it is joined to there finishes (`x := "select ?nA"`, run as `x + "? as
 // y"`; the SSL runner: nA). The name begins or ends with what is shown.
 func markerMayBuild(tokens []lexer.Token, lower string) bool {
-	read := -1
+	return markerMayBuildDepth(tokens, lower, 0)
+}
+
+func markerMayBuildDepth(tokens []lexer.Token, lower string, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	inline := InlineBodyAt(tokens)
+	var seenChain map[int]bool
 	for i, t := range tokens {
-		if i <= read || t.Type != lexer.TokenString || !strings.Contains(t.Text, "?") {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil && markerMayBuildDepth(b.body(), lower, depth+1) {
+				return true
+			}
+			continue
+		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			if markerMayBuildDepth(inner, lower, depth+1) {
+				return true
+			}
+			continue
+		}
+		if seenChain[i] || t.Type != lexer.TokenString || !strings.Contains(t.Text, "?") {
 			continue
 		}
 		c := sqlChainOf(tokens, i)
-		read = c.last
+		markChainLiterals(&seenChain, c)
 		if c.call != "" {
 			continue
 		}
@@ -827,10 +1552,68 @@ func markerMayBuild(tokens []lexer.Token, lower string) bool {
 	return false
 }
 
+func flatNestedBodies(raw []lexer.Token, depth int) [][]lexer.Token {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
+	flat := make([]lexer.Token, len(raw))
+	var nested [][]lexer.Token
+	for i, t := range raw {
+		switch {
+		case t.Type == lexer.TokenCodeBlock:
+			flat[i] = lexer.Token{Type: lexer.TokenPunctuation, Text: "{}", Line: t.Line, Column: t.Column, Offset: t.Offset}
+			if b := readCodeBlock(t); b != nil {
+				nested = append(nested, flatNestedBodies(b.body(), depth+1)...)
+			}
+		case t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(raw, i) == textCode:
+			// Keep a literal string placeholder so an outer ExecUdf("...") sees
+			// a string literal, while its inner tokens are inspected separately.
+			flat[i] = lexer.Token{Type: lexer.TokenString, Text: `""`, Line: t.Line, Column: t.Column, Offset: t.Offset}
+			if inner, ok := textCodeInnerTokens(raw, i); ok {
+				nested = append(nested, flatNestedBodies(inner, depth+1)...)
+			}
+		default:
+			flat[i] = t
+		}
+	}
+	return append([][]lexer.Token{flat}, nested...)
+}
+
+func flatCodeBlockBodies(tok lexer.Token, depth int) [][]lexer.Token {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
+	b := readCodeBlock(tok)
+	if b == nil {
+		return nil
+	}
+	return flatNestedBodies(b.body(), depth)
+}
+
 func builtinBuildsText(tokens []lexer.Token) bool {
+	inline := InlineBodyAt(tokens)
 	for i, t := range tokens {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
+		if t.Type == lexer.TokenCodeBlock {
+			for _, body := range flatCodeBlockBodies(t, 1) {
+				if builtinBuildsText(body) {
+					return true
+				}
+			}
+			continue
+		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			for _, body := range flatNestedBodies(inner, 1) {
+				if builtinBuildsText(body) {
+					return true
+				}
+			}
+			continue
+		}
 		args, ok := textBuiltins[strings.ToLower(t.Text)]
-		if !ok || t.Type != lexer.TokenIdentifier {
+		if !ok || t.Type != lexer.TokenIdentifier || followsMemberColon(tokens, i) || IsDotGluedName(tokens, i) {
 			continue
 		}
 		open := nextSignificantToken(tokens, i+1)
@@ -876,15 +1659,66 @@ var codeBuiltins = map[string]int{
 // call: one held in a variable, passed in or returned, which may come
 // from another script and read a variable of the code it runs under.
 func RunsPassedCode(tokens []lexer.Token) bool {
+	return runsPassedCodeDepth(tokens, 0)
+}
+
+func runsPassedCodeDepth(tokens []lexer.Token, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	inline := InlineBodyAt(tokens)
+	var seenChain map[int]bool
 	for i, t := range tokens {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
 		if t.Type == lexer.TokenCodeBlock {
-			if b := readCodeBlock(t); b != nil && RunsPassedCode(b.body()) {
+			if b := readCodeBlock(t); b != nil && runsPassedCodeDepth(b.body(), depth+1) {
 				return true
 			}
 			continue
 		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			if runsPassedCodeDepth(inner, depth+1) {
+				return true
+			}
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody && strings.Contains(t.Text, "?") {
+			for _, m := range scanMarkers(t.Text, true, false) {
+				if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && runsPassedCodeDepth(markerTokens(t.Text[m.start+1:m.end-1]), depth+1) {
+					return true
+				}
+			}
+			continue
+		}
+		if !seenChain[i] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?") {
+			c := sqlChainOf(tokens, i)
+			markChainLiterals(&seenChain, c)
+			for _, m := range c.markers() {
+				if m.start >= 0 && m.end <= len(c.text) && m.end-m.start > 2 && !(m.quoted && c.call != "" && !m.unsure) {
+					if runsPassedCodeDepth(markerTokens(c.text[m.start+1:m.end-1]), depth+1) {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		if t.Type == lexer.TokenIdentifier && !followsMemberColon(tokens, i) && !IsDotGluedName(tokens, i) {
+			if args := codeStrings[strings.ToLower(t.Text)]; args != nil {
+				if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+					parts := callArguments(tokens, open)
+					for _, a := range args {
+						if a < len(parts) && len(parts[a]) > 0 && !isSingleStaticLiteral(parts[a]) {
+							return true
+						}
+					}
+				}
+				continue
+			}
+		}
 		at, ok := codeBuiltins[strings.ToLower(t.Text)]
-		if !ok || t.Type != lexer.TokenIdentifier {
+		if !ok || t.Type != lexer.TokenIdentifier || followsMemberColon(tokens, i) || IsDotGluedName(tokens, i) {
 			continue
 		}
 		open := nextSignificantToken(tokens, i+1)
@@ -899,6 +1733,19 @@ func RunsPassedCode(tokens []lexer.Token) bool {
 		if at < len(parts) && holdsName(parts[at]) {
 			return true
 		}
+	}
+	return false
+}
+
+func isSingleStaticLiteral(tokens []lexer.Token) bool {
+	if len(tokens) != 1 {
+		return false
+	}
+	switch tokens[0].Type {
+	case lexer.TokenString, lexer.TokenNumber:
+		return true
+	case lexer.TokenKeyword:
+		return strings.EqualFold(tokens[0].Text, "NIL") || strings.EqualFold(tokens[0].Text, ".T.") || strings.EqualFold(tokens[0].Text, ".F.")
 	}
 	return false
 }
@@ -933,19 +1780,116 @@ type StringNames struct {
 // StringNamesOf reads the strings of tokens for StringsMayName.
 func StringNamesOf(tokens []lexer.Token) StringNames {
 	var n StringNames
-	n.read(tokens, false)
+	n.read(tokens, false, 0)
+	for _, blk := range fetchedInlineBlocks(tokens) {
+		n.addCodeWords(blk.body, 1)
+		n.read(blk.body, true, 1)
+		var sb strings.Builder
+		for _, u := range blk.body {
+			sb.WriteString(u.Text)
+		}
+		if raw := strings.ToLower(sb.String()); strings.Count(raw, "?") > 1 {
+			for _, m := range scanMarkers(raw, true, false) {
+				if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+					span := markerTokens(raw[m.start+1 : m.end-1])
+					n.addCodeWords(span, 1)
+					n.read(span, true, 1)
+				}
+			}
+		}
+	}
 	return n
+}
+
+// InlineBlocksBuildingText returns the lower-case names of :BEGININLINECODE
+// blocks in tokens whose body builds or looks up variable names by text
+// (e.g. GetByName(sKey) or SQL `?GetByName(sKey)?`).
+func InlineBlocksBuildingText(tokens []lexer.Token) map[string]bool {
+	var out map[string]bool
+	for _, blk := range allInlineBlocks(tokens) {
+		builds := BuildsText(blk.body)
+		if !builds {
+			var sb strings.Builder
+			for _, u := range blk.body {
+				sb.WriteString(u.Text)
+			}
+			if raw := sb.String(); strings.Count(raw, "?") > 1 {
+				for _, m := range scanMarkers(raw, true, false) {
+					if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built &&
+						spanBuildsText(markerTokens(raw[m.start+1:m.end-1])) {
+						builds = true
+						break
+					}
+				}
+			}
+		}
+		if builds {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[blk.name] = true
+		}
+	}
+	return out
+}
+
+func fetchedInlineBlocks(tokens []lexer.Token) []inlineBlockBody {
+	fetches := inlineFetches(tokens)
+	if len(fetches) == 0 {
+		return nil
+	}
+	var out []inlineBlockBody
+	for _, blk := range allInlineBlocks(tokens) {
+		for _, f := range fetches {
+			if f.block == "" || f.block == blk.name {
+				out = append(out, blk)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // read adds the strings of tokens, and those of the code of a `?...?`
 // span in them (`"?ExecUdf('n' + 'A')?"`); deep, those of every string
 // in them, as in a span's code.
-func (n *StringNames) read(tokens []lexer.Token, deep bool) {
+func (n *StringNames) read(tokens []lexer.Token, deep bool, depth int) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	inline := InlineBodyAt(tokens)
+	var seenChain map[int]bool
 	for i, t := range tokens {
-		if t.Type != lexer.TokenString {
+		if inline(tokenToRange(t).Start) {
 			continue
 		}
-		s, ok := stringContent(t)
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil {
+				n.read(b.body(), deep, depth+1)
+			}
+			continue
+		}
+		if t.Type != lexer.TokenString {
+			if t.Type == lexer.TokenRegionBody {
+				s := strings.ToLower(t.Text)
+				if s != "" {
+					inner := lexer.NewLexer(s).Tokenize()
+					n.addCodeWords(inner, depth)
+					if strings.Contains(s, "?") {
+						for _, m := range scanMarkers(s, true, false) {
+							if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && !m.built {
+								span := markerTokens(s[m.start+1 : m.end-1])
+								n.addCodeWords(span, depth+1)
+								n.read(span, true, depth+1)
+							}
+						}
+					}
+					n.read(inner, true, depth+1)
+				}
+			}
+			continue
+		}
+		s, ok := closedStringContent(t)
 		if !ok || s == "" {
 			continue
 		}
@@ -955,28 +1899,60 @@ func (n *StringNames) read(tokens []lexer.Token, deep bool) {
 		before, after := previousSignificantTokenIndex(tokens, i-1), nextSignificantTokenIndex(tokens, i+1)
 		if before >= 0 && tokens[before].Text == "+" && head > 0 {
 			n.endsOf = append(n.endsOf, s[:head])
+		} else if before >= 0 && (tokens[before].Text == "-" || tokens[before].Text == "+=" || tokens[before].Text == "-=") && head > 0 {
+			n.endsOf = append(n.endsOf, s[:head])
 		}
 		if after >= 0 && tokens[after].Text == "+" && tail < len(s) {
 			n.startsOf = append(n.startsOf, s[tail:])
+		} else if after >= 0 && tokens[after].Text == "-" {
+			trimmed := strings.TrimRight(s, " ")
+			trimTail := len(strings.TrimRightFunc(trimmed, func(r rune) bool { return r < 0x80 && isIdentifierChar(byte(r)) }))
+			if trimTail < len(trimmed) {
+				n.startsOf = append(n.startsOf, trimmed[trimTail:])
+			}
 		}
 		n.cut(tokens, i, s)
 		inner := lexer.NewLexer(s).Tokenize()
-		for _, u := range inner {
-			if u.Type == lexer.TokenIdentifier {
-				if n.words == nil {
-					n.words = map[string]bool{}
+		n.addCodeWords(inner, depth)
+		if strings.Contains(s, "?") {
+			for _, m := range scanMarkers(s, true, false) {
+				if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && !m.built {
+					span := markerTokens(s[m.start+1 : m.end-1])
+					n.addCodeWords(span, depth+1)
+					n.read(span, true, depth+1)
 				}
-				n.words[u.Text] = true
 			}
 		}
-		switch {
-		case deep:
-			n.read(inner, true)
-		case strings.Contains(s, "?"):
-			for _, m := range scanMarkers(s, true, false) {
-				if !m.built {
-					n.read(markerTokens(s[m.start+1:m.end-1]), true)
+		n.read(inner, true, depth+1)
+		if !seenChain[i] && strings.Contains(s, "?") {
+			if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 {
+				joined = strings.ToLower(joined)
+				for _, m := range scanMarkers(joined, true, false) {
+					if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 && !m.built {
+						span := markerTokens(joined[m.start+1 : m.end-1])
+						n.addCodeWords(span, depth+1)
+						n.read(span, true, depth+1)
+					}
 				}
+			}
+		}
+	}
+}
+
+func (n *StringNames) addCodeWords(tokens []lexer.Token, depth int) {
+	if depth >= maxNestedCodeBlockDepth {
+		return
+	}
+	for _, u := range tokens {
+		switch u.Type {
+		case lexer.TokenIdentifier:
+			if n.words == nil {
+				n.words = map[string]bool{}
+			}
+			n.words[strings.ToLower(u.Text)] = true
+		case lexer.TokenCodeBlock:
+			if b := readCodeBlock(u); b != nil {
+				n.addCodeWords(b.body(), depth+1)
 			}
 		}
 	}
@@ -1028,7 +2004,7 @@ func cutCall(tokens []lexer.Token, i int) (string, [][]lexer.Token) {
 		return "", nil
 	}
 	call := previousSignificantTokenIndex(tokens, open-1)
-	if call < 0 || tokens[call].Type != lexer.TokenIdentifier || memberAt(tokens, call) {
+	if call < 0 || tokens[call].Type != lexer.TokenIdentifier || memberAt(tokens, call) || IsDotGluedName(tokens, call) {
 		return "", nil
 	}
 	parts := callArguments(tokens, open)

@@ -48,6 +48,21 @@ func GetDocumentHighlights(
 	}
 	lineStarts := computeLineRuneStarts(lines)
 
+	if dp := dottedProcedureAt(tokens, line, column, procedures); dp != nil {
+		locs := FindReferencesWithScope(text, line, column, uri, true, procedures, variables)
+		if len(locs) == 0 {
+			return nil
+		}
+		highlights := make([]DocumentHighlight, 0, len(locs))
+		for _, loc := range locs {
+			highlights = append(highlights, DocumentHighlight{
+				Range: loc.Range,
+				Kind:  classifyHighlightKind(tokens, loc.Range, lineStarts),
+			})
+		}
+		return highlights
+	}
+
 	// Locate the exact word span under the cursor and verify its token kind
 	// before resolving references so comments, non-dispatch strings, dotted
 	// cross-file dispatch targets, keywords, operators, numbers, and member
@@ -69,9 +84,23 @@ func GetDocumentHighlights(
 			return nil
 		}
 		around = block.Tokens
-		if tokIdx = tokenIndexAtPosition(around, line, wordStart+1); tokIdx < 0 {
+		if tokIdx = tokenCovering(around, line, wordStart+1); tokIdx < 0 {
 			return nil
 		}
+	}
+	if _, rng, _, ok := dottedIdentifierAt(tokens, line, column); ok {
+		locs := FindReferencesWithScope(text, rng.Start.Line+1, rng.Start.Character+1, uri, true, procedures, variables)
+		if len(locs) == 0 {
+			return nil
+		}
+		highlights := make([]DocumentHighlight, 0, len(locs))
+		for _, loc := range locs {
+			highlights = append(highlights, DocumentHighlight{
+				Range: loc.Range,
+				Kind:  classifyHighlightKind(tokens, loc.Range, lineStarts),
+			})
+		}
+		return highlights
 	}
 	switch cursorTok := around[tokIdx]; cursorTok.Type {
 	case lexer.TokenIdentifier:
@@ -176,8 +205,15 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 		return DocumentHighlightRead
 	}
 
+	endTokIdx := tokIdx
+	if r.End.Line == r.Start.Line && r.End.Character > r.Start.Character {
+		if endIdx := tokenIndexAtPosition(tokens, r.End.Line+1, r.End.Character); endIdx > endTokIdx {
+			endTokIdx = endIdx
+		}
+	}
+
 	// Check immediately following operator for assignments or postfix ++/--.
-	if next := nextSignificantToken(tokens, tokIdx+1); next >= 0 {
+	if next := nextSignificantToken(tokens, endTokIdx+1); next >= 0 {
 		if tokens[next].Type == lexer.TokenOperator {
 			switch tokens[next].Text {
 			case ":=", "+=", "-=", "*=", "/=", "^=", "%=", "++", "--":

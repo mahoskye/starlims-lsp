@@ -118,10 +118,21 @@ func buildConstructorSignatureHelp(className string, activeParam int) *Signature
 	}
 }
 
+// tokenEndLineCol returns the 1-based line and column just past token.
+func tokenEndLineCol(token lexer.Token) (int, int) {
+	if nl := strings.LastIndexByte(token.Text, '\n'); nl >= 0 {
+		return token.Line + strings.Count(token.Text, "\n"), len([]rune(token.Text[nl+1:])) + 1
+	}
+	return token.Line, token.Column + token.RuneLen()
+}
+
 // GetSignatureHelpFromTokens returns signature help for built-in SSL
 // functions. A procedure of the file is called through DoProc or
 // ExecFunction, never directly, so it has none.
 func GetSignatureHelpFromTokens(tokens []lexer.Token, line, column int) *SignatureHelp {
+	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
+		return nil
+	}
 
 	// Find the call context from tokens: a function call `Foo(...)` or a
 	// built-in class instantiation `Email{...}` (issue #40).
@@ -189,7 +200,10 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) callC
 	// around it.
 	currentIdx := len(tokens) - 1
 	for i, token := range tokens {
-		if token.Line == line && column >= token.Column && column <= token.Column+token.RuneLen() {
+		endLine, endCol := tokenEndLineCol(token)
+		afterStart := line > token.Line || (line == token.Line && column >= token.Column)
+		beforeOrAtEnd := line < endLine || (line == endLine && column <= endCol)
+		if afterStart && beforeOrAtEnd {
 			currentIdx = i
 			break
 		}
@@ -251,18 +265,21 @@ func findFunctionContextFromTokens(tokens []lexer.Token, line, column int) callC
 			case "}":
 				braceDepth++
 			case "{":
-				if braceDepth == 0 && parenDepth == 0 {
+				if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
 					// Unmatched '{': a built-in class instantiation if the
-					// preceding significant token names a built-in class;
-					// otherwise an array literal — the commas counted so far
-					// belong to the literal, not an enclosing call.
+					// preceding significant token names a built-in class (not a
+					// `:Member` after a receiver); otherwise an array literal —
+					// the commas counted so far belong to the literal, not an
+					// enclosing call.
 					for j := i - 1; j >= 0; j-- {
 						prev := tokens[j]
 						if prev.Type == lexer.TokenWhitespace || prev.Type == lexer.TokenComment {
 							continue
 						}
-						if prev.Type == lexer.TokenIdentifier && constants.IsSSLClass(prev.Text) {
-							return callContext{name: prev.Text, activeParam: commaCount, constructor: true, enclosed: true}
+						if prev.Type == lexer.TokenIdentifier && !followsMemberColon(tokens, j) && constants.IsSSLClass(prev.Text) {
+							if !IsDotGluedName(tokens, j) {
+								return callContext{name: prev.Text, activeParam: commaCount, constructor: true, enclosed: true}
+							}
 						}
 						break
 					}
@@ -308,6 +325,9 @@ func calleeBefore(tokens []lexer.Token, open int) (string, int) {
 	}
 	switch callee := tokens[at]; callee.Type {
 	case lexer.TokenIdentifier:
+		if IsDotGluedName(tokens, at) {
+			return "", calleeMember
+		}
 		if colon := previousSignificantTokenIndex(tokens, at-1); colon >= 0 &&
 			tokens[colon].Type == lexer.TokenPunctuation && tokens[colon].Text == ":" {
 			return "", calleeMember

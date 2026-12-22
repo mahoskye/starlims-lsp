@@ -16,7 +16,7 @@ import "strings"
 // layout depends on them.
 var sqlNameKeywords = map[string]bool{
 	"KEY": true, "DATE": true, "LEVEL": true, "NUMBER": true, "FIRST": true, "LAST": true, "NEXT": true,
-	"START": true, "ROW": true, "ROWS": true, "RANGE": true, "LIMIT": true, "OFFSET": true, "PERCENT": true,
+	"START": true, "ROW": true, "ROWS": true, "RANGE": true, "LIMIT": true, "OFFSET": true, "PERCENT": true, "TIES": true,
 	"SEQUENCE": true, "PARTITION": true, "INTERVAL": true, "PRIOR": true,
 }
 

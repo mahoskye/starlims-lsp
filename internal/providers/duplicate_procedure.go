@@ -15,9 +15,9 @@ import (
 func checkDuplicateProcedures(tokens []lexer.Token, included map[string]string) []Diagnostic {
 	var diagnostics []Diagnostic
 	first := map[string]int{}
-	inline := InlineCodeLines(tokens)
+	inline := InlineBodyAt(tokens)
 	for i, t := range tokens {
-		if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":PROCEDURE") || inline(t.Line) {
+		if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":PROCEDURE") || inline(tokenToRange(t).Start) {
 			continue
 		}
 		j := nextSignificantToken(tokens, i+1)
@@ -76,4 +76,104 @@ func InlineCodeLines(tokens []lexer.Token) func(line int) bool {
 		}
 		return false
 	}
+}
+
+// InlineBodyAt reports whether a 0-based position stands in a
+// :BEGININLINECODE body: after the `;` that ends its :BEGININLINECODE head
+// and before its :ENDINLINECODE, including on the same line as the head or
+// closer (`:BEGININLINECODE I1;:PROCEDURE P;:ENDPROC;:ENDINLINECODE;`).
+func InlineBodyAt(tokens []lexer.Token) func(Position) bool {
+	var spans [][2]Position
+	from := Position{Line: -1}
+	head, sawName := false, false
+	for _, t := range tokens {
+		switch {
+		case t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":BEGININLINECODE") && from.Line < 0:
+			head, sawName = true, false
+		case head && t.Text == ";" && t.Type == lexer.TokenPunctuation:
+			head, from = false, tokenEnd(t)
+		case head && t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment:
+			if !sawName && (t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenString) {
+				sawName = true
+			} else {
+				head = false
+			}
+		case !head && from.Line >= 0 && t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":ENDINLINECODE"):
+			spans = append(spans, [2]Position{from, tokenToRange(t).Start})
+			from = Position{Line: -1}
+		}
+	}
+	if from.Line >= 0 {
+		spans = append(spans, [2]Position{from, {Line: 1 << 30}})
+	}
+	return func(p Position) bool {
+		for _, s := range spans {
+			if !positionBefore(p, s[0]) && positionBefore(p, s[1]) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func nonInlineTokens(tokens []lexer.Token) []lexer.Token {
+	if len(tokens) == 0 {
+		return tokens
+	}
+	inline := InlineBodyAt(tokens)
+	var out []lexer.Token
+	for i, t := range tokens {
+		if inline(tokenToRange(t).Start) {
+			if out == nil {
+				out = make([]lexer.Token, 0, len(tokens))
+				out = append(out, tokens[:i]...)
+			}
+			continue
+		}
+		if out != nil {
+			out = append(out, t)
+		}
+	}
+	if out == nil {
+		return tokens
+	}
+	return out
+}
+
+// NonInlineProcedures returns the procedures whose declarations stand outside
+// every :BEGININLINECODE body.
+func NonInlineProcedures(tokens []lexer.Token, procedures []parser.ProcedureInfo) []parser.ProcedureInfo {
+	if len(tokens) == 0 || len(procedures) == 0 {
+		return procedures
+	}
+	inline := InlineBodyAt(tokens)
+	out := make([]parser.ProcedureInfo, 0, len(procedures))
+	for _, proc := range procedures {
+		if inline(ProcedureNameRange(tokens, proc).Start) {
+			continue
+		}
+		out = append(out, proc)
+	}
+	return out
+}
+
+// NonInlineVariables returns the variable declarations whose positions stand
+// outside every :BEGININLINECODE body.
+func NonInlineVariables(tokens []lexer.Token, variables []parser.VariableInfo) []parser.VariableInfo {
+	if len(tokens) == 0 || len(variables) == 0 {
+		return variables
+	}
+	inline := InlineBodyAt(tokens)
+	out := make([]parser.VariableInfo, 0, len(variables))
+	for _, v := range variables {
+		if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func nonInlineVariables(tokens []lexer.Token, variables []parser.VariableInfo) []parser.VariableInfo {
+	return NonInlineVariables(tokens, variables)
 }

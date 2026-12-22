@@ -7,6 +7,7 @@ package providers
 import (
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
@@ -102,8 +103,9 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 	add := func(token lexer.Token, tokenType, modifiers int) {
 		out = append(out, SemanticToken{Range: tokenToRange(token), Type: tokenType, Modifiers: modifiers})
 	}
+	inline := InlineBodyAt(tokens)
 	for i, token := range tokens {
-		if token.Type != lexer.TokenIdentifier || unparsed[i] {
+		if token.Type != lexer.TokenIdentifier || unparsed[i] || inline(tokenToRange(token).Start) {
 			continue
 		}
 		if unknown[i] {
@@ -118,7 +120,11 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 		}
 		switch roles[i] {
 		case parser.RoleProcedureName:
-			add(token, procedureType, SemanticDeclaration)
+			r := tokenToRange(token)
+			if written := parser.WrittenName(tokens, i); len(written) > len(token.Text) {
+				r.End.Character = r.Start.Character + utf8.RuneCountInString(written)
+			}
+			out = append(out, SemanticToken{Range: r, Type: procedureType, Modifiers: SemanticDeclaration})
 		case parser.RoleDeclaredName:
 			if tokenType, modifiers, ok := names.classify(token); ok {
 				add(token, tokenType, modifiers|SemanticDeclaration)
@@ -128,8 +134,14 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 				add(token, tokenType, modifiers)
 			}
 		case parser.RoleCall:
+			if IsDotGluedName(tokens, i) {
+				continue
+			}
 			add(token, SemanticFunction, libraryModifier(constants.IsSSLFunction(token.Text)))
 		case parser.RoleInstantiation:
+			if IsDotGluedName(tokens, i) {
+				continue
+			}
 			add(token, SemanticClass, libraryModifier(constants.IsSSLClass(token.Text)))
 		case parser.RoleMember:
 			memberType := SemanticProperty
@@ -140,7 +152,7 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 		}
 	}
 
-	for _, site := range resolvedDispatchSites(tokens, procedures, opts.Resolver) {
+	for _, site := range resolvedDispatchSites(tokens, procedures, opts.Resolver, unparsed) {
 		out = append(out, SemanticToken{Range: site.Range, Type: SemanticFunction})
 	}
 
@@ -221,11 +233,28 @@ func unknownUses(tokens []lexer.Token, p *parser.Parser, unparsed []bool, opts S
 // resolvedDispatchSites returns the DoProc and ExecFunction targets that
 // resolve, the way go to definition resolves them: a one-part DoProc target
 // names a procedure of this file, any dotted one goes through the workspace.
-func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureInfo, resolver WorkspaceResolver) []CallSite {
+// Targets inside unparsed statements or stranded comment tails are excluded
+// (feature.semantic_tokens A10).
+func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureInfo, resolver WorkspaceResolver, unparsed []bool) []CallSite {
+	var unparsedSpans []Range
+	for i, skip := range unparsed {
+		if skip && i < len(tokens) {
+			unparsedSpans = append(unparsedSpans, tokenToRange(tokens[i]))
+		}
+	}
+	inUnparsed := func(pos Position) bool {
+		for _, r := range unparsedSpans {
+			if rangeContainsPosition(r, pos) {
+				return true
+			}
+		}
+		return false
+	}
+
 	var out []CallSite
 	verdicts := make(map[string]bool)
 	for _, site := range ExtractCallSites(tokens) {
-		if site.Kind != CallDispatch {
+		if site.Kind != CallDispatch || inUnparsed(site.Range.Start) {
 			continue
 		}
 		key := strings.ToLower(site.Raw)
@@ -236,6 +265,9 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 		if !known {
 			if strings.Contains(site.Raw, ".") {
 				resolves = resolver != nil && len(resolver.ResolveDispatch(site.Raw)) > 0
+				if !resolves && site.IsDoProc {
+					resolves = procedureLocation(tokens, site.Raw, "", procedures) != nil
+				}
 			} else {
 				resolves = site.IsDoProc && procedureLocation(tokens, site.Raw, "", procedures) != nil
 			}
@@ -248,6 +280,147 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 	return out
 }
 
+// procSpan locates one procedure's token span (1-based line/column) so two
+// procedures sharing a single line keep distinct scopes.
+type procSpan struct {
+	proc      *parser.ProcedureInfo
+	startLine int
+	startCol  int
+	endLine   int
+	endCol    int
+}
+
+// procedureKeywordToken returns the exact :PROCEDURE keyword token stored on
+// proc.Node, when available, so same-line procedures (including ones shadowed
+// by an earlier :BEGININLINECODE block on the same line) match by column.
+func procedureKeywordToken(proc parser.ProcedureInfo) (lexer.Token, bool) {
+	if proc.Node == nil {
+		return lexer.Token{}, false
+	}
+	for _, t := range proc.Node.Tokens {
+		if t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment {
+			return t, true
+		}
+	}
+	return lexer.Token{}, false
+}
+
+func buildProcSpans(tokens []lexer.Token, procedures []parser.ProcedureInfo) []procSpan {
+	if len(procedures) == 0 || len(tokens) == 0 {
+		return nil
+	}
+	inline := InlineBodyAt(tokens)
+	spans := make([]procSpan, 0, len(procedures))
+	cur := -1
+	nextIdx := 0
+	sawInlineProc := false
+	for i, tok := range tokens {
+		if tok.Type != lexer.TokenKeyword {
+			continue
+		}
+		inInline := inline(tokenToRange(tok).Start)
+		switch strings.ToUpper(strings.TrimPrefix(tok.Text, ":")) {
+		case "PROCEDURE":
+			if inInline {
+				sawInlineProc = true
+				for nextIdx < len(procedures) && procedures[nextIdx].StartLine < tok.Line {
+					nextIdx++
+				}
+				if nextIdx < len(procedures) && procedures[nextIdx].StartLine == tok.Line {
+					if kw, ok := procedureKeywordToken(procedures[nextIdx]); ok {
+						if kw.Line == tok.Line && kw.Column == tok.Column {
+							nextIdx++
+						}
+					} else if name := nextSignificantToken(tokens, i+1); name >= 0 && strings.EqualFold(parser.WrittenName(tokens, name), procedures[nextIdx].Name) {
+						nextIdx++
+					}
+				}
+				continue
+			}
+			for nextIdx < len(procedures) {
+				p := procedures[nextIdx]
+				if p.StartLine < tok.Line {
+					nextIdx++
+					continue
+				}
+				if kw, ok := procedureKeywordToken(p); ok && (kw.Line < tok.Line || (kw.Line == tok.Line && kw.Column < tok.Column)) {
+					nextIdx++
+					continue
+				}
+				break
+			}
+			if nextIdx < len(procedures) && tok.Line == procedures[nextIdx].StartLine {
+				if name := nextSignificantToken(tokens, i+1); name >= 0 && strings.EqualFold(parser.WrittenName(tokens, name), procedures[nextIdx].Name) {
+					if cur >= 0 {
+						spans[cur].endLine = tok.Line
+						spans[cur].endCol = tok.Column
+					}
+					spans = append(spans, procSpan{
+						proc:      &procedures[nextIdx],
+						startLine: tok.Line,
+						startCol:  tok.Column,
+						endLine:   procedures[nextIdx].EndLine,
+						endCol:    1<<30 - 1,
+					})
+					cur = len(spans) - 1
+					nextIdx++
+				}
+			}
+		case "ENDPROC":
+			if inInline {
+				continue
+			}
+			if cur >= 0 {
+				endTok := tok
+				if semi := nextSignificantToken(tokens, i+1); semi >= 0 && tokens[semi].Type == lexer.TokenPunctuation && tokens[semi].Text == ";" {
+					endTok = tokens[semi]
+				}
+				spans[cur].endLine = endTok.Line
+				spans[cur].endCol = endTok.Column + endTok.RuneLen()
+				cur = -1
+			}
+		}
+	}
+	if len(spans) == 0 && !sawInlineProc {
+		return nil
+	}
+	return spans
+}
+
+func procSpanContains(s procSpan, line, col int) bool {
+	afterStart := line > s.startLine || (line == s.startLine && col >= s.startCol)
+	beforeEnd := line < s.endLine || (line == s.endLine && col <= s.endCol)
+	return afterStart && beforeEnd
+}
+
+func findProcSpan(spans []procSpan, line, col int) *procSpan {
+	for i := range spans {
+		if procSpanContains(spans[i], line, col) {
+			return &spans[i]
+		}
+	}
+	return nil
+}
+
+func findProcAtPos(spans []procSpan, procedures []parser.ProcedureInfo, line, col int) *parser.ProcedureInfo {
+	if spans != nil {
+		if sp := findProcSpan(spans, line, col); sp != nil {
+			return sp.proc
+		}
+		return nil
+	}
+	return parser.FindProcedureAtLine(procedures, line)
+}
+
+func procKey(spans []procSpan, p *parser.ProcedureInfo) int {
+	for i := range spans {
+		if spans[i].proc == p {
+			return i + 1
+		}
+	}
+	return p.StartLine
+}
+
 // semanticScope is a declaration's place: a procedure, or nil for the top
 // level of the file.
 type semanticScope struct {
@@ -258,6 +431,7 @@ type semanticScope struct {
 // semanticNames answers what a bare name is at a position.
 type semanticNames struct {
 	procedures []parser.ProcedureInfo
+	procSpans  []procSpan
 	// declared holds each :DECLARE and :PARAMETERS by its scope, the first
 	// declaration winning.
 	declared map[semanticScope]parser.VariableScope
@@ -272,23 +446,32 @@ type semanticNames struct {
 	isDataSource bool
 }
 
+func (n *semanticNames) procAt(line, col int) *parser.ProcedureInfo {
+	return findProcAtPos(n.procSpans, n.procedures, line, col)
+}
+
 func newSemanticNames(tokens []lexer.Token, procedures []parser.ProcedureInfo, opts SemanticTokenOptions) *semanticNames {
 	names := &semanticNames{
 		procedures:   procedures,
+		procSpans:    buildProcSpans(tokens, procedures),
 		declared:     make(map[semanticScope]parser.VariableScope),
 		public:       make(map[string]bool),
 		anywhere:     make(map[string]bool),
 		isDataSource: opts.IsDataSourceFile,
 	}
+	inline := InlineBodyAt(tokens)
 	for _, decl := range parser.CollectDeclarations(tokens) {
 		for _, v := range decl.Names {
+			if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
+				continue
+			}
 			name := strings.ToUpper(v.Name)
 			names.anywhere[name] = true
 			if decl.Scope == parser.ScopePublic {
 				names.public[name] = true
 				continue
 			}
-			scope := semanticScope{parser.FindProcedureAtLine(procedures, v.Line), name}
+			scope := semanticScope{names.procAt(v.Line, v.Column), name}
 			if _, taken := names.declared[scope]; !taken {
 				names.declared[scope] = decl.Scope
 			}
@@ -308,7 +491,7 @@ func newSemanticNames(tokens []lexer.Token, procedures []parser.ProcedureInfo, o
 // for a name that gets no token.
 func (n *semanticNames) classify(token lexer.Token) (tokenType, modifiers int, ok bool) {
 	name := strings.ToUpper(token.Text)
-	proc := parser.FindProcedureAtLine(n.procedures, token.Line)
+	proc := n.procAt(token.Line, token.Column)
 
 	if scope, found := n.declared[semanticScope{proc, name}]; found {
 		return declaredType(scope), 0, true

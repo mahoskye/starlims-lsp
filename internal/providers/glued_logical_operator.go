@@ -17,6 +17,9 @@ func gluedLogicalOperator(tokens []lexer.Token, i int) bool {
 	if i <= 0 || i >= len(tokens) {
 		return false
 	}
+	if tokens[i-1].Line != tokens[i].Line || tokens[i-1].Column+tokens[i-1].RuneLen() != tokens[i].Column {
+		return false
+	}
 	switch strings.ToUpper(tokens[i].Text) {
 	case ".AND.", ".OR.", ".NOT.":
 	default:
@@ -100,5 +103,73 @@ func dotAfterKeyword(tokens []lexer.Token, i int) bool {
 		return false
 	}
 	kw := tokens[i-1]
+	if kw.Line != tokens[i].Line || kw.Column+kw.RuneLen() != tokens[i].Column {
+		return false
+	}
 	return kw.Type == lexer.TokenKeyword && strings.HasPrefix(kw.Text, ":") && !strings.EqualFold(kw.Text, ":LABEL") && !isLabelKeywordMashed(kw.Text)
+}
+
+// isDotGluedLogicalOp reports whether tokens[k] is a `.AND.`/`.OR.`/`.NOT.`
+// TokenOperator immediately glued after a dot-ended TokenUnknown (`o.b..AND.c`,
+// `o..AND.c`, `o...AND.c`, `Request.b..AND.Response`) or another glued logical
+// operator (`o.AND..NOT.b`). Valid `.T..AND.c`, `2.5.AND.c`, and `.NOT..NOT.b`
+// return false.
+func isDotGluedLogicalOp(tokens []lexer.Token, k int) bool {
+	if k <= 0 || k >= len(tokens) || tokens[k].Type != lexer.TokenOperator {
+		return false
+	}
+	switch strings.ToUpper(tokens[k].Text) {
+	case ".AND.", ".OR.", ".NOT.":
+	default:
+		return false
+	}
+	prev := tokens[k-1]
+	if prev.Line != tokens[k].Line || prev.Column+prev.RuneLen() != tokens[k].Column {
+		return false
+	}
+	if prev.Type == lexer.TokenUnknown && strings.HasSuffix(prev.Text, ".") {
+		return true
+	}
+	if isGluedDotBooleanToken(tokens, k-1) || isDotGluedNumber(tokens, k-1) {
+		return true
+	}
+	return gluedLogicalOperator(tokens, k-1) || isDotGluedLogicalOp(tokens, k-1)
+}
+
+// isDotGluedNumber reports whether tokens[k] is a TokenNumber glued without
+// whitespace onto a dot-chain receiver (`o.2`, `o.2.5`, `o.b.2.5`, `o.v2.5`,
+// `o.t.2.5`, `o.AND.2.5`, `GetObj().2.5`, `o.b.2.5.3`) rather than a
+// standalone numeric literal (`2.5`, `0.5`).
+func isDotGluedNumber(tokens []lexer.Token, k int) bool {
+	if k <= 0 || k >= len(tokens) || tokens[k].Type != lexer.TokenNumber {
+		return false
+	}
+	t, prev := tokens[k], tokens[k-1]
+	if prev.Line != t.Line || prev.Column+prev.RuneLen() != t.Column {
+		return false
+	}
+	if prev.Type == lexer.TokenUnknown && strings.HasPrefix(prev.Text, ".") {
+		return true
+	}
+	if isGluedDotBooleanToken(tokens, k-1) || gluedLogicalOperator(tokens, k-1) || isDotGluedLogicalOp(tokens, k-1) || isDotGluedNumber(tokens, k-1) {
+		return true
+	}
+	if k >= 3 && exponentSign(tokens, k-1) &&
+		tokens[k-2].Line == tokens[k-1].Line && tokens[k-2].Column+tokens[k-2].RuneLen() == tokens[k-1].Column &&
+		tokens[k-3].Line == tokens[k-2].Line && tokens[k-3].Column+tokens[k-3].RuneLen() == tokens[k-2].Column &&
+		isDotGluedNumber(tokens, k-3) {
+		return true
+	}
+	if !strings.HasPrefix(t.Text, ".") {
+		return false
+	}
+	switch prev.Type {
+	case lexer.TokenIdentifier, lexer.TokenString, lexer.TokenCodeBlock:
+		return true
+	case lexer.TokenKeyword:
+		return strings.EqualFold(prev.Text, "NIL")
+	case lexer.TokenPunctuation:
+		return prev.Text == ")" || prev.Text == "]" || prev.Text == "}"
+	}
+	return false
 }

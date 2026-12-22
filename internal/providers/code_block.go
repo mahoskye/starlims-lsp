@@ -64,6 +64,20 @@ func containsCodeBlock(body string) bool {
 	return false
 }
 
+// isDottedNamePiece reports whether t is a dot-prefixed dotted-name segment
+// (`.b` of `a.b`, `.v` of `a.v2`, `.sub_` of `a.sub_1`) with no trailing dot.
+func isDottedNamePiece(t lexer.Token) bool {
+	if t.Type != lexer.TokenUnknown || len(t.Text) < 2 || t.Text[0] != '.' {
+		return false
+	}
+	for _, r := range t.Text[1:] {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // normalizeExpression re-lexes a single-line expression and rejoins its
 // tokens under the configured spacing rules — the code-block body's
 // counterpart to the statement writer's operator/comma handling. String
@@ -79,8 +93,16 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 	var prev lexer.Token
 	havePrev := false
 	prevWasUnarySign := false
+	prevWasPrefixIncDec := false
+	prevWasPostfixIncDec := false
 	sawWS := false // source whitespace between prev and the current token
 	prevGlued := false
+	prevWasDottedNum := false
+	prevColonOrphan := false
+	operandEnd := func(t lexer.Token) bool {
+		return t.Type == lexer.TokenIdentifier || t.Text == ")" || t.Text == "]" ||
+			isDottedNamePiece(t) || (t.Type == lexer.TokenNumber && prevWasDottedNum)
+	}
 
 	for i, t := range tokens {
 		if t.Type == lexer.TokenEOF {
@@ -90,13 +112,24 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 			sawWS = true
 			continue
 		}
+		colonHasRecv := havePrev && (operandEnd(prev) || (prev.Type == lexer.TokenKeyword && strings.EqualFold(prev.Text, "NIL")))
+		// A dotted name with digits (`a.v2`, `a.sub_1`, `a.v2.c`, `a.v2_3`)
+		// splits at the digit into `.v` + `2`, optionally followed by `.c`
+		// or `_3`. Keep its segments glued without marking the tail as an
+		// invalid glued number literal.
+		dottedNumPiece := havePrev && !sawWS &&
+			isDottedNamePiece(prev) && t.Type == lexer.TokenNumber && !strings.ContainsAny(t.Text, ".eE")
+		dottedNumCont := havePrev && !sawWS && prevWasDottedNum &&
+			(t.Type == lexer.TokenIdentifier || (t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".")))
 		// A number and the word written into it (`1e`, `7e2`), and the
 		// sign of its exponent, are one literal to SSL.
-		glued := havePrev && !sawWS && (gluedLogicalOperator([]lexer.Token{prev, t}, 1) || exponentSign(tokens, i) ||
+		glued := havePrev && !sawWS && !dottedNumCont && (gluedLogicalOperator([]lexer.Token{prev, t}, 1) || exponentSign(tokens, i) ||
 			prev.Type == lexer.TokenNumber && (t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenUnknown))
 		if havePrev {
 			space := true
 			switch {
+			case dottedNumPiece || dottedNumCont:
+				space = false
 			case !sawWS && (t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") &&
 				(prev.Type == lexer.TokenIdentifier || prev.Type == lexer.TokenUnknown) ||
 				prev.Type == lexer.TokenUnknown && strings.HasSuffix(prev.Text, ".") && t.Type == lexer.TokenIdentifier):
@@ -111,13 +144,23 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 				space = sawWS // comma spacing off: keep the author's spacing
 			case isOpenParen(prev) || isCloseParen(t) || t.Text == ";" || t.Text == ",":
 				space = false
-			case prev.Text == ":" && prev.Type == lexer.TokenPunctuation,
-				t.Text == ":" && t.Type == lexer.TokenPunctuation:
-				space = false
+			case prev.Text == ":" && prev.Type == lexer.TokenPunctuation:
+				if prevColonOrphan || strings.HasPrefix(t.Text, "=") ||
+					(t.Type == lexer.TokenIdentifier && strings.HasPrefix(t.Text, "LABEL")) {
+					space = sawWS
+				} else {
+					space = false
+				}
+			case t.Text == ":" && t.Type == lexer.TokenPunctuation:
+				if colonHasRecv {
+					space = false
+				} else {
+					space = sawWS
+				}
 			case t.Text == "(" && prev.Type == lexer.TokenIdentifier:
 				space = false
 			case t.Text == "[" && t.Type == lexer.TokenPunctuation &&
-				(prev.Type == lexer.TokenIdentifier || isCloseParen(prev)),
+				(prev.Type == lexer.TokenIdentifier || isCloseParen(prev) || isDottedNamePiece(prev) || prevWasDottedNum),
 				t.Text == "{" && prev.Type == lexer.TokenIdentifier:
 				// A subscript binds to its array, and a built-in class
 				// instantiation's '{' to its class name, as in a statement
@@ -126,10 +169,20 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 			case (t.Text == "-" || t.Text == "+") && prev.Text == t.Text:
 				// `a - -b`: without the space the two signs read as `--`.
 				space = true
+			case (t.Text == "++" || t.Text == "--") && operandEnd(prev):
+				// Postfix `a++`, `a[1]--`, `(a)++` glues to its operand.
+				space = false
 			case t.Text == "++" || t.Text == "--":
-				space = false
+				// Prefix `a + ++b`, `a - --b`: keep the space so it never
+				// glues into `a +++ b` and re-lexes as `(a++) + b`.
+				space = true
+			case prevWasPrefixIncDec:
+				// Operand glues to prefix `++`/`--` unless gluing would merge
+				// signs or `=` (`++ +a` -> `+++a`).
+				space = len(t.Text) > 0 && strings.ContainsAny(t.Text[:1], "+-=")
 			case prev.Text == "!":
-				space = false
+				// Keep `! =` apart so it never glues into `!=`.
+				space = strings.HasPrefix(t.Text, "=")
 			case prevWasUnarySign:
 				space = false // operand glues to its unary sign
 			case !opts.OperatorSpacing && (isOperator(t) || isOperator(prev)):
@@ -159,7 +212,11 @@ func normalizeExpression(expr string, opts FormattingOptions) string {
 		}
 		b.WriteString(text)
 
-		prevWasUnarySign = (t.Text == "-" || t.Text == "+") && isUnaryContext(prev, !havePrev)
+		prevWasUnarySign = (t.Text == "-" || t.Text == "+") && isUnaryContext(prev, !havePrev) && !prevWasPostfixIncDec
+		prevWasPrefixIncDec = (t.Text == "++" || t.Text == "--") && (!havePrev || !operandEnd(prev))
+		prevWasPostfixIncDec = (t.Text == "++" || t.Text == "--") && havePrev && operandEnd(prev)
+		prevColonOrphan = t.Text == ":" && t.Type == lexer.TokenPunctuation && !colonHasRecv
+		prevWasDottedNum = dottedNumPiece
 		prev = t
 		prevGlued = glued
 		havePrev = true

@@ -1856,3 +1856,51 @@ func TestLexer_RegionClosedAcrossUnicodeSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestLexer_DigitDottedReceiverMemberAccess(t *testing.T) {
+	for _, tc := range []struct {
+		src        string
+		wantMember string
+	}{
+		{":RETURN a.v2:ToUpper();", "ToUpper"},
+		{":RETURN a.sub_1:Prop;", "Prop"},
+		{":RETURN a.v2:Method(1);", "Method"},
+		{":RETURN a.v2\n:ToUpper();", "ToUpper"},
+		{":RETURN a.v2 :Return + 1;", "Return"},
+	} {
+		tokens := NewLexer(tc.src).Tokenize()
+		foundMember := false
+		for i := 1; i < len(tokens); i++ {
+			if tokens[i-1].Type == TokenPunctuation && tokens[i-1].Text == ":" &&
+				tokens[i].Type == TokenIdentifier && tokens[i].Text == tc.wantMember {
+				foundMember = true
+			}
+			if tokens[i].Type == TokenKeyword && strings.EqualFold(tokens[i].Text, ":"+tc.wantMember) {
+				t.Errorf("%q: member %q was lexed as keyword %q", tc.src, tc.wantMember, tokens[i].Text)
+			}
+		}
+		if !foundMember {
+			t.Errorf("%q: expected ':' + Identifier(%q), got %+v", tc.src, tc.wantMember, tokens)
+		}
+	}
+
+	// Plain numbers before keywords and :FOR :STEP must still lex as keywords.
+	for _, tc := range []struct {
+		src    string
+		wantKW string
+	}{
+		{"x := 2\n:ENDIF;", ":ENDIF"},
+		{":FOR i := 1 :TO a.v2:STEP 1;\n:NEXT;", ":STEP"},
+	} {
+		tokens := NewLexer(tc.src).Tokenize()
+		foundKW := false
+		for _, tok := range tokens {
+			if tok.Type == TokenKeyword && strings.EqualFold(tok.Text, tc.wantKW) {
+				foundKW = true
+			}
+		}
+		if !foundKW {
+			t.Errorf("%q: expected keyword %q, got %+v", tc.src, tc.wantKW, tokens)
+		}
+	}
+}

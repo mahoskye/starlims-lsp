@@ -567,7 +567,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkDotPropertyAccess(tokens, dotted)...)
 	diagnostics = append(diagnostics, checkClassInstantiationSyntax(tokens)...)
 	diagnostics = append(diagnostics, checkCreateUdObjectBuiltinClassMisuse(tokens)...)
-	diagnostics = append(diagnostics, checkZeroBasedArrayIndex(tokens, stmtExprs, nil)...)
+	diagnostics = append(diagnostics, checkZeroBasedArrayIndex(tokens, stmtExprs, nil, dotted)...)
 	diagnostics = append(diagnostics, checkNamedSQLParamsWithWrongFunction(tokens)...)
 	diagnostics = append(diagnostics, checkComplexSQLPlaceholders(tokens)...)
 	diagnostics = append(diagnostics, checkUDObjectArrayInClause(tokens)...)
@@ -836,11 +836,7 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 			continue
 		}
 		body := strings.TrimLeft(strings.TrimPrefix(t.Text, "/*"), " \t")
-		if !strings.HasPrefix(body, "@ssl-disable") {
-			continue
-		}
-		if strings.HasPrefix(body, "@ssl-disable-next-line") {
-			tail := body[len("@ssl-disable-next-line"):]
+		if tail, ok := hasDirectivePrefix(body, "@ssl-disable-next-line"); ok {
 			// Comments may span lines, so suppress on the line immediately
 			// after the comment ends (not after it starts). Token.Line is
 			// 1-based; Diagnostic.Range.Start.Line is 0-based; the line
@@ -857,9 +853,10 @@ func applySuppressionComments(tokens []lexer.Token, diagnostics []Diagnostic) []
 			}
 			continue
 		}
-		tail := body[len("@ssl-disable"):]
-		for _, s := range parseRuleList(tail) {
-			fileScope[s] = true
+		if tail, ok := hasDirectivePrefix(body, "@ssl-disable"); ok {
+			for _, s := range parseRuleList(tail) {
+				fileScope[s] = true
+			}
 		}
 	}
 
@@ -1041,10 +1038,31 @@ func isLegacyLabelKeywordForm(text string) bool {
 // decimal point, and an exponent after it.
 var wellFormedNumber = regexp.MustCompile(`^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
 
+// hasDirectivePrefix checks whether comment body starts with directive
+// followed by a delimiter (whitespace, `;`, or end of string) so mistyped
+// prefixes such as `@ssl-disable-nextline` or `@ssl-disable-next-line-extra`
+// never activate suppression (catalog/DECISIONS.md D3).
+func hasDirectivePrefix(body, directive string) (string, bool) {
+	if !strings.HasPrefix(body, directive) {
+		return "", false
+	}
+	tail := body[len(directive):]
+	if tail == "" {
+		return "", true
+	}
+	switch tail[0] {
+	case ' ', '\t', '\r', '\n', ';':
+		return tail, true
+	default:
+		return "", false
+	}
+}
+
 // checkTokenErrors checks for token-level errors.
 // Skips TokenUnknown that look like dot property access (handled by checkDotPropertyAccess).
 func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
+	inline := InlineBodyAt(tokens)
 
 	for i, token := range tokens {
 		// `1.2.3`, `10.0.1`, `2.5e1e1`: the lexer keeps the digits and
@@ -1060,16 +1078,16 @@ func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 		if token.Type == lexer.TokenUnknown {
-			// Skip dot property access patterns - they have their own diagnostic
-			if strings.HasPrefix(token.Text, ".") && len(token.Text) > 1 {
-				rest := token.Text[1:]
-				// Check if at least the start of rest looks like an identifier
-				if len(rest) > 0 && len(extractIdentifier(rest)) > 0 {
-					// Check if preceded by a receiver
-					if dotAccessReceiverBefore(tokens, i) {
-						continue // Skip - will be reported by checkDotPropertyAccess
-					}
-				}
+			// A body-interior `:ENDINLINECODE` without `;` is stored text
+			// inside :BEGININLINECODE, not an SSL compile error.
+			if strings.EqualFold(token.Text, ":ENDINLINECODE") && inline(tokenToRange(token).Start) {
+				continue
+			}
+			// Skip dot property access patterns - they have their own diagnostic.
+			// Malformed trailing-dot tokens (`o.prop.;`, `RunDS(Orders.GetPending.);`)
+			// stay unknown_token alone via isDotPropertyToken.
+			if isDotPropertyToken(tokens, i) && dotAccessReceiverBefore(tokens, i) {
+				continue // Skip - will be reported by checkDotPropertyAccess
 			}
 
 			// A character no SSL token class accepts cannot compile, so this
@@ -1437,39 +1455,206 @@ func checkAssignmentInCondition(tokens []lexer.Token, stmts []parser.StatementEx
 	return diagnostics
 }
 
+// isDotPropertyToken reports whether tokens[i] is a valid dot-access fragment
+// (`.Name`, or `.Name.` when immediately followed by the next identifier as in
+// `o.Name.Length` / `o.p.AND.b`). Bare `.`, `..`, and trailing-dot or double-dot
+// chains like `o.prop.;`, `o.A.B.;`, `RunDS(Orders.Sub.GetPending.);`, or
+// `A..B.C` return false and stay with unknown_token alone.
+func isDotPropertyToken(tokens []lexer.Token, i int) bool {
+	t := tokens[i]
+	if t.Type != lexer.TokenUnknown || len(t.Text) < 2 || t.Text[0] != '.' {
+		return false
+	}
+	rest := t.Text[1:]
+	if strings.HasSuffix(rest, ".") {
+		body := rest[:len(rest)-1]
+		if len(body) == 0 || extractIdentifier(body) != body {
+			return false
+		}
+		if i+1 >= len(tokens) || tokens[i+1].Type != lexer.TokenIdentifier ||
+			t.Offset+len(t.Text) != tokens[i+1].Offset {
+			return false
+		}
+	} else if len(extractIdentifier(rest)) == 0 {
+		return false
+	}
+	return !hasMalformedAdjacentDotChain(tokens, i)
+}
+
+func isDotChainToken(t lexer.Token) bool {
+	if t.Type == lexer.TokenIdentifier {
+		return true
+	}
+	if t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") {
+		return true
+	}
+	return t.Type == lexer.TokenNumber && !strings.ContainsAny(t.Text, ".eE")
+}
+
+// isParityShiftedDotKeyword reports whether tokens[k] is a `.t.`/`.f.`
+// TokenKeyword glued immediately after an adjacent identifier (`s.t.` inside
+// `OR.r.s.t.OR c`), where a preceding glued dot shifted lexer parity by 1.
+func isParityShiftedDotKeyword(tokens []lexer.Token, k int) bool {
+	if k <= 0 || k >= len(tokens) || tokens[k].Type != lexer.TokenKeyword {
+		return false
+	}
+	if !strings.EqualFold(tokens[k].Text, ".t.") && !strings.EqualFold(tokens[k].Text, ".f.") {
+		return false
+	}
+	prev := tokens[k-1]
+	return prev.Type == lexer.TokenIdentifier && prev.Offset+prev.RuneLen() == tokens[k].Offset
+}
+
+// isGluedLogicalWord reports whether tokens[k] is an unspaced AND/OR/NOT word
+// sandwiched between dots (`o.p.AND.b`, `o.p.AND..T.`, `o.p.AND. b`), which
+// separates two expressions rather than extending a dotted property chain.
+func isGluedLogicalWord(tokens []lexer.Token, k int) bool {
+	if k <= 0 || k+1 >= len(tokens) || tokens[k].Type != lexer.TokenIdentifier {
+		return false
+	}
+	op := strings.ToUpper(tokens[k].Text)
+	if op != "AND" && op != "OR" && op != "NOT" {
+		return false
+	}
+	prev, next := tokens[k-1], tokens[k+1]
+	prevDotEnded := (prev.Type == lexer.TokenUnknown && strings.HasSuffix(prev.Text, ".")) ||
+		isParityShiftedDotKeyword(tokens, k-1)
+	return prevDotEnded &&
+		prev.Offset+prev.RuneLen() == tokens[k].Offset &&
+		next.Type == lexer.TokenUnknown && strings.HasPrefix(next.Text, ".") &&
+		tokens[k].Offset+tokens[k].RuneLen() == next.Offset
+}
+
+// logicalOpOpensOperand reports whether an unclosed logical word at tokens[opIdx]
+// (`.AND` or `AND` after a dot-ended token) is followed by a token that opens an
+// operand (same rule as `.AND` in checkDotPropertyAccessWithBound).
+func logicalOpOpensOperand(tokens []lexer.Token, opIdx int) bool {
+	next := nextSignificantTokenIndex(tokens, opIdx+1)
+	opens := next >= 0 && operandStart(tokens[next])
+	if !opens && next >= 0 {
+		switch tokens[next].Text {
+		case "-", "+", "[", "++", "--":
+			opens = true
+		}
+	}
+	if after := opIdx + 1; after < len(tokens) && tokens[after].Type == lexer.TokenWhitespace {
+		opens = opens || after+1 < len(tokens) && tokens[after+1].Type == lexer.TokenComment
+	} else if after < len(tokens) {
+		opens = opens || tokens[after].Type == lexer.TokenComment
+	}
+	return opens
+}
+
+// hasAdjacentIntSuffix reports whether tokens[k] is immediately followed
+// (zero whitespace) by an integer TokenNumber, as when readDotOperatorOrBoolean
+// splits a digit-bearing dotted segment like `.AND2_3` into `.AND` + `2` + `_3`.
+func hasAdjacentIntSuffix(tokens []lexer.Token, k int) bool {
+	if k < 0 || k+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[k+1]
+	return next.Type == lexer.TokenNumber && !strings.ContainsAny(next.Text, ".eE") &&
+		tokens[k].Offset+tokens[k].RuneLen() == next.Offset
+}
+
+// isUnclosedLogicalOpAt reports whether tokens[k] is a missing-closing-dot
+// logical operator: either `.AND`/`.OR`/`.NOT` (`TokenUnknown`), or `AND`/`OR`/`NOT`
+// (`TokenIdentifier`) immediately after an adjacent dot-ended `TokenUnknown`
+// (`.p.` in `o.p.AND c`, `o.p.q.r.AND c`), not already closed by a trailing dot
+// (`isGluedLogicalWord`), and followed by a token that opens an operand.
+func isUnclosedLogicalOpAt(tokens []lexer.Token, k int) bool {
+	if k < 0 || k >= len(tokens) {
+		return false
+	}
+	t := tokens[k]
+	switch t.Type {
+	case lexer.TokenUnknown:
+		if !strings.HasPrefix(t.Text, ".") || hasAdjacentIntSuffix(tokens, k) {
+			return false
+		}
+		switch strings.ToUpper(t.Text[1:]) {
+		case "AND", "OR", "NOT":
+			return logicalOpOpensOperand(tokens, k)
+		}
+	case lexer.TokenIdentifier:
+		if k == 0 || isGluedLogicalWord(tokens, k) {
+			return false
+		}
+		prev := tokens[k-1]
+		prevDotEnded := (prev.Type == lexer.TokenUnknown && strings.HasSuffix(prev.Text, ".")) ||
+			isParityShiftedDotKeyword(tokens, k-1)
+		if !prevDotEnded || prev.Offset+prev.RuneLen() != t.Offset {
+			return false
+		}
+		switch strings.ToUpper(t.Text) {
+		case "AND", "OR", "NOT":
+			return logicalOpOpensOperand(tokens, k)
+		}
+	}
+	return false
+}
+
+// hasMalformedAdjacentDotChain reports whether the contiguous (unspaced) dotted
+// chain containing tokens[i] includes a malformed dot fragment (bare `.`, `..`,
+// adjacent dot-ended + dot-started tokens like `Sub..GetPending`, or a trailing
+// dot at the end of a multi-segment chain like `Orders.Sub.GetPending.` or
+// `A.B.C.D.`). Stops at glued logical operator boundaries (`o.p.AND..T.`).
+func hasMalformedAdjacentDotChain(tokens []lexer.Token, i int) bool {
+	left := i
+	for left > 0 && isDotChainToken(tokens[left-1]) &&
+		tokens[left-1].Offset+tokens[left-1].RuneLen() == tokens[left].Offset {
+		if isGluedLogicalWord(tokens, left-1) {
+			break
+		}
+		left--
+	}
+	right := i
+	for right+1 < len(tokens) && isDotChainToken(tokens[right+1]) &&
+		tokens[right].Offset+tokens[right].RuneLen() == tokens[right+1].Offset {
+		if isGluedLogicalWord(tokens, right+1) {
+			break
+		}
+		right++
+	}
+	if right != i && tokens[right].Type == lexer.TokenUnknown && strings.HasSuffix(tokens[right].Text, ".") &&
+		!(right+1 < len(tokens) && isGluedLogicalWord(tokens, right+1)) {
+		return true
+	}
+	for k := left; k <= right; k++ {
+		if tokens[k].Type != lexer.TokenUnknown {
+			continue
+		}
+		if !validDotSegment(tokens[k].Text) {
+			return true
+		}
+		if k > left && tokens[k-1].Type == lexer.TokenUnknown && strings.HasSuffix(tokens[k-1].Text, ".") {
+			return true
+		}
+		if k < right && strings.HasSuffix(tokens[k].Text, ".") && tokens[k+1].Type != lexer.TokenIdentifier {
+			return true
+		}
+	}
+	return false
+}
+
 // dotAccessReceiverBefore reports whether the significant token before a
-// `.name` fragment can end a receiver: an identifier, or the `)` / `]`
-// closing a call or subscript.
+// `.name` fragment can end a receiver: an identifier, the `)` / `]` closing a
+// call or subscript, a dot-member (`.p`), or an integer digit suffix continuing
+// a dot-member (`.Sub1` lexed as `.Sub` + `1`).
 func dotAccessReceiverBefore(tokens []lexer.Token, i int) bool {
 	prev := previousSignificantTokenIndex(tokens, i-1)
 	if prev < 0 {
 		return false
 	}
 	t := tokens[prev]
+	if t.Type == lexer.TokenNumber && !strings.ContainsAny(t.Text, ".eE") &&
+		prev > 0 && tokens[prev-1].Offset+tokens[prev-1].RuneLen() == t.Offset && dotMemberAt(tokens, prev-1) {
+		return true
+	}
 	// A member written with a dot is a receiver too: `o.p⏎.q`.
 	return t.Type == lexer.TokenIdentifier ||
 		(t.Type == lexer.TokenPunctuation && (t.Text == ")" || t.Text == "]")) ||
 		t.Type == lexer.TokenUnknown && dotMemberAt(tokens, prev)
-}
-
-// isUnquotedDispatchPath reports whether the `.name` fragment at i follows
-// the bare first argument of an ExecFunction/DoProc call
-// (`ExecFunction(Module.Proc, ...)`).
-func isUnquotedDispatchPath(tokens []lexer.Token, i int) bool {
-	ident := previousSignificantTokenIndex(tokens, i-1)
-	if ident < 0 || tokens[ident].Type != lexer.TokenIdentifier {
-		return false
-	}
-	open := previousSignificantTokenIndex(tokens, ident-1)
-	if open < 0 || tokens[open].Type != lexer.TokenPunctuation || tokens[open].Text != "(" {
-		return false
-	}
-	callee := previousSignificantTokenIndex(tokens, open-1)
-	if callee < 0 || tokens[callee].Type != lexer.TokenIdentifier {
-		return false
-	}
-	upper := strings.ToUpper(tokens[callee].Text)
-	return upper == "EXECFUNCTION" || upper == "DOPROC"
 }
 
 // checkDotPropertyAccess detects identifier.identifier patterns that look like
@@ -1482,7 +1667,12 @@ func isUnquotedDispatchPath(tokens []lexer.Token, i int) bool {
 // x.y := 5;` runs in the SSL runner, and `x:y` fails), so its uses are not
 // reported. names is the declared half of namesBoundIn the whole file.
 func checkDotPropertyAccess(tokens []lexer.Token, names map[string]bool) []Diagnostic {
+	return checkDotPropertyAccessWithBound(tokens, names, nil)
+}
+
+func checkDotPropertyAccessWithBound(tokens []lexer.Token, names map[string]bool, extraBound map[string]bool) []Diagnostic {
 	var diagnostics []Diagnostic
+	unquotedPaths := unquotedPathTokensWithBound(tokens, extraBound)
 
 	// Issue #56: skip dots inside :INCLUDE module paths. These can be deep
 	// (e.g. :INCLUDE A.B.C.D;) and the lexer breaks them into Unknown
@@ -1515,27 +1705,49 @@ func checkDotPropertyAccess(tokens []lexer.Token, names map[string]bool) []Diagn
 			continue
 		}
 
-		// Look for TokenUnknown that starts with a dot followed by identifier chars
-		if token.Type != lexer.TokenUnknown {
+		// A parity-shifted `.t.`/`.f.` keyword glued before an unclosed logical
+		// operator (`o.p.AND.r.s.t.OR c`, `o.p.AND.r.s.t.NOT c`) carries the
+		// operator's leading dot; report unexpected_token here so fixing `AND.`
+		// does not introduce unexpected_token on the next pass (A13).
+		if isParityShiftedDotKeyword(tokens, i) && i+1 < len(tokens) && isUnclosedLogicalOpAt(tokens, i+1) {
+			word := tokens[i+1]
+			end := tokenEnd(token)
+			diagnostics = append(diagnostics, Diagnostic{
+				Severity: SeverityError,
+				Range: Range{
+					Start: Position{Line: end.Line, Character: end.Character - 1},
+					End:   tokenEnd(word),
+				},
+				Message: fmt.Sprintf("Unexpected '.%s' - the operator is written '.%s.', with a closing dot", word.Text, strings.ToUpper(word.Text)),
+				Code:    CodeUnexpectedToken,
+			})
 			continue
 		}
 
-		// Check if it looks like .identifier
-		if !strings.HasPrefix(token.Text, ".") {
+		// Look for valid dot-access TokenUnknown fragments (excluding malformed
+		// trailing-dot tokens like `o.prop.;` which stay with unknown_token).
+		if !isDotPropertyToken(tokens, i) {
 			continue
 		}
 
 		rest := token.Text[1:]
-		if len(rest) == 0 {
-			continue
-		}
-
-		// Extract identifier portion from rest (may have trailing non-identifier chars like semicolons)
 		propName := extractIdentifier(rest)
-		if len(propName) == 0 {
+
+		// A name of a declaration list split at its dot (`:DECLARE a .b;`)
+		// is no member: no colon makes it SSL (the SSL runner: "Expected ;,
+		// found :" for `:DECLARE a :b;`). Checked before `.AND`/`.OR`/`.NOT`
+		// so `:DECLARE o.AND /* note; ;` is never mistaken for an operator.
+		if head, ok := declaredNameBefore(tokens, i); ok {
+			if previousSignificantTokenIndex(tokens, i-1) != i-1 {
+				diagnostics = append(diagnostics, Diagnostic{
+					Severity: SeverityError,
+					Range:    tokenToRange(token),
+					Message:  fmt.Sprintf("Unexpected '%s' - a dotted name in '%s' is written with no space before its dot", token.Text, strings.ToUpper(head)),
+					Code:     CodeUnexpectedToken,
+				})
+			}
 			continue
 		}
-
 		// Preceded by a receiver: a name, or a call or subscript result
 		// (`GetObj().Name`, `aRows[1].Name`, issue #255). An unquoted
 		// ExecFunction/DoProc path is execfunction_missing_quotes' finding,
@@ -1551,6 +1763,9 @@ func checkDotPropertyAccess(tokens []lexer.Token, names map[string]bool) []Diagn
 			// So may `++` or `--` (`b .AND ++n`); and a comment straight
 			// after the word (`b .AND /* k; */ c`) leaves no member a
 			// colon could mend.
+			if hasAdjacentIntSuffix(tokens, i) {
+				break
+			}
 			next := nextSignificantTokenIndex(tokens, i+1)
 			opens := next >= 0 && (operandStart(tokens[next]) || slices.Contains([]string{"-", "+", "[", "++", "--"}, tokens[next].Text))
 			if after := i + 1; after < len(tokens) && tokens[after].Type == lexer.TokenWhitespace {
@@ -1571,26 +1786,25 @@ func checkDotPropertyAccess(tokens []lexer.Token, names map[string]bool) []Diagn
 			}
 			continue
 		}
-		// A name of a declaration list split at its dot (`:DECLARE a .b;`)
-		// is no member: no colon makes it SSL (the SSL runner: "Expected ;,
-		// found :" for `:DECLARE a :b;`).
-		if head, ok := declaredNameBefore(tokens, i); ok {
-			if previousSignificantTokenIndex(tokens, i-1) != i-1 {
-				diagnostics = append(diagnostics, Diagnostic{
-					Severity: SeverityError,
-					Range:    tokenToRange(token),
-					Message:  fmt.Sprintf("Unexpected '%s' - a dotted name in '%s' is written with no space before its dot", token.Text, strings.ToUpper(head)),
-					Code:     CodeUnexpectedToken,
-				})
-			}
-			continue
-		}
-		if dotAccessReceiverBefore(tokens, i) && !isUnquotedDispatchPath(tokens, i) && !names[dottedNameAround(tokens, i)] {
+		if dotAccessReceiverBefore(tokens, i) && !unquotedPaths[i] && !names[dottedNameAround(tokens, i)] {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Range:    tokenToRange(token),
 				Message:  fmt.Sprintf("SSL uses colon ':' for property access, not dot '.'. Use 'object:%s' instead of 'object.%s'", propName, propName),
 				Code:     CodeDotPropertyAccess,
+			})
+		}
+		if strings.HasSuffix(token.Text, ".") && i+1 < len(tokens) && isUnclosedLogicalOpAt(tokens, i+1) && dotAccessReceiverBefore(tokens, i) {
+			word := tokens[i+1]
+			end := tokenEnd(token)
+			diagnostics = append(diagnostics, Diagnostic{
+				Severity: SeverityError,
+				Range: Range{
+					Start: Position{Line: end.Line, Character: end.Character - 1},
+					End:   tokenEnd(word),
+				},
+				Message: fmt.Sprintf("Unexpected '.%s' - the operator is written '.%s.', with a closing dot", word.Text, strings.ToUpper(word.Text)),
+				Code:    CodeUnexpectedToken,
 			})
 		}
 	}
@@ -1710,6 +1924,9 @@ func checkCreateUdObjectBuiltinClassMisuse(tokens []lexer.Token) []Diagnostic {
 		// not the builtin (D10: member access never warns; #258).
 		if prevIdx := previousSignificantTokenIndex(tokens, i-1); prevIdx >= 0 &&
 			tokens[prevIdx].Type == lexer.TokenPunctuation && tokens[prevIdx].Text == ":" {
+			continue
+		}
+		if IsDotGluedName(tokens, i) {
 			continue
 		}
 
@@ -1899,7 +2116,7 @@ func zeroNumber(tokens []lexer.Token, e *parser.Expr) int {
 // checked where the block stands, so a variable it names is what it is
 // there (feature.diagnostics_pipeline A39); outer answers for a name the
 // tokens do not assign, nil at the top of a file.
-func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExprs, outer func(string) bool) []Diagnostic {
+func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExprs, outer func(string) bool, dotted map[string]bool) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	sites := collectZeroSubscripts(tokens, stmts)
@@ -1963,13 +2180,23 @@ func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExpr
 				// was out of range" for `{|aB| aB[0]}` where aB held a
 				// member call's value).
 				var params []parser.VariableInfo
+				var blockParams map[string]bool
 				if block := readCodeBlock(token); block != nil {
 					params = block.Parameters
+					blockParams = codeBlockHeaderParams(block)
 				}
 				inBlock := func(name string) bool {
+					if strings.Contains(name, ".") && blockParams[strings.ToLower(name)] {
+						return false
+					}
 					return !slices.ContainsFunc(params, func(v parser.VariableInfo) bool { return strings.EqualFold(v.Name, name) }) && derived(name)
 				}
-				diagnostics = append(diagnostics, checkZeroBasedArrayIndex(bodies[0], parser.ExtractValueExpressions(bodies[0]), inBlock)...)
+				dotted := mergeNameMaps(dotted, blockParams)
+				body := bodies[0]
+				if joined := joinDottedNamesWith(body, dotted); joined != nil {
+					body = joined
+				}
+				diagnostics = append(diagnostics, checkZeroBasedArrayIndex(body, parser.ExtractValueExpressions(body), inBlock, dotted)...)
 			}
 		}
 		site, ok := sites[i]
@@ -2003,10 +2230,15 @@ func checkZeroBasedArrayIndex(tokens []lexer.Token, stmts []parser.StatementExpr
 func checkNamedSQLParamsWithWrongFunction(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	// Build set of functions that DON'T support named params
+	// Build sets of functions that don't support ?varName? named params:
+	// positional '?' functions and '@name' functions (GetSSLDataset).
 	parameterizedFuncs := make(map[string]bool)
 	for _, fn := range constants.ParameterizedSQLFunctions {
 		parameterizedFuncs[strings.ToUpper(fn)] = true
+	}
+	namedAtFuncs := make(map[string]bool)
+	for _, fn := range constants.NamedAtSQLFunctions {
+		namedAtFuncs[strings.ToUpper(fn)] = true
 	}
 
 	for i, token := range tokens {
@@ -2014,14 +2246,18 @@ func checkNamedSQLParamsWithWrongFunction(tokens []lexer.Token) []Diagnostic {
 			continue
 		}
 
-		// Check if this is a parameterized SQL function
-		if !parameterizedFuncs[strings.ToUpper(token.Text)] {
+		// Check if this is a non-SQLExecute SQL function
+		upperFn := strings.ToUpper(token.Text)
+		if !parameterizedFuncs[upperFn] && !namedAtFuncs[upperFn] {
 			continue
 		}
 		// A member call (oDb:RunSQL(...)) is the object's own method, not
 		// the built-in (DECISIONS.md D10).
 		if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
 			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
+			continue
+		}
+		if IsDotGluedName(tokens, i) {
 			continue
 		}
 
@@ -2067,10 +2303,14 @@ func checkNamedSQLParamsWithWrongFunction(tokens []lexer.Token) []Diagnostic {
 				whole := builtinArgument(tokens, j)
 				for _, ph := range placeholders {
 					if ph.IsNamed && !(whole && InSQLQuote(content, ph.Start)) {
+						msg := fmt.Sprintf("Named SQL parameter '?%s?' not supported by '%s'. Use positional '?' with value array, or use 'SQLExecute' for named parameters.", ph.Name, funcName)
+						if namedAtFuncs[upperFn] {
+							msg = fmt.Sprintf("Named SQL parameter '?%s?' not supported by '%s'. Use '@name' parameters with parallel name and value arrays, or use 'SQLExecute' for '?var?' parameters.", ph.Name, funcName)
+						}
 						diagnostics = append(diagnostics, Diagnostic{
 							Severity: SeverityError,
 							Range:    tokenToRange(t),
-							Message:  fmt.Sprintf("Named SQL parameter '?%s?' not supported by '%s'. Use positional '?' with value array, or use 'SQLExecute' for named parameters.", ph.Name, funcName),
+							Message:  msg,
 							Code:     CodeNamedSqlParamUnsupported,
 						})
 						break // One warning per string is enough
@@ -2450,126 +2690,198 @@ func checkDirectProcedureCalls(tokens []lexer.Token, inFileProcs procsByName) []
 	return diagnostics
 }
 
+// validDotSegment reports whether s is a lexer TokenUnknown dot-led segment of
+// a namespace path (`.Name` or `.Name.` where Name is a non-empty identifier;
+// rejects bare `.` and double-dot `..`).
+func validDotSegment(s string) bool {
+	if len(s) < 2 || s[0] != '.' {
+		return false
+	}
+	body := s[1:]
+	body = strings.TrimSuffix(body, ".")
+	return len(body) > 0 && extractIdentifier(body) == body
+}
+
 // unquotedPathEnd returns the index of the last token of an unquoted
-// namespace path whose first `.segment` token is tokens[k]: the path runs
-// on through glued identifiers and `.`-led tokens (`Billing.Tax.Rate`
-// lexes as Billing, `.Tax.`, Rate).
+// namespace path whose first `.segment` token is tokens[k], or -1 if the
+// tokens do not form valid dot-separated identifier segments (`Billing.Tax.Rate`
+// lexes as Billing, `.Tax.`, Rate; rejects trailing `.` and `..`).
 func unquotedPathEnd(tokens []lexer.Token, k int) int {
+	if k < 0 || k >= len(tokens) || tokens[k].Type != lexer.TokenUnknown || !validDotSegment(tokens[k].Text) {
+		return -1
+	}
 	last := k
 	for j := k + 1; j < len(tokens); j++ {
+		prev := tokens[last]
 		t := tokens[j]
-		if t.Type == lexer.TokenIdentifier || (t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".")) ||
-			(t.Type == lexer.TokenPunctuation && t.Text == ".") {
+		if prev.Offset+prev.RuneLen() != t.Offset {
+			break
+		}
+		if strings.HasSuffix(prev.Text, ".") {
+			if t.Type == lexer.TokenIdentifier {
+				last = j
+				continue
+			}
+			return -1
+		}
+		if t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") {
+			if validDotSegment(t.Text) {
+				last = j
+				continue
+			}
+			return -1
+		}
+		if prev.Type != lexer.TokenIdentifier &&
+			(t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenNumber) {
+			if t.Type == lexer.TokenNumber && strings.ContainsAny(t.Text, ".eE") {
+				return -1
+			}
 			last = j
 			continue
 		}
 		break
 	}
+	if strings.HasSuffix(tokens[last].Text, ".") {
+		return -1
+	}
 	return last
 }
 
-// unquotedPathTokens marks the tokens of every unquoted ExecFunction /
-// DoProc namespace path (execfunction_missing_quotes), so other rules
-// leave its segments to that finding — `Billing` and `Rate` in
-// `ExecFunction(Billing.Tax.Rate)` are not undeclared variables
-// (issue #328).
-func unquotedPathTokens(tokens []lexer.Token) map[int]bool {
-	marked := map[int]bool{}
+// isKnownReceiverName reports whether name is a built-in SSL object receiver
+// (Me, Base, Request, Response) or a declared/assigned variable in bound.
+func isKnownReceiverName(name string, bound map[string]bool) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "me", "base", "request", "response":
+		return true
+	}
+	return bound[lower]
+}
+
+// boundNamesMap merges declared and assigned variable names in tokens into one
+// lower-cased lookup set.
+func boundNamesMap(tokens []lexer.Token) map[string]bool {
+	declared, assigned := namesBoundIn(tokens)
+	out := make(map[string]bool, len(declared)+len(assigned))
+	for k := range declared {
+		out[k] = true
+	}
+	for k := range assigned {
+		out[k] = true
+	}
+	return out
+}
+
+// forEachUnquotedTargetPath calls fn for every unquoted dotted namespace path
+// standing as the first argument of ExecFunction, DoProc, RunDS, or
+// CreateUdObject. Built-in object receivers (Me, Base, Request, Response) and
+// declared/assigned variables (in tokens or extraBound) stay with
+// dot_property_access so property typos like `RunDS(Me.sDs)` or
+// `ExecFunction(oCfg.ProcName)` are never mistaken for unquoted category paths.
+// For RunDS and CreateUdObject, the path must also stand alone as the first
+// argument (followed by ',' or ')').
+func forEachUnquotedTargetPath(tokens []lexer.Token, extraBound map[string]bool, fn func(funcName string, startIdx, endIdx int)) {
+	var localBound map[string]bool
+	boundLoaded := false
+	knownReceiver := func(name string) bool {
+		if isKnownReceiverName(name, extraBound) {
+			return true
+		}
+		if !boundLoaded {
+			localBound = boundNamesMap(tokens)
+			boundLoaded = true
+		}
+		return isKnownReceiverName(name, localBound)
+	}
+
 	for i, token := range tokens {
 		if token.Type != lexer.TokenIdentifier {
 			continue
 		}
 		upper := strings.ToUpper(token.Text)
-		if (upper != "EXECFUNCTION" && upper != "DOPROC") || isMemberName(tokens, i) {
+		isDispatch := upper == "EXECFUNCTION" || upper == "DOPROC"
+		isTarget := upper == "RUNDS" || upper == "CREATEUDOBJECT"
+		if (!isDispatch && !isTarget) || isMemberName(tokens, i) {
 			continue
 		}
-		j := i + 1
-		for j < len(tokens) && (tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment) {
-			j++
-		}
-		if j >= len(tokens) || tokens[j].Text != "(" {
+		if IsDotGluedName(tokens, i) {
 			continue
 		}
-		j++
-		for j < len(tokens) && (tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment) {
-			j++
-		}
-		if j+1 >= len(tokens) || tokens[j].Type != lexer.TokenIdentifier ||
-			tokens[j+1].Type != lexer.TokenUnknown || !strings.HasPrefix(tokens[j+1].Text, ".") {
+		openIdx := nextSignificantTokenIndex(tokens, i+1)
+		if openIdx < 0 || tokens[openIdx].Type != lexer.TokenPunctuation || tokens[openIdx].Text != "(" {
 			continue
 		}
-		for k := j; k <= unquotedPathEnd(tokens, j+1); k++ {
+		j := nextSignificantTokenIndex(tokens, openIdx+1)
+		if j < 0 || tokens[j].Type != lexer.TokenIdentifier {
+			continue
+		}
+		k := j + 1
+		if k >= len(tokens) || tokens[j].Offset+len(tokens[j].Text) != tokens[k].Offset ||
+			tokens[k].Type != lexer.TokenUnknown || !validDotSegment(tokens[k].Text) {
+			continue
+		}
+		last := unquotedPathEnd(tokens, k)
+		if last < 0 {
+			continue
+		}
+		var fullPath strings.Builder
+		for idx := j; idx <= last; idx++ {
+			fullPath.WriteString(tokens[idx].Text)
+		}
+		if knownReceiver(tokens[j].Text) || knownReceiver(fullPath.String()) {
+			continue
+		}
+		if isTarget {
+			after := nextSignificantTokenIndex(tokens, last+1)
+			if after < 0 || tokens[after].Type != lexer.TokenPunctuation || (tokens[after].Text != "," && tokens[after].Text != ")") {
+				continue
+			}
+		}
+		fn(token.Text, j, last)
+	}
+}
+
+// unquotedPathTokens marks the tokens of every unquoted ExecFunction /
+// DoProc / RunDS / CreateUdObject namespace path (execfunction_missing_quotes),
+// so other rules leave its segments to that finding — `Billing` and `Rate` in
+// `ExecFunction(Billing.Tax.Rate)` are not undeclared variables or dot property
+// accesses (issue #328).
+func unquotedPathTokens(tokens []lexer.Token) map[int]bool {
+	return unquotedPathTokensWithBound(tokens, nil)
+}
+
+func unquotedPathTokensWithBound(tokens []lexer.Token, extraBound map[string]bool) map[int]bool {
+	marked := map[int]bool{}
+	forEachUnquotedTargetPath(tokens, extraBound, func(_ string, startIdx, endIdx int) {
+		for k := startIdx; k <= endIdx; k++ {
 			marked[k] = true
 		}
-	}
+	})
 	return marked
 }
 
-// checkMissingQuotesInExecFunction detects ExecFunction(Module.Proc, ...) patterns
-// where the namespace path is not quoted.
+// checkMissingQuotesInExecFunction detects unquoted dotted namespace paths
+// in ExecFunction, DoProc, RunDS, and CreateUdObject calls.
 // Related to Gotcha #8 (dot notation).
 func checkMissingQuotesInExecFunction(tokens []lexer.Token) []Diagnostic {
+	return checkMissingQuotesInExecFunctionWithBound(tokens, nil)
+}
+
+func checkMissingQuotesInExecFunctionWithBound(tokens []lexer.Token, extraBound map[string]bool) []Diagnostic {
 	var diagnostics []Diagnostic
-
-	for i, token := range tokens {
-		if token.Type != lexer.TokenIdentifier {
-			continue
-		}
-
-		// Check if this is ExecFunction or DoProc
-		upper := strings.ToUpper(token.Text)
-		if (upper != "EXECFUNCTION" && upper != "DOPROC") || isMemberName(tokens, i) {
-			continue
-		}
-
-		funcName := token.Text
-
-		// Look ahead for '(' then check first argument
-		inCall := false
-		for j := i + 1; j < len(tokens); j++ {
-			t := tokens[j]
-
-			if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
-				continue
-			}
-
-			if t.Type == lexer.TokenPunctuation && t.Text == "(" {
-				inCall = true
-				continue
-			}
-
-			if inCall {
-				// First non-whitespace token after '(' should be the first argument
-				// If it's an identifier followed by TokenUnknown starting with '.', that's the error
-				if t.Type == lexer.TokenIdentifier {
-					// Look ahead for .identifier pattern (TokenUnknown)
-					for k := j + 1; k < len(tokens); k++ {
-						if tokens[k].Type == lexer.TokenWhitespace || tokens[k].Type == lexer.TokenComment {
-							continue
-						}
-						if tokens[k].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[k].Text, ".") {
-							// Found identifier.something pattern without quotes.
-							// The range runs to the path's last segment
-							// (`Billing.Tax.Rate`, issue #328).
-							last := unquotedPathEnd(tokens, k)
-							diagnostics = append(diagnostics, Diagnostic{
-								Severity: SeverityError,
-								Range: Range{
-									Start: Position{Line: t.Line - 1, Character: t.Column - 1},
-									End:   Position{Line: tokens[last].Line - 1, Character: tokens[last].Column - 1 + tokens[last].RuneLen()},
-								},
-								Message: fmt.Sprintf("Namespace path must be quoted: %s(\"Module.Procedure\", ...) not %s(Module.Procedure, ...)", funcName, funcName),
-								Code:    CodeExecFunctionMissingQuotes,
-							})
-						}
-						break
-					}
-				}
-				break
-			}
-		}
-	}
-
+	forEachUnquotedTargetPath(tokens, extraBound, func(funcName string, startIdx, endIdx int) {
+		t := tokens[startIdx]
+		last := tokens[endIdx]
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range: Range{
+				Start: Position{Line: t.Line - 1, Character: t.Column - 1},
+				End:   Position{Line: last.Line - 1, Character: last.Column - 1 + last.RuneLen()},
+			},
+			Message: fmt.Sprintf("Namespace path must be quoted: %s(\"Module.Procedure\", ...) not %s(Module.Procedure, ...)", funcName, funcName),
+			Code:    CodeExecFunctionMissingQuotes,
+		})
+	})
 	return diagnostics
 }
 
@@ -2578,9 +2890,9 @@ func checkClassContextRules(tokens []lexer.Token, procedures []parser.ProcedureI
 	var diagnostics []Diagnostic
 
 	var classTokens []lexer.Token
-	inline := InlineCodeLines(tokens) // text, not code (the SSL runner)
+	inline := InlineBodyAt(tokens) // text, not code (the SSL runner)
 	for _, token := range tokens {
-		if token.Type == lexer.TokenKeyword && !inline(token.Line) &&
+		if token.Type == lexer.TokenKeyword && !inline(tokenToRange(token).Start) &&
 			strings.ToUpper(strings.TrimPrefix(token.Text, ":")) == "CLASS" {
 			classTokens = append(classTokens, token)
 		}
@@ -3049,10 +3361,10 @@ type classReferenceContext struct {
 func classReferenceContextOf(tokens []lexer.Token) classReferenceContext {
 	var ctx classReferenceContext
 	// An inline-code body is text the class reads, not code it compiles.
-	inline := InlineCodeLines(tokens)
+	inline := InlineBodyAt(tokens)
 	for i := range tokens {
 		token := &tokens[i]
-		if token.Type != lexer.TokenKeyword || inline(token.Line) {
+		if token.Type != lexer.TokenKeyword || inline(tokenToRange(*token).Start) {
 			continue
 		}
 
@@ -3537,6 +3849,11 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 			}
 
 			if _, isStart := blockPairs[normalized]; isStart {
+				// A nested :BEGININLINECODE inside an open :BEGININLINECODE body
+				// is stored text read by GetInlineCode(), not a nested block opener.
+				if normalized == "BEGININLINECODE" && slices.ContainsFunc(stack, func(s stackItem) bool { return s.keyword == "BEGININLINECODE" }) {
+					continue
+				}
 				// Procedures do not nest, in a procedure or in a block (the
 				// SSL runner: "Unsupported directive :PROCEDURE"); in an
 				// inline-code body one is text.
@@ -3606,25 +3923,32 @@ func checkUnclosedBlocks(tokens []lexer.Token) []Diagnostic {
 						found := false
 						for i := len(stack) - 1; i >= 0; i-- {
 							if slices.Contains(validStarts, stack[i].keyword) {
-								// Report missing closers for items above
-								for j := len(stack) - 1; j > i; j-- {
-									unclosed := stack[j]
-									expectedEnd := blockPairs[unclosed.keyword][0]
-									diagnostics = append(diagnostics, Diagnostic{
-										Severity: SeverityError,
-										Range:    tokenToRange(unclosed.token),
-										Message:  fmt.Sprintf("Unclosed ':%s' - expected ':%s'", unclosed.keyword, expectedEnd),
-										Code:     CodeUnclosedBlock,
-									})
+								// Report missing closers for items above, except inside
+								// :BEGININLINECODE bodies (which hold arbitrary stored text).
+								if stack[i].keyword != "BEGININLINECODE" {
+									for j := len(stack) - 1; j > i; j-- {
+										unclosed := stack[j]
+										expectedEnd := blockPairs[unclosed.keyword][0]
+										diagnostics = append(diagnostics, Diagnostic{
+											Severity: SeverityError,
+											Range:    tokenToRange(unclosed.token),
+											Message:  fmt.Sprintf("Unclosed ':%s' - expected ':%s'", unclosed.keyword, expectedEnd),
+											Code:     CodeUnclosedBlock,
+										})
+									}
 								}
 								stack = stack[:i]
 								found = true
 								break
 							}
+							if stack[i].keyword == "BEGININLINECODE" {
+								break
+							}
 						}
 
+						inInline := slices.ContainsFunc(stack, func(s stackItem) bool { return s.keyword == "BEGININLINECODE" })
 						switch {
-						case found || silent:
+						case found || silent || inInline:
 						case top.keyword == "PROCEDURE":
 							// Nothing is open inside the procedure, so the
 							// end keyword is stray, exactly as at top level
@@ -4284,6 +4608,12 @@ func checkBareLogicalOperators(tokens []lexer.Token) []Diagnostic {
 
 		// Member access (obj:And) is an identifier slot, never an operator.
 		if prev.Type == lexer.TokenPunctuation && prev.Text == ":" {
+			continue
+		}
+		// Unclosed `.AND`/`.OR`/`.NOT` after a dot-ended fragment (`o.p.NOT c`)
+		// is reported as unexpected_token by checkDotPropertyAccessWithBound;
+		// bare_logical_operator would rewrite `NOT` -> `..NOT.`.
+		if isUnclosedLogicalOpAt(tokens, i) {
 			continue
 		}
 
@@ -5745,69 +6075,165 @@ func checkNotPreferredOperators(tokens []lexer.Token) []Diagnostic {
 	return diagnostics
 }
 
-// checkScientificNotation detects numbers immediately followed by an identifier
-// starting with 'e' or 'E', which suggests the user intended scientific notation
-// but omitted the required decimal point (e.g., 7e2 should be 7.0e2).
+type scientificMatch struct {
+	orig                string
+	suggested           string
+	endIdx              int
+	missingLeadingDigit bool
+}
+
+func allASCIIDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// scientificNotationMatch reports whether tokens[i] starts a malformed
+// scientific-notation literal (missing decimal point like `7e2` / `9E+1` or
+// missing leading digit like `.5e1` / `.5e-2`). Trailing non-digit characters
+// (`1e0AND`, `.5evil`) or a bare exponent letter without digits (`2e;`,
+// `9E+nVar`) do not match and stay with unexpected_token.
+func scientificNotationMatch(tokens []lexer.Token, i int) (scientificMatch, bool) {
+	if i < 0 || i+1 >= len(tokens) || tokens[i].Type != lexer.TokenNumber {
+		return scientificMatch{}, false
+	}
+	numTok := tokens[i]
+	// Reject a number glued directly after an identifier, dot-member/unknown
+	// fragment, another number, literal, keyword, or closing punctuation
+	// (`o.v2e3`, `o.v2e+3`, `a[1].v2e3`, `foo.5e1`, `ExecFunction(Orders.V2e3)`).
+	if i > 0 && tokens[i-1].Offset+tokens[i-1].RuneLen() == numTok.Offset {
+		switch prev := tokens[i-1]; prev.Type {
+		case lexer.TokenUnknown, lexer.TokenIdentifier, lexer.TokenNumber, lexer.TokenString, lexer.TokenKeyword, lexer.TokenCodeBlock:
+			return scientificMatch{}, false
+		case lexer.TokenOperator:
+			if prev.Text == "++" || prev.Text == "--" {
+				return scientificMatch{}, false
+			}
+		case lexer.TokenPunctuation:
+			if prev.Text == ")" || prev.Text == "]" || prev.Text == "}" || prev.Text == ":" {
+				return scientificMatch{}, false
+			}
+		}
+	}
+	// Reject `1e2` inside a broken double-exponent literal like `9E+1e2` where
+	// tokens[i] is glued directly after `<num>E+`/`<num>e-`.
+	if i >= 3 &&
+		tokens[i-1].Type == lexer.TokenOperator && (tokens[i-1].Text == "+" || tokens[i-1].Text == "-") &&
+		tokens[i-1].Offset+len(tokens[i-1].Text) == numTok.Offset &&
+		tokens[i-2].Type == lexer.TokenIdentifier && (tokens[i-2].Text == "e" || tokens[i-2].Text == "E") &&
+		tokens[i-2].Offset+len(tokens[i-2].Text) == tokens[i-1].Offset &&
+		tokens[i-3].Type == lexer.TokenNumber &&
+		tokens[i-3].Offset+len(tokens[i-3].Text) == tokens[i-2].Offset {
+		return scientificMatch{}, false
+	}
+	expTok := tokens[i+1]
+	if expTok.Type != lexer.TokenIdentifier || numTok.Offset+len(numTok.Text) != expTok.Offset {
+		return scientificMatch{}, false
+	}
+	if len(expTok.Text) == 0 || (expTok.Text[0] != 'e' && expTok.Text[0] != 'E') {
+		return scientificMatch{}, false
+	}
+	num := numTok.Text
+	var prefix string
+	missingLeadingDigit := false
+	switch {
+	case !strings.Contains(num, "."):
+		prefix = num + ".0"
+	case strings.HasPrefix(num, "."):
+		prefix = "0" + num
+		missingLeadingDigit = true
+	default:
+		return scientificMatch{}, false
+	}
+
+	hasGluedTrailingGarbage := func(endIdx int) bool {
+		if endIdx+1 >= len(tokens) {
+			return false
+		}
+		endTok := tokens[endIdx]
+		afterTok := tokens[endIdx+1]
+		if endTok.Offset+len(endTok.Text) != afterTok.Offset {
+			return false
+		}
+		if afterTok.Type == lexer.TokenString ||
+			afterTok.Type == lexer.TokenCodeBlock ||
+			afterTok.Type == lexer.TokenKeyword ||
+			afterTok.Type == lexer.TokenUnknown ||
+			(afterTok.Type == lexer.TokenOperator && (afterTok.Text == "!" || afterTok.Text == "++" || afterTok.Text == "--" || assignmentOperators[afterTok.Text])) ||
+			(afterTok.Type == lexer.TokenPunctuation && (afterTok.Text == "(" || afterTok.Text == "{" || afterTok.Text == "[" || afterTok.Text == ":")) {
+			return true
+		}
+		return afterTok.Type == lexer.TokenIdentifier ||
+			afterTok.Type == lexer.TokenNumber ||
+			strings.HasPrefix(afterTok.Text, ".")
+	}
+
+	// Shape A: `7e2`, `.5e1` (exponent identifier is strictly `e<digits>`).
+	if len(expTok.Text) >= 2 && allASCIIDigits(expTok.Text[1:]) {
+		if hasGluedTrailingGarbage(i + 1) {
+			return scientificMatch{}, false
+		}
+		return scientificMatch{
+			orig:                num + expTok.Text,
+			suggested:           prefix + expTok.Text,
+			endIdx:              i + 1,
+			missingLeadingDigit: missingLeadingDigit,
+		}, true
+	}
+
+	// Shape B: `9E+1`, `1e-3`, `.5e-2` (bare `e`/`E` glued to `+`/`-` glued to integer digits).
+	if len(expTok.Text) == 1 && i+3 < len(tokens) {
+		signTok := tokens[i+2]
+		digitsTok := tokens[i+3]
+		if signTok.Type == lexer.TokenOperator && (signTok.Text == "+" || signTok.Text == "-") &&
+			expTok.Offset+len(expTok.Text) == signTok.Offset &&
+			digitsTok.Type == lexer.TokenNumber && signTok.Offset+len(signTok.Text) == digitsTok.Offset &&
+			allASCIIDigits(digitsTok.Text) {
+			if hasGluedTrailingGarbage(i + 3) {
+				return scientificMatch{}, false
+			}
+			tail := expTok.Text + signTok.Text + digitsTok.Text
+			return scientificMatch{
+				orig:                num + tail,
+				suggested:           prefix + tail,
+				endIdx:              i + 3,
+				missingLeadingDigit: missingLeadingDigit,
+			}, true
+		}
+	}
+
+	return scientificMatch{}, false
+}
+
+// checkScientificNotation detects numbers immediately followed by an exponent
+// that omits the required decimal point or leading digit (e.g., 7e2 -> 7.0e2,
+// 9E+1 -> 9.0E+1, .5e1 -> 0.5e1).
 func checkScientificNotation(tokens []lexer.Token) []Diagnostic {
 	var diagnostics []Diagnostic
 
 	for i := 0; i < len(tokens)-1; i++ {
-		if tokens[i].Type != lexer.TokenNumber {
+		m, ok := scientificNotationMatch(tokens, i)
+		if !ok {
 			continue
 		}
-		num := tokens[i].Text
-
-		next := tokens[i+1]
-		if next.Type != lexer.TokenIdentifier {
-			continue
+		var msg string
+		if m.missingLeadingDigit {
+			msg = fmt.Sprintf("SSL scientific notation requires a digit before the decimal point: use '%s' instead of '%s'", m.suggested, m.orig)
+		} else {
+			msg = fmt.Sprintf("SSL scientific notation requires a decimal point: use '%s' instead of '%s'", m.suggested, m.orig)
 		}
-		upper := strings.ToUpper(next.Text)
-
-		// Case 1: number WITHOUT decimal followed by eN, e-N, e+N identifier
-		// e.g., 7e2 -> tokens: "7" + "e2"; 1e-3 -> tokens: "1" + "e" + "-" + "3"
-		if !strings.Contains(num, ".") {
-			if len(upper) >= 2 && upper[0] == 'E' && (upper[1] >= '0' && upper[1] <= '9' || upper[1] == '+' || upper[1] == '-') {
-				// The exponent sign, if any, is kept: either sign is valid
-				// SSL (issue #246); only the decimal point is missing.
-				suggested := next.Text
-				diagnostics = append(diagnostics, Diagnostic{
-					Severity: SeverityError,
-					Range:    tokenToRange(tokens[i]),
-					Message:  fmt.Sprintf("SSL scientific notation requires a decimal point: use '%s.0%s' instead of '%s%s'", num, suggested, num, next.Text),
-					Code:     CodeScientificNotation,
-				})
-			}
-			// Case 1b: 9E+1 -> tokens: "9" + "E" (single char) + "+" + "1"
-			if upper == "E" && i+2 < len(tokens) {
-				afterE := tokens[i+2]
-				if afterE.Type == lexer.TokenOperator && (afterE.Text == "+" || afterE.Text == "-") {
-					// Either exponent sign is valid SSL and kept (issue
-					// #246); only the decimal point is missing.
-					suggestedSign := afterE.Text
-					suggestedExp := "..."
-					if i+3 < len(tokens) && tokens[i+3].Type == lexer.TokenNumber {
-						suggestedExp = tokens[i+3].Text
-					}
-					diagnostics = append(diagnostics, Diagnostic{
-						Severity: SeverityError,
-						Range:    tokenToRange(tokens[i]),
-						Message:  fmt.Sprintf("SSL scientific notation requires a decimal point: use '%s.0%s%s%s' instead of '%s%s%s...'", num, next.Text, suggestedSign, suggestedExp, num, next.Text, afterE.Text),
-						Code:     CodeScientificNotation,
-					})
-				}
-			}
-		}
-
-		// Case 2: number WITH decimal but no digit before decimal (e.g., .5e1)
-		// The lexer produces ".5" as a number token followed by "e1" identifier
-		if strings.HasPrefix(num, ".") && upper[0] == 'E' {
-			diagnostics = append(diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Range:    tokenToRange(tokens[i]),
-				Message:  fmt.Sprintf("SSL scientific notation requires a digit before the decimal point: use '0%s%s' instead of '%s%s'", num, next.Text, num, next.Text),
-				Code:     CodeScientificNotation,
-			})
-		}
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range:    tokenToRange(tokens[i]),
+			Message:  msg,
+			Code:     CodeScientificNotation,
+		})
 	}
 
 	return diagnostics
@@ -6059,6 +6485,9 @@ func checkBranchTargetLabels(tokens []lexer.Token) []Diagnostic {
 		if token.Type != lexer.TokenIdentifier || !strings.EqualFold(token.Text, "Branch") || isMemberName(tokens, i) {
 			continue
 		}
+		if IsDotGluedName(tokens, i) {
+			continue
+		}
 
 		openParenIdx := nextSignificantTokenIndex(tokens, i+1)
 		if openParenIdx < 0 || tokens[openParenIdx].Type != lexer.TokenPunctuation || tokens[openParenIdx].Text != "(" {
@@ -6156,16 +6585,16 @@ func labelsInScope(tokens []lexer.Token, idx int) (map[string]bool, bool) {
 	// An inline-code body is text the compiler sets apart, not code of the
 	// script: a label in it is none Branch() reaches (the SSL runner: "Bad
 	// label content").
-	var inline func(line int) bool
+	var inline func(Position) bool
 	for j := 0; j < len(tokens); j++ {
 		t := tokens[j]
 		if t.Type != lexer.TokenKeyword || !inScope(j) {
 			continue
 		}
 		if inline == nil {
-			inline = InlineCodeLines(tokens)
+			inline = InlineBodyAt(tokens)
 		}
-		if inline(t.Line) {
+		if inline(tokenToRange(t).Start) {
 			continue
 		}
 		name := strings.TrimPrefix(t.Text, ":")
@@ -7035,6 +7464,9 @@ func checkGlobalAssignment(tokens []lexer.Token, declared []parser.VariableInfo,
 			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
 			continue
 		}
+		if IsDotGluedName(tokens, i) {
+			continue
+		}
 
 		// Declared in this file — the author's own variable, or the
 		// initializer script that creates the global (issue #169).
@@ -7107,10 +7539,16 @@ func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, in
 	pathTokens := unquotedPathTokens(tokens)
 	var uses []int
 
-	// Build set of declared variables from the token stream
+	// Build set of declared variables from the token stream, ignoring stored
+	// text inside :BEGININLINECODE bodies so inline declarations never hide
+	// undeclared variables in real code.
 	declaredVars := make(map[string]bool)
+	inline := InlineBodyAt(tokens)
 	variables := p.ExtractVariables()
 	for _, v := range variables {
+		if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
+			continue
+		}
 		declaredVars[strings.ToUpper(v.Name)] = true
 	}
 
@@ -7150,8 +7588,8 @@ func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, in
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 
-		// Skip whitespace and comments
-		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment {
+		// Skip whitespace, comments, and stored text inside :BEGININLINECODE bodies
+		if token.Type == lexer.TokenWhitespace || token.Type == lexer.TokenComment || inline(tokenToRange(token).Start) {
 			continue
 		}
 
@@ -7199,7 +7637,7 @@ func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, in
 		if upperName == "AND" || upperName == "OR" || upperName == "NOT" {
 			continue
 		}
-		if i > 0 && tokens[i-1].Type == lexer.TokenNumber && (token.Text[0] == 'e' || token.Text[0] == 'E') {
+		if _, ok := scientificNotationMatch(tokens, i-1); ok {
 			continue
 		}
 		if pathTokens[i] {
@@ -7311,14 +7749,15 @@ func buildBuiltinSet() map[string]bool {
 func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Parser) []Diagnostic {
 	var diagnostics []Diagnostic
 
-	// Extract all declared variables
-	variables := p.ExtractVariables()
+	// Extract all declared variables (ignoring stored text inside :BEGININLINECODE).
+	variables := nonInlineVariables(tokens, p.ExtractVariables())
 	if len(variables) == 0 {
 		return diagnostics
 	}
 
 	// Extract procedures for scope awareness
 	procedures := p.ExtractProcedures(ast)
+	spans := buildProcSpans(tokens, procedures)
 	isClass := IsClassFile(tokens)
 
 	uses := variableUses(tokens)
@@ -7326,10 +7765,10 @@ func checkUnusedVariables(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 		// A class-level :DECLARE is a field — part of the class's public
 		// interface, read by callers in other files this check cannot see
 		// (issue #328).
-		if isClass && parser.FindProcedureAtLine(procedures, v.Line) == nil {
+		if isClass && findProcAtPos(spans, procedures, v.Line, v.Column) == nil {
 			continue
 		}
-		if !isVariableUsed(uses, v, procedures) {
+		if !isVariableUsed(uses, v, procedures, spans) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Severity: SeverityHint,
 				Range: Range{
@@ -7359,7 +7798,11 @@ type nameUse struct {
 // parameters, nor a name one of them hides.
 func variableUses(tokens []lexer.Token) map[string][]nameUse {
 	uses := make(map[string][]nameUse)
+	inline := InlineBodyAt(tokens)
 	for _, token := range tokens {
+		if inline(tokenToRange(token).Start) {
+			continue
+		}
 		at := nameUse{token.Line, token.Column}
 		switch token.Type {
 		case lexer.TokenIdentifier:
@@ -7385,21 +7828,33 @@ func variableUses(tokens []lexer.Token) map[string][]nameUse {
 
 // isVariableUsed reports whether the code names v anywhere but in its own
 // declaration. A local or a parameter is looked for in its procedure only.
-func isVariableUsed(uses map[string][]nameUse, v parser.VariableInfo, procedures []parser.ProcedureInfo) bool {
+func isVariableUsed(uses map[string][]nameUse, v parser.VariableInfo, procedures []parser.ProcedureInfo, spans []procSpan) bool {
 	named := uses[strings.ToUpper(v.Name)]
 	last := math.MaxInt
+	var declSpan *procSpan
 	if v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParameter {
-		for _, proc := range procedures {
-			if v.Line >= proc.StartLine && v.Line <= proc.EndLine {
-				first := sort.Search(len(named), func(i int) bool { return named[i].line >= proc.StartLine })
-				named, last = named[first:], proc.EndLine
-				break
+		if len(spans) > 0 {
+			if sp := findProcSpan(spans, v.Line, v.Column); sp != nil {
+				declSpan = sp
+				first := sort.Search(len(named), func(i int) bool { return named[i].line >= sp.startLine })
+				named, last = named[first:], sp.endLine
+			}
+		} else {
+			for _, proc := range procedures {
+				if v.Line >= proc.StartLine && v.Line <= proc.EndLine {
+					first := sort.Search(len(named), func(i int) bool { return named[i].line >= proc.StartLine })
+					named, last = named[first:], proc.EndLine
+					break
+				}
 			}
 		}
 	}
 	for _, use := range named {
 		if use.line > last {
 			return false
+		}
+		if declSpan != nil && !procSpanContains(*declSpan, use.line, use.column) {
+			continue
 		}
 		if use.line != v.Line || use.column != v.Column {
 			return true
@@ -8305,6 +8760,9 @@ func builderFindings(text string, tokens []lexer.Token, stmts [][]parametersEntr
 		} else if c, ok := quoteInAComment(tokens, utf8.RuneCountInString(text[:b.at]), utf8.RuneCountInString(text[:b.items[len(b.items)-1][1]])); ok {
 			diagnostics = append(diagnostics, required(tokenToRange(c),
 				"The data source builder counts the quotes in this comment: it pairs this one with the next quote of the list, a string's, and ends ':PARAMETERS' at a ';' in that string, which SSL does not: the data source fails when it runs. Move the comment after the statement's ';'"))
+		} else if s, ok := builderStringCut(text, tokens, b.items); ok {
+			diagnostics = append(diagnostics, required(tokenToRange(s),
+				"The data source builder does not nest bracket strings and ends this string at its first ']', splitting ':PARAMETERS' inside the SSL string literal: the data source fails when it runs. Use another quote style or avoid nested brackets containing ',' or ';'"))
 		} else if u, ok := builderItemUnread(text, tokens, b.items); ok {
 			diagnostics = append(diagnostics, required(tokenToRange(u),
 				fmt.Sprintf("The data source builder writes each parameter as ':DEFAULT name, value;', a name and one expression, and '%s' here is neither: the data source fails when it runs (a ',' may be missing between two parameters)", u.Text)))
@@ -8350,6 +8808,24 @@ func builderItemUnread(text string, tokens []lexer.Token, items [][2]int) (lexer
 		// (the SSL runner: RunDS gives 100).
 		if se := parser.ExtractValueExpressions(tokens[value : closer+1]); len(se) == 1 && se[0].Unexpected >= 0 && value+se[0].Unexpected <= closer && !gluedExponent(tokens, value+se[0].Unexpected) {
 			return tokens[value+se[0].Unexpected], true
+		}
+	}
+	return lexer.Token{}, false
+}
+
+// builderStringCut reports when the data source builder split an item (at a
+// ',' or ';') strictly inside an SSL string token — e.g. a nested bracket
+// string `[a [y]; b]` where the builder ends the string at the first ']'.
+func builderStringCut(text string, tokens []lexer.Token, items [][2]int) (lexer.Token, bool) {
+	for _, item := range items {
+		end := utf8.RuneCountInString(text[:item[1]])
+		for _, t := range tokens {
+			if t.Offset >= end {
+				break
+			}
+			if t.Type == lexer.TokenString && t.Offset < end && end < t.Offset+t.RuneLen() {
+				return t, true
+			}
 		}
 	}
 	return lexer.Token{}, false
@@ -8710,6 +9186,9 @@ func checkSQLConcatenationInjection(tokens []lexer.Token, calls []parser.CallSit
 
 	for _, call := range calls {
 		if call.Qualified() || !constants.IsSQLFunction(call.Name) {
+			continue
+		}
+		if call.Call != nil && IsDotGluedName(tokens, call.Call.Start) {
 			continue
 		}
 		args := call.EffectiveArgs()
@@ -9246,6 +9725,9 @@ func checkRunSQLNonDML(tokens []lexer.Token, calls []parser.CallSite) []Diagnost
 		if site.Qualified() || !strings.EqualFold(site.Name, "RunSQL") || len(site.Args) == 0 {
 			continue
 		}
+		if site.Call != nil && IsDotGluedName(tokens, site.Call.Start) {
+			continue
+		}
 		arg := site.Args[0]
 		// The leftmost operand of the argument holds the statement's
 		// leading keyword; only a string literal there is provable.
@@ -9731,26 +10213,59 @@ func declaresHere(tokens []lexer.Token, k int) bool {
 
 // dottedNameFrom returns, lower-cased, the name with dots written from
 // tokens[i], a name, on (`x.y`, `o.p.q`), and the index after it; "" when
-// no dot follows it.
+// no dot follows it. Stops before a glued or unclosed logical operator word
+// (`o.p.q.r.AND.c`, `o.p.q.r.AND c`).
 func dottedNameFrom(tokens []lexer.Token, i int) (string, int) {
+	return dottedNameFromOpt(tokens, i, true)
+}
+
+func dottedNameFromOpt(tokens []lexer.Token, i int, stopUnclosed bool) (string, int) {
 	name := tokens[i].Text
 	j := i + 1
+	stoppedAtLogicalOp := false
 scan:
 	for ; j < len(tokens); j++ {
 		t := tokens[j]
+		if isGluedLogicalWord(tokens, j) {
+			stoppedAtLogicalOp = true
+			break scan
+		}
+		if stopUnclosed && isUnclosedLogicalOpAt(tokens, j) {
+			stoppedAtLogicalOp = true
+			break scan
+		}
 		switch {
-		case t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") && !strings.HasSuffix(name, "."):
+		case t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") && !strings.HasSuffix(name, ".") &&
+			tokens[j-1].Line == t.Line && tokens[j-1].Column+tokens[j-1].RuneLen() == t.Column:
 			part := strings.TrimRightFunc(t.Text, func(r rune) bool { return r != '.' && !isIdentifierChar(byte(r)) })
 			name += part
 			if part != t.Text {
 				j++
 				break scan
 			}
-		case t.Type == lexer.TokenIdentifier && strings.HasSuffix(name, "."):
+		case t.Type == lexer.TokenIdentifier && strings.HasSuffix(name, ".") &&
+			tokens[j-1].Line == t.Line && tokens[j-1].Column+tokens[j-1].RuneLen() == t.Column:
+			name += t.Text
+		case t.Type == lexer.TokenIdentifier && !strings.HasSuffix(name, ".") && strings.Contains(name, ".") &&
+			(tokens[j-1].Type == lexer.TokenUnknown || tokens[j-1].Type == lexer.TokenNumber) &&
+			tokens[j-1].Offset+tokens[j-1].RuneLen() == t.Offset:
+			name += t.Text
+		case t.Type == lexer.TokenNumber && !strings.ContainsAny(t.Text, ".eE") &&
+			strings.Contains(name, ".") && !strings.HasSuffix(name, ".") &&
+			tokens[j-1].Offset+tokens[j-1].RuneLen() == t.Offset:
 			name += t.Text
 		default:
 			break scan
 		}
+	}
+	if stoppedAtLogicalOp {
+		name = strings.TrimSuffix(name, ".")
+	}
+	if !stoppedAtLogicalOp && j < len(tokens) &&
+		tokens[j-1].Line == tokens[j].Line && tokens[j-1].Column+tokens[j-1].RuneLen() == tokens[j].Column &&
+		(tokens[j].Type == lexer.TokenNumber ||
+			(tokens[j].Type == lexer.TokenKeyword && (strings.EqualFold(tokens[j].Text, ".T.") || strings.EqualFold(tokens[j].Text, ".F.")))) {
+		return "", j
 	}
 	if !strings.Contains(name, ".") || strings.HasSuffix(name, ".") {
 		return "", j
@@ -9762,14 +10277,22 @@ scan:
 // part of, from the name it starts with.
 func dottedNameAround(tokens []lexer.Token, i int) string {
 	k := i - 1
-	for k > 0 && (tokens[k].Type == lexer.TokenIdentifier && strings.HasSuffix(tokens[k-1].Text, ".") ||
-		tokens[k].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[k].Text, ".")) {
+	for k > 0 && (tokens[k].Type == lexer.TokenIdentifier && tokens[k-1].Type == lexer.TokenUnknown && strings.HasSuffix(tokens[k-1].Text, ".") ||
+		tokens[k].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[k].Text, ".") ||
+		((tokens[k].Type == lexer.TokenNumber && !strings.ContainsAny(tokens[k].Text, ".eE")) ||
+			(tokens[k].Type == lexer.TokenIdentifier && (tokens[k-1].Type == lexer.TokenUnknown || tokens[k-1].Type == lexer.TokenNumber))) &&
+			(tokens[k-1].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[k-1].Text, ".") ||
+				tokens[k-1].Type == lexer.TokenNumber && !strings.ContainsAny(tokens[k-1].Text, ".eE")) &&
+			tokens[k-1].Offset+tokens[k-1].RuneLen() == tokens[k].Offset) {
 		k--
 	}
 	if k < 0 || tokens[k].Type != lexer.TokenIdentifier {
 		return ""
 	}
-	name, _ := dottedNameFrom(tokens, k)
+	name, end := dottedNameFrom(tokens, k)
+	if i >= end {
+		return ""
+	}
 	return name
 }
 
@@ -9780,11 +10303,32 @@ func joinDeclaredDottedNames(tokens []lexer.Token) []lexer.Token {
 	if !slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") }) {
 		return nil
 	}
-	declared := declaredNamesOf(tokens)
+	return joinDottedNamesWith(tokens, declaredNamesOf(tokens))
+}
+
+func joinDottedNamesWith(tokens []lexer.Token, declared map[string]bool) []lexer.Token {
+	if len(declared) == 0 || !slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") }) {
+		return nil
+	}
 	var out []lexer.Token
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
 		if t.Type == lexer.TokenIdentifier {
+			if raw, rawEnd := dottedNameFromOpt(tokens, i, false); raw != "" && declared[raw] {
+				var text strings.Builder
+				for _, part := range tokens[i:rawEnd] {
+					text.WriteString(part.Text)
+				}
+				if strings.EqualFold(text.String(), raw) {
+					if out == nil {
+						out = append(make([]lexer.Token, 0, len(tokens)), tokens[:i]...)
+					}
+					t.Text = text.String()
+					out = append(out, t)
+					i = rawEnd - 1
+					continue
+				}
+			}
 			if name, end := dottedNameFrom(tokens, i); name != "" && declared[name] {
 				var text strings.Builder
 				for _, part := range tokens[i:end] {
@@ -9815,48 +10359,64 @@ func declaredNamesOf(tokens []lexer.Token) map[string]bool {
 	return declared
 }
 
-// namesBoundIn lists, lower-cased, the names tokens declare (:DECLARE,
-// :PARAMETERS, :PUBLIC, a code block's parameters) and those they assign
-// (`name :=`), a name with dots in it whole (`x.y`), code blocks within
-// included.
+// namesBoundIn lists, lower-cased, the host-code names tokens declare
+// (:DECLARE, :PARAMETERS, :PUBLIC) and those they assign (`name :=`), a name
+// with dots in it whole (`x.y`). :BEGININLINECODE bodies are excluded (D23),
+// and code-block parameters are scoped per block in checkCodeBlockBodies so
+// they never leak into host code or sibling blocks.
 func namesBoundIn(tokens []lexer.Token) (declared, assigned map[string]bool) {
 	declared, assigned = map[string]bool{}, map[string]bool{}
-	var walk func(tokens []lexer.Token, params int)
-	walk = func(tokens []lexer.Token, params int) {
-		declaring := false
-		for i := 0; i < len(tokens); i++ {
-			t := tokens[i]
-			switch {
-			case t.Type == lexer.TokenKeyword:
-				switch strings.ToUpper(t.Text) {
-				case ":DECLARE", ":PARAMETERS", ":PUBLIC":
-					declaring = true
-				}
-			case t.Text == ";":
-				declaring = false
-			case t.Type == lexer.TokenCodeBlock:
-				if block := readCodeBlock(t); block != nil {
-					walk(block.Tokens, block.header)
-				}
-			case t.Type == lexer.TokenIdentifier:
-				name, end := dottedNameFrom(tokens, i)
-				if name == "" {
-					name = strings.ToLower(t.Text)
-				}
-				next := end
-				for next < len(tokens) && tokens[next].Type == lexer.TokenWhitespace {
-					next++
-				}
-				switch {
-				case declaring || i < params:
-					declared[name] = true
-				case next < len(tokens) && tokens[next].Text == ":=":
-					assigned[name] = true
-				}
-				i = end - 1
+	inInlineBody := InlineBodyAt(tokens)
+	declaring := false
+	inDefaultExpr := false
+	defaultDepth := 0
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if inInlineBody(tokenToRange(t).Start) {
+			continue
+		}
+		switch {
+		case t.Type == lexer.TokenKeyword:
+			switch strings.ToUpper(t.Text) {
+			case ":DECLARE", ":PARAMETERS", ":PUBLIC":
+				declaring = true
+				inDefaultExpr = false
+				defaultDepth = 0
 			}
+		case t.Text == ";":
+			declaring = false
+			inDefaultExpr = false
+			defaultDepth = 0
+		case declaring && !inDefaultExpr && t.Text == ":=":
+			inDefaultExpr = true
+			defaultDepth = 0
+		case declaring && inDefaultExpr:
+			switch t.Text {
+			case "(", "[", "{":
+				defaultDepth++
+			case ")", "]", "}":
+				if defaultDepth > 0 {
+					defaultDepth--
+				}
+			case ",":
+				if defaultDepth == 0 {
+					inDefaultExpr = false
+				}
+			}
+		case t.Type == lexer.TokenIdentifier:
+			name, end := dottedNameFromOpt(tokens, i, !declaring)
+			if name == "" {
+				name = strings.ToLower(t.Text)
+			}
+			next := nextSignificantTokenIndex(tokens, end)
+			switch {
+			case declaring:
+				declared[name] = true
+			case !isMemberName(tokens, i) && next >= 0 && tokens[next].Text == ":=":
+				assigned[name] = true
+			}
+			i = end - 1
 		}
 	}
-	walk(tokens, 0)
 	return declared, assigned
 }

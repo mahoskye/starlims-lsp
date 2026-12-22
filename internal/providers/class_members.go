@@ -84,7 +84,7 @@ func ClassFieldDecls(procedures []parser.ProcedureInfo, variables []parser.Varia
 	var fields []ClassFieldDecl
 	seen := make(map[string]bool)
 	for _, v := range variables {
-		if v.Scope == parser.ScopeParameter || parser.FindProcedureAtLine(procedures, v.Line) != nil {
+		if v.Scope == parser.ScopeParameter || v.Scope == parser.ScopePublic || parser.FindProcedureAtLine(procedures, v.Line) != nil {
 			continue
 		}
 		key := strings.ToLower(v.Name)

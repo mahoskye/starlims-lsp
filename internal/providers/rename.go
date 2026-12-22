@@ -26,10 +26,42 @@ type PrepareRenameResult struct {
 	Placeholder string
 }
 
+// PrepareRenameDispatchTarget returns the last-segment rename range for a
+// dotted (2+ part) dispatch target string at 1-based (line, column), or nil.
+func PrepareRenameDispatchTarget(tokens []lexer.Token, line, column int) *PrepareRenameResult {
+	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
+		return nil
+	}
+	if dt := DispatchTargetAt(tokens, line, column); dt != nil && len(dt.Parts) >= 2 {
+		lastSeg := dt.Parts[len(dt.Parts)-1]
+		segStart := dt.Range.End.Character - utf8.RuneCountInString(lastSeg)
+		if column-1 >= segStart && column-1 <= dt.Range.End.Character {
+			return &PrepareRenameResult{
+				Range: Range{
+					Start: Position{Line: dt.Range.Start.Line, Character: segStart},
+					End:   Position{Line: dt.Range.Start.Line, Character: dt.Range.End.Character},
+				},
+				Placeholder: lastSeg,
+			}
+		}
+	}
+	return nil
+}
+
 // PrepareRename checks if a rename is valid at the given position.
 // Returns nil if renaming is not allowed at this position.
 func PrepareRename(text string, line, column int, uri string, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) *PrepareRenameResult {
 	tokens := lexText(text)
+	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
+		return nil
+	}
+
+	// Dotted procedure names (`:PROCEDURE A.B;` or same-file `DoProc("A.B")`)
+	// are not safely renameable: check before DispatchTargetAt so the last
+	// segment of `DoProc("A.B")` does not offer a rename that fails or corrupts.
+	if dottedProcedureAt(tokens, line, column, procedures) != nil {
+		return nil
+	}
 
 	// Dispatch-target last segment (issue #125): the procedure segment of a
 	// dotted DoProc/ExecFunction string is renameable — the server carries
@@ -53,6 +85,9 @@ func PrepareRename(text string, line, column int, uri string, procedures []parse
 
 	// Check if we're inside a string or comment
 	if cursorInText(tokens, line, column) {
+		return nil
+	}
+	if _, _, _, ok := dottedIdentifierAt(tokens, line, column); ok {
 		return nil
 	}
 
@@ -116,6 +151,15 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	// names are never renamed, and neither are the letters of a keyword,
 	// literal or operator token (issue #378), nor a class field.
 	tokens := lexText(text)
+	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
+		return nil
+	}
+	if dottedProcedureAt(tokens, line, column, procedures) != nil {
+		return nil
+	}
+	if _, _, _, ok := dottedIdentifierAt(tokens, line, column); ok {
+		return nil
+	}
 	if cursorInText(tokens, line, column) {
 		return nil
 	}
@@ -201,8 +245,13 @@ func RenameNameMayBeBuilt(text string, line, column int, newName string, procedu
 // name in lower case, may be one a lookup or a `?name?` placeholder of
 // the file builds where it runs (textBuiltMayHold).
 func (r referenceSet) lookupMayBuild(lower string) bool {
-	return symbolFamily(r.matches[0].role) == familyVariable &&
-		(BuildsText(r.tokens) && (BuiltTextWords(r.tokens)[lower] || StringsMayName(r.tokens, lower)) || markerMayBuild(r.tokens, lower))
+	if symbolFamily(r.matches[0].role) != familyVariable {
+		return false
+	}
+	if (BuildsText(r.tokens) || RunsPassedCode(r.tokens)) && r.fetchedInlineMayName(lower) {
+		return true
+	}
+	return (BuildsText(r.tokens) && (BuiltTextWords(r.tokens)[lower] || StringsMayName(r.tokens, lower)) || markerMayBuild(r.tokens, lower))
 }
 
 // RenameSplitsABinding says why renaming the variable at a 1-based
@@ -282,6 +331,24 @@ func RenameUnboundReads(text string, line, column int, procedures []parser.Proce
 // evaluated (the SSL runner: `Eval({|z| DoProc("P")}, 1)` before the
 // :DECLARE reads the caller's variable).
 func scriptCalls(tokens []lexer.Token, procedures []parser.ProcedureInfo, procs []string, before int) bool {
+	var fileTokens []lexer.Token
+	if procedures != nil {
+		fileTokens = tokens
+	}
+	return scriptCallsDepth(fileTokens, tokens, procedures, procs, before, 0, true)
+}
+
+func scriptCallsDepth(fileTokens, tokens []lexer.Token, procedures []parser.ProcedureInfo, procs []string, before int, depth int, skipInline bool) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	var inline func(Position) bool
+	if depth == 0 && skipInline {
+		inline = InlineBodyAt(tokens)
+	}
+	var ownFetches map[int]bool
+	var ownComputed bool
+	var seenChain map[int]bool
 	next := 0 // the first procedure that does not end before this token
 	for i, t := range tokens {
 		for next < len(procedures) && procedures[next].EndLine < t.Line {
@@ -290,9 +357,17 @@ func scriptCalls(tokens []lexer.Token, procedures []parser.ProcedureInfo, procs 
 		if next < len(procedures) && procedures[next].StartLine <= t.Line {
 			continue
 		}
+		if inline != nil && inline(tokenToRange(t).Start) {
+			continue
+		}
 		if t.Type == lexer.TokenCodeBlock {
 			if block := readCodeBlock(t); block != nil && scriptCalls(block.body(), nil, procs, 1<<30) {
 				return true
+			}
+			if fileTokens != nil {
+				if block := readCodeBlock(t); block != nil && scriptCallsBlockRefs(fileTokens, block.body(), procs, depth+1) {
+					return true
+				}
 			}
 			continue
 		}
@@ -305,10 +380,125 @@ func scriptCalls(tokens []lexer.Token, procedures []parser.ProcedureInfo, procs 
 			if slices.ContainsFunc(procs, func(p string) bool { return strings.EqualFold(p, lower) }) {
 				return true
 			}
+			if memberAt(tokens, i) || IsDotGluedName(tokens, i) {
+				continue
+			}
 			if lower == "doproc" || lower == "execfunction" || lower == "execudf" {
 				if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
-					if arg := nextSignificantToken(tokens, open+1); arg < 0 || tokens[arg].Type != lexer.TokenString {
+					arg := nextSignificantToken(tokens, open+1)
+					if arg < 0 || tokens[arg].Type != lexer.TokenString {
 						return true
+					}
+					nextTok := nextSignificantToken(tokens, arg+1)
+					if nextTok < 0 || (tokens[nextTok].Text != ")" && tokens[nextTok].Text != ",") {
+						return true
+					}
+				}
+			}
+			if lower == "limstype" || lower == "lcase" {
+				if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+					parts := callArguments(tokens, open)
+					args := []int{0}
+					if lower == "lcase" {
+						args = []int{1, 2}
+					}
+					for _, a := range args {
+						if a < len(parts) && len(parts[a]) > 0 && !isSingleStaticLiteral(parts[a]) {
+							return true
+						}
+					}
+				}
+			}
+			if at, ok := codeBuiltins[lower]; ok && len(procs) > 0 {
+				if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+					parts := callArguments(tokens, open)
+					if at < len(parts) && holdsName(parts[at]) && !isRegionOrInlineCall(parts[at]) {
+						return true
+					}
+				}
+			}
+			if lower == "getregion" || lower == "getregionex" || lower == "getinlinecode" {
+				if fileTokens != nil {
+					if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+						parts := callArguments(tokens, open)
+						want := ""
+						if len(parts) > 0 {
+							if name, ok := oneString(parts[0]); ok {
+								want = strings.ToLower(name)
+							}
+						}
+						if lower == "getinlinecode" {
+							matched := false
+							for _, blk := range allInlineBlocks(fileTokens) {
+								if want != "" && blk.name != want {
+									continue
+								}
+								matched = true
+								if scriptCallsDepth(fileTokens, blk.body, nil, procs, 1<<30, depth+1, false) {
+									return true
+								}
+								var sb strings.Builder
+								for _, u := range blk.body {
+									sb.WriteString(u.Text)
+								}
+								if raw := sb.String(); strings.Count(raw, "?") > 1 {
+									for _, m := range scanMarkers(raw, true, false) {
+										if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 && !m.built {
+											mToks := markerTokens(raw[m.start+1 : m.end-1])
+											if scriptCallsDepth(fileTokens, mToks, nil, procs, 1<<30, depth+1, false) {
+												return true
+											}
+										}
+									}
+								}
+							}
+							if len(procs) > 0 {
+								if want == "" || !matched {
+									return true
+								} else if depth > 0 {
+									// D24: nested GetInlineCode inside dynamic contexts is conservatively refused.
+									return true
+								}
+								if !ownComputed {
+									ownFetches = ownInlineFetches(fileTokens)
+									ownComputed = true
+								}
+								if !ownFetches[i] {
+									return true
+								}
+							}
+						} else {
+							matched := false
+							for ri, rt := range fileTokens {
+								if rt.Type != lexer.TokenRegionBody {
+									continue
+								}
+								regName := ""
+								if prev := previousSignificantTokenIndex(fileTokens, ri-1); prev >= 0 && fileTokens[prev].Text == ";" {
+									if nameIdx := previousSignificantTokenIndex(fileTokens, prev-1); nameIdx >= 0 && fileTokens[nameIdx].Type == lexer.TokenIdentifier {
+										regName = strings.ToLower(fileTokens[nameIdx].Text)
+									}
+								}
+								if want != "" && regName != want {
+									continue
+								}
+								matched = true
+								if strings.Count(rt.Text, "?") <= 1 {
+									continue
+								}
+								for _, m := range scanMarkers(rt.Text, true, false) {
+									if m.start >= 0 && m.end <= len(rt.Text) && m.end-m.start > 2 && !m.built {
+										mToks := markerTokens(rt.Text[m.start+1 : m.end-1])
+										if scriptCallsDepth(fileTokens, mToks, nil, procs, 1<<30, depth+1, false) {
+											return true
+										}
+									}
+								}
+							}
+							if len(procs) > 0 && (want == "" || !matched) {
+								return true
+							}
+						}
 					}
 				}
 			}
@@ -316,6 +506,194 @@ func scriptCalls(tokens []lexer.Token, procedures []parser.ProcedureInfo, procs 
 			for _, word := range strings.FieldsFunc(strings.ToLower(t.Text), func(r rune) bool { return !isIdentifierRune(r) }) {
 				if slices.ContainsFunc(procs, func(p string) bool { return strings.EqualFold(p, word) }) {
 					return true
+				}
+			}
+			if codeToks, ok := textCodeInnerTokens(tokens, i); ok && scriptCallsDepth(fileTokens, codeToks, nil, procs, 1<<30, depth+1, false) {
+				return true
+			}
+			if s, ok := closedStringContent(t); ok && strings.Count(s, "?") > 1 {
+				for _, m := range scanMarkers(s, true, false) {
+					if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && !m.built {
+						mToks := markerTokens(s[m.start+1 : m.end-1])
+						if scriptCallsDepth(fileTokens, mToks, nil, procs, 1<<30, depth+1, false) {
+							return true
+						}
+					}
+				}
+			}
+			if !seenChain[i] && strings.Contains(t.Text, "?") {
+				if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 {
+					for _, m := range scanMarkers(joined, true, false) {
+						if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 && !m.built {
+							mToks := markerTokens(joined[m.start+1 : m.end-1])
+							if scriptCallsDepth(fileTokens, mToks, nil, procs, 1<<30, depth+1, false) {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// isRegionOrInlineCall reports whether arg is a single GetRegion/GetRegionEx/GetInlineCode(...) call.
+func isRegionOrInlineCall(arg []lexer.Token) bool {
+	if len(arg) < 3 || arg[0].Type != lexer.TokenIdentifier {
+		return false
+	}
+	lower := strings.ToLower(arg[0].Text)
+	if lower != "getregion" && lower != "getregionex" && lower != "getinlinecode" {
+		return false
+	}
+	if arg[1].Text != "(" || arg[len(arg)-1].Text != ")" {
+		return false
+	}
+	depth := 0
+	for i := 1; i < len(arg); i++ {
+		switch arg[i].Text {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return i == len(arg)-1
+			}
+		}
+	}
+	return false
+}
+
+// hasClobberBefore reports whether tokens[:stopIdx] contains a completed call
+// that may run code, a property access, :INCLUDE, or :LABEL before stopIdx.
+func hasClobberBefore(tokens []lexer.Token, stopIdx int) bool {
+	var openCalls []int
+	for j := 0; j < stopIdx && j < len(tokens); j++ {
+		if len(openCalls) > 0 && slices.ContainsFunc(openCalls, func(end int) bool { return end < j }) {
+			return true
+		}
+		t := tokens[j]
+		switch {
+		case t.Type == lexer.TokenKeyword:
+			switch strings.ToUpper(t.Text) {
+			case ":INCLUDE", ":LABEL":
+				return true
+			}
+		case t.Type == lexer.TokenIdentifier:
+			if strings.EqualFold(t.Text, "GetInlineCode") && !followsMemberColon(tokens, j) && !IsDotGluedName(tokens, j) {
+				continue
+			}
+			open := nextSignificantToken(tokens, j+1)
+			switch {
+			case open >= 0 && tokens[open].Text == "(" && mayRunCode(tokens, j):
+				if closing := matchingClose(tokens, open); closing > 0 {
+					openCalls = append(openCalls, closing)
+				} else {
+					return true
+				}
+			case memberAt(tokens, j) && (open < 0 || tokens[open].Text != "("):
+				return true
+			}
+		}
+	}
+	return len(openCalls) > 0 && slices.ContainsFunc(openCalls, func(end int) bool { return end < stopIdx })
+}
+
+// scriptCallsBlockRefs scans a code block's body solely for GetRegion,
+// GetRegionEx, and GetInlineCode calls resolved against the enclosing
+// fileTokens (which scriptCalls(block.body(), nil, ...) cannot see).
+func scriptCallsBlockRefs(fileTokens, tokens []lexer.Token, procs []string, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	var seenChain map[int]bool
+	for i, t := range tokens {
+		switch t.Type {
+		case lexer.TokenCodeBlock:
+			if nested := readCodeBlock(t); nested != nil && scriptCallsBlockRefs(fileTokens, nested.body(), procs, depth+1) {
+				return true
+			}
+		case lexer.TokenIdentifier:
+			if memberAt(tokens, i) || IsDotGluedName(tokens, i) {
+				continue
+			}
+			lower := strings.ToLower(t.Text)
+			if lower != "getinlinecode" && lower != "getregion" && lower != "getregionex" {
+				continue
+			}
+			open := nextSignificantToken(tokens, i+1)
+			if open < 0 || tokens[open].Text != "(" {
+				continue
+			}
+			parts := callArguments(tokens, open)
+			want := ""
+			if len(parts) > 0 {
+				if name, ok := oneString(parts[0]); ok {
+					want = strings.ToLower(name)
+				}
+			}
+			if lower == "getinlinecode" {
+				if len(procs) > 0 {
+					// D24: GetInlineCode inside a code block is conservatively refused.
+					return true
+				}
+			} else {
+				matched := false
+				for ri, rt := range fileTokens {
+					if rt.Type != lexer.TokenRegionBody {
+						continue
+					}
+					regName := ""
+					if prev := previousSignificantTokenIndex(fileTokens, ri-1); prev >= 0 && fileTokens[prev].Text == ";" {
+						if nameIdx := previousSignificantTokenIndex(fileTokens, prev-1); nameIdx >= 0 && fileTokens[nameIdx].Type == lexer.TokenIdentifier {
+							regName = strings.ToLower(fileTokens[nameIdx].Text)
+						}
+					}
+					if want != "" && regName != want {
+						continue
+					}
+					matched = true
+					if strings.Count(rt.Text, "?") <= 1 {
+						continue
+					}
+					for _, m := range scanMarkers(rt.Text, true, false) {
+						if m.start >= 0 && m.end <= len(rt.Text) && m.end-m.start > 2 && !m.built {
+							mToks := markerTokens(rt.Text[m.start+1 : m.end-1])
+							if scriptCallsDepth(fileTokens, mToks, nil, procs, 1<<30, depth+1, false) {
+								return true
+							}
+						}
+					}
+				}
+				if len(procs) > 0 && (want == "" || !matched) {
+					return true
+				}
+			}
+		case lexer.TokenString:
+			if innerToks, ok := textCodeInnerTokens(tokens, i); ok && scriptCallsBlockRefs(fileTokens, innerToks, procs, depth+1) {
+				return true
+			}
+			if txt, ok := closedStringContent(t); ok && strings.Count(txt, "?") > 1 {
+				for _, m := range scanMarkers(txt, true, false) {
+					if m.start >= 0 && m.end <= len(txt) && m.end-m.start > 2 && !m.built {
+						mToks := markerTokens(txt[m.start+1 : m.end-1])
+						if scriptCallsBlockRefs(fileTokens, mToks, procs, depth+1) {
+							return true
+						}
+					}
+				}
+			}
+			if !seenChain[i] && strings.Contains(t.Text, "?") {
+				if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 {
+					for _, m := range scanMarkers(joined, true, false) {
+						if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 && !m.built {
+							mToks := markerTokens(joined[m.start+1 : m.end-1])
+							if scriptCallsBlockRefs(fileTokens, mToks, procs, depth+1) {
+								return true
+							}
+						}
+					}
 				}
 			}
 		}
@@ -399,7 +777,7 @@ func (r referenceSet) sides() *bindingSides {
 	}
 	seen := map[int]bool{}
 	for _, o := range r.all {
-		if o.lower != name || o.binding != 0 || symbolFamily(o.role) != familyVariable {
+		if o.inInline || o.lower != name || o.binding != 0 || symbolFamily(o.role) != familyVariable {
 			continue
 		}
 		at, s := o.Range.Start.Line+1, 0
@@ -508,6 +886,9 @@ func (r referenceSet) inlineBodyReadAsText() bool {
 // into the list, and GetInlineCode then fills the body's word in (the SSL
 // runner: "x 1 nA" before renaming `nX` to `nA`, "x 1 1" after).
 func (r referenceSet) listsIntoABodyWord(newName string) bool {
+	if r.family == familyProcedure {
+		return false
+	}
 	for _, f := range inlineFetches(r.tokens) {
 		if !slices.ContainsFunc(f.list, func(s string) bool { return strings.EqualFold(s, r.matches[0].lower) }) {
 			continue
@@ -540,7 +921,7 @@ func (r referenceSet) inlineListGap() bool {
 			if !strings.EqualFold(name, r.matches[0].lower) {
 				continue
 			}
-			listed := edited[Position{Line: e.Line - 1, Character: e.Column}]
+			listed := edited[e]
 			bodies := inlineBodies(r.tokens, f.block)
 			// A fetch that is not surely of this file's body may get the
 			// body another script registers, which this rename does not
@@ -653,45 +1034,235 @@ func inBody(body []lexer.Token, p Position) bool {
 // InlineBlocksNaming lists, in lower case, the :BEGININLINECODE blocks of
 // tokens whose body has lower as a word, and the spellings it has there.
 func InlineBlocksNaming(tokens []lexer.Token, lower string) (map[string]bool, []string) {
-	inline := InlineCodeLines(tokens)
+	inline := InlineBodyAt(tokens)
 	var blocks map[string]bool
 	var spellings []string
+	var addNested func(toks []lexer.Token, block string, depth int)
+	addNested = func(toks []lexer.Token, block string, depth int) {
+		if depth >= maxNestedCodeBlockDepth {
+			return
+		}
+		for _, u := range toks {
+			switch u.Type {
+			case lexer.TokenIdentifier:
+				if strings.EqualFold(u.Text, lower) {
+					if blocks == nil {
+						blocks = map[string]bool{}
+					}
+					blocks[block] = true
+					if !slices.Contains(spellings, u.Text) {
+						spellings = append(spellings, u.Text)
+					}
+				}
+			case lexer.TokenCodeBlock:
+				if b := readCodeBlock(u); b != nil {
+					addNested(b.body(), block, depth+1)
+				}
+			case lexer.TokenString:
+				if s, ok := closedStringContent(u); ok && s != "" {
+					addNested(lexer.NewLexer(s).Tokenize(), block, depth+1)
+					if strings.Contains(s, "?") {
+						for _, m := range scanMarkers(s, true, false) {
+							if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && !m.built {
+								addNested(markerTokens(s[m.start+1:m.end-1]), block, depth+1)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	for _, t := range tokens {
-		if t.Type == lexer.TokenIdentifier && inline(t.Line) && strings.EqualFold(t.Text, lower) {
+		pos := tokenToRange(t).Start
+		if t.Type == lexer.TokenIdentifier && inline(pos) && strings.EqualFold(t.Text, lower) {
 			if blocks == nil {
 				blocks = map[string]bool{}
 			}
-			blocks[inlineBlockAt(tokens, t.Line)] = true
+			blocks[inlineBlockAtPos(tokens, pos)] = true
 			if !slices.Contains(spellings, t.Text) {
 				spellings = append(spellings, t.Text)
+			}
+		}
+		if !inline(pos) {
+			continue
+		}
+		switch t.Type {
+		case lexer.TokenCodeBlock:
+			if b := readCodeBlock(t); b != nil {
+				addNested(b.body(), inlineBlockAtPos(tokens, pos), 1)
+			}
+		case lexer.TokenString:
+			if s, ok := closedStringContent(t); ok && s != "" {
+				block := inlineBlockAtPos(tokens, pos)
+				addNested(lexer.NewLexer(s).Tokenize(), block, 1)
+				if strings.Contains(s, "?") {
+					for _, m := range scanMarkers(s, true, false) {
+						if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && !m.built {
+							addNested(markerTokens(s[m.start+1:m.end-1]), block, 1)
+						}
+					}
+				}
+			}
+		case lexer.TokenComment:
+			if strings.Count(t.Text, "?") > 1 {
+				block := inlineBlockAtPos(tokens, pos)
+				for _, m := range scanMarkers(t.Text, true, false) {
+					if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && !m.built {
+						spanToks := markerTokens(t.Text[m.start+1 : m.end-1])
+						addNested(spanToks, block, 1)
+						if !blocks[block] && StringNamesOf(spanToks).MayName(lower) {
+							if blocks == nil {
+								blocks = map[string]bool{}
+							}
+							blocks[block] = true
+							if !slices.Contains(spellings, "") {
+								spellings = append(spellings, "")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, blk := range allInlineBlocks(tokens) {
+		if !blocks[blk.name] && StringNamesOf(blk.body).MayName(lower) {
+			if blocks == nil {
+				blocks = map[string]bool{}
+			}
+			blocks[blk.name] = true
+			if !slices.Contains(spellings, "") {
+				spellings = append(spellings, "")
 			}
 		}
 	}
 	return blocks, spellings
 }
 
+type inlineBlockBody struct {
+	name string
+	line int
+	body []lexer.Token
+}
+
+func allInlineBlocks(tokens []lexer.Token) []inlineBlockBody {
+	var out []inlineBlockBody
+	for i, t := range tokens {
+		if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":BEGININLINECODE") {
+			continue
+		}
+		n := nextSignificantToken(tokens, i+1)
+		if n < 0 {
+			continue
+		}
+		name := tokens[n].Text
+		if s, ok := stringContent(tokens[n]); ok && tokens[n].Type == lexer.TokenString {
+			name = s
+		}
+		semi := nextSignificantToken(tokens, n+1)
+		if semi < 0 || tokens[semi].Text != ";" {
+			continue
+		}
+		end := semi + 1
+		for end < len(tokens) && !(tokens[end].Type == lexer.TokenKeyword && strings.EqualFold(tokens[end].Text, ":ENDINLINECODE")) && tokens[end].Type != lexer.TokenEOF {
+			end++
+		}
+		out = append(out, inlineBlockBody{name: strings.ToLower(name), line: t.Line, body: tokens[semi+1 : end]})
+	}
+	return out
+}
+
+func (r referenceSet) fetchedInlineMayName(lower string) bool {
+	blocks, spellings := InlineBlocksNaming(r.tokens, lower)
+	return len(blocks) > 0 && FetchesInlineAsText(r.tokens, blocks, spellings)
+}
+
 // inlineFetch is a GetInlineCode call: the block it names, in lower case,
 // "" when the name is not one string, and the names its list writes, nil
 // when there is none or it is not written in the call.
 type inlineFetch struct {
-	at      int // the token index of GetInlineCode
+	at      int // top-level token index of GetInlineCode, or -1 inside a code block / textCode string
 	block   string
 	list    []string
-	entries []lexer.Token // the list's strings
+	entries []Position // 0-based document start position of each listed name's content
 }
 
-// inlineFetches lists the GetInlineCode calls of tokens.
+// inlineFetches lists the GetInlineCode calls of tokens, recursing into
+// TokenCodeBlock bodies and textCode literal strings (`ExecUdf`, `LimsType`,
+// `LCase`) while skipping unfetched :BEGININLINECODE bodies (D23), member
+// calls (`o:GetInlineCode`), and dot-glued non-calls (`o.AND.GetInlineCode`).
 func inlineFetches(tokens []lexer.Token) []inlineFetch {
+	return inlineFetchesDepth(tokens, Position{}, 0)
+}
+
+func inlineFetchesDepth(tokens []lexer.Token, origin Position, depth int) []inlineFetch {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
+	var inInline func(Position) bool
+	if depth == 0 {
+		inInline = InlineBodyAt(tokens)
+	}
 	var out []inlineFetch
+	var seenChain map[int]bool
 	for i, t := range tokens {
-		if t.Type != lexer.TokenIdentifier || !strings.EqualFold(t.Text, "GetInlineCode") {
+		if inInline != nil && inInline(tokenToRange(t).Start) {
+			continue
+		}
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil {
+				out = append(out, inlineFetchesDepth(b.body(), origin, depth+1)...)
+			}
+			continue
+		}
+		if inner, ok := textCodeInnerTokens(tokens, i); ok {
+			start := offsetPosition(origin, Position{Line: t.Line - 1, Character: t.Column - 1})
+			at := Position{Line: start.Line, Character: start.Character + 1}
+			out = append(out, inlineFetchesDepth(inner, at, depth+1)...)
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody && strings.Contains(t.Text, "?") {
+			strStart := offsetPosition(origin, Position{Line: t.Line - 1, Character: t.Column - 1})
+			for _, m := range scanMarkers(t.Text, true, false) {
+				if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && !m.built {
+					markerStart := advancePosition(strStart, t.Text[:m.start+1])
+					out = append(out, inlineFetchesDepth(markerTokens(t.Text[m.start+1:m.end-1]), markerStart, depth+1)...)
+				}
+			}
+			continue
+		}
+		if !seenChain[i] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?") {
+			c := sqlChainOf(tokens, i)
+			markChainLiterals(&seenChain, c)
+			for _, m := range c.markers() {
+				if m.start >= 0 && m.end <= len(c.text) && m.end-m.start > 2 && !(m.quoted && c.call != "" && !m.unsure) {
+					markerText := c.text[m.start+1 : m.end-1]
+					for _, f := range inlineFetchesDepth(markerTokens(markerText), Position{}, depth+1) {
+						for k, entry := range f.entries {
+							off := posToByteOffset(markerText, entry)
+							if docPos, ok := chainBytePos(tokens, c, origin, m.start+1+off); ok {
+								f.entries[k] = docPos
+							} else {
+								f.entries[k] = Position{Line: -1, Character: -1}
+							}
+						}
+						out = append(out, f)
+					}
+				}
+			}
+			continue
+		}
+		if t.Type != lexer.TokenIdentifier || !strings.EqualFold(t.Text, "GetInlineCode") || followsMemberColon(tokens, i) || IsDotGluedName(tokens, i) {
 			continue
 		}
 		open := nextSignificantToken(tokens, i+1)
 		if open < 0 || tokens[open].Text != "(" {
 			continue
 		}
-		f := inlineFetch{at: i}
+		atIdx := -1
+		if depth == 0 {
+			atIdx = i
+		}
+		f := inlineFetch{at: atIdx}
 		parts := callArguments(tokens, open)
 		if len(parts) > 0 {
 			if name, ok := oneString(parts[0]); ok {
@@ -701,14 +1272,68 @@ func inlineFetches(tokens []lexer.Token) []inlineFetch {
 		if len(parts) > 1 {
 			for _, n := range parts[1] {
 				if s, ok := stringContent(n); ok && n.Type == lexer.TokenString {
+					p := offsetPosition(origin, Position{Line: n.Line - 1, Character: n.Column - 1})
+					p.Character++
 					f.list = append(f.list, s)
-					f.entries = append(f.entries, n)
+					f.entries = append(f.entries, p)
 				}
 			}
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// InlineBlockNames lists the lower-case names of all :BEGININLINECODE blocks
+// defined in tokens (deduplicated).
+func InlineBlockNames(tokens []lexer.Token) []string {
+	var out []string
+	for _, blk := range allInlineBlocks(tokens) {
+		if blk.name != "" && !slices.Contains(out, blk.name) {
+			out = append(out, blk.name)
+		}
+	}
+	return out
+}
+
+// HasInlineFetch reports whether tokens contains any GetInlineCode call.
+func HasInlineFetch(tokens []lexer.Token) bool {
+	return len(inlineFetches(tokens)) > 0
+}
+
+func posToByteOffset(text string, p Position) int {
+	line, col := 0, 0
+	for byteOff, r := range text {
+		if line == p.Line && col == p.Character {
+			return byteOff
+		}
+		if r == '\n' {
+			line++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return len(text)
+}
+
+func chainBytePos(tokens []lexer.Token, c sqlChain, origin Position, chainOff int) (Position, bool) {
+	for j := c.first; j <= c.last; j++ {
+		from, ok := c.at[j]
+		if !ok {
+			continue
+		}
+		n := len(literalContent(tokens[j]))
+		if size, trimmed := c.size[j]; trimmed {
+			n = min(n, size)
+		}
+		if chainOff >= from && chainOff < from+n {
+			tokStart := offsetPosition(origin, Position{Line: tokens[j].Line - 1, Character: tokens[j].Column - 1})
+			prefixEnd := min(1+chainOff-from, len(tokens[j].Text))
+			return advancePosition(tokStart, tokens[j].Text[:prefixEnd]), true
+		}
+	}
+	return Position{}, false
 }
 
 // InlineFetchesOf lists the blocks the GetInlineCode calls of tokens may
@@ -754,7 +1379,11 @@ func ownInlineFetches(tokens []lexer.Token) map[int]bool {
 	branches := slices.ContainsFunc(tokens, func(t lexer.Token) bool {
 		return t.Type == lexer.TokenIdentifier && strings.EqualFold(t.Text, "Branch")
 	})
+	inline := InlineBodyAt(tokens)
 	for i, t := range tokens {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
 		if len(pending) > 0 && slices.ContainsFunc(pending, func(end int) bool { return end < i }) {
 			clear(registered)
 			pending = slices.DeleteFunc(pending, func(end int) bool { return end < i })
@@ -790,16 +1419,24 @@ func ownInlineFetches(tokens []lexer.Token) map[int]bool {
 				}
 			}
 		case t.Type == lexer.TokenIdentifier && depth == 0 && !inProc && strings.EqualFold(t.Text, "GetInlineCode"):
-			if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
-				if parts := callArguments(tokens, open); len(parts) > 0 {
-					if name, ok := oneString(parts[0]); ok && registered[strings.ToLower(name)] {
-						if own == nil {
-							own = map[int]bool{}
+			if !followsMemberColon(tokens, i) && !IsDotGluedName(tokens, i) {
+				if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+					if closing := matchingClose(tokens, open); closing < 0 || hasClobberBefore(tokens[open+1:closing], closing-open-1) {
+						clear(registered)
+						break
+					}
+					if parts := callArguments(tokens, open); len(parts) > 0 {
+						if name, ok := oneString(parts[0]); ok && registered[strings.ToLower(name)] {
+							if own == nil {
+								own = map[int]bool{}
+							}
+							own[i] = true
 						}
-						own[i] = true
 					}
 				}
+				break
 			}
+			fallthrough
 		case t.Type == lexer.TokenIdentifier && !inProc:
 			// Any other call that may run code may register the name
 			// again, whose body is then the one fetched (the SSL runner: a
@@ -878,6 +1515,9 @@ func literalSQLWithoutCalls(tokens []lexer.Token, i int) bool {
 		if strings.Contains(text.String()[m.start:m.end], "(") {
 			return false
 		}
+		if strings.Contains(text.String()[m.start:m.end], ":") {
+			return false
+		}
 	}
 	return true
 }
@@ -913,12 +1553,12 @@ func FetchesInlineAsText(tokens []lexer.Token, blocks map[string]bool, spellings
 	return false
 }
 
-// inlineBlockAt names, in lower case, the :BEGININLINECODE block whose
-// body holds line.
-func inlineBlockAt(tokens []lexer.Token, line int) string {
+// inlineBlockAtPos names, in lower case, the :BEGININLINECODE block whose
+// body holds the 0-based position pos (including one-line blocks).
+func inlineBlockAtPos(tokens []lexer.Token, pos Position) string {
 	name := ""
 	for i, t := range tokens {
-		if t.Line >= line {
+		if positionBefore(pos, tokenToRange(t).Start) {
 			break
 		}
 		if t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":BEGININLINECODE") {
@@ -1074,10 +1714,31 @@ type callGraph struct {
 }
 
 func (r referenceSet) callGraph() *callGraph {
+	const topLevelCaller = -2
 	g := &callGraph{procedures: r.procedures, callers: map[int][]int{}, calledBy: map[int]bool{}, firstCall: map[int]int{}}
 	byName := make(map[string]int, len(r.procedures))
 	for _, p := range r.procedures {
 		byName[strings.ToLower(p.Name)] = p.StartLine
+	}
+	inline := InlineBodyAt(r.tokens)
+	blocks := allInlineBlocks(r.tokens)
+	type regionBody struct {
+		name string
+		text string
+	}
+	var regions []regionBody
+	for i, t := range r.tokens {
+		if t.Type == lexer.TokenRegionBody {
+			name := ""
+			if prev := previousSignificantTokenIndex(r.tokens, i-1); prev >= 0 {
+				if r.tokens[prev].Text == ";" {
+					if nameIdx := previousSignificantTokenIndex(r.tokens, prev-1); nameIdx >= 0 && r.tokens[nameIdx].Type == lexer.TokenIdentifier {
+						name = strings.ToLower(r.tokens[nameIdx].Text)
+					}
+				}
+			}
+			regions = append(regions, regionBody{name: name, text: t.Text})
+		}
 	}
 	callsAny := map[int]bool{}
 	var scan func(tokens []lexer.Token, caller int, line int)
@@ -1087,25 +1748,54 @@ func (r referenceSet) callGraph() *callGraph {
 		if caller == callee {
 			return
 		}
-		if caller < 0 {
+		if caller == -1 {
 			g.calledBy[callee] = true
 			return
 		}
 		g.callers[callee] = append(g.callers[callee], caller)
-		if first, ok := g.firstCall[caller]; !ok || line < first {
-			g.firstCall[caller] = line
+		if caller >= 0 {
+			if first, ok := g.firstCall[caller]; !ok || line < first {
+				g.firstCall[caller] = line
+			}
 		}
 	}
 	callAny := func(caller, line int) {
 		for _, p := range r.procedures {
 			call(caller, p.StartLine, line)
 		}
-		if caller >= 0 {
+		if caller >= 0 || caller == topLevelCaller {
 			callsAny[caller] = true
 		}
 	}
+	scanRawSQL := func(raw string, caller, at int) {
+		if strings.Count(raw, "?") > 1 {
+			lowerRaw := strings.ToLower(raw)
+			for _, m := range scanMarkers(lowerRaw, true, false) {
+				if m.start >= 0 && m.end <= len(lowerRaw) && m.end-m.start > 2 && !m.built {
+					scan(markerTokens(lowerRaw[m.start+1:m.end-1]), caller, at)
+				}
+			}
+		}
+	}
+	scanDepth := 0
+	skipInline := true
+	scanInlineBody := func(body []lexer.Token, caller int, line int) {
+		prev := skipInline
+		skipInline = false
+		scan(body, caller, line)
+		skipInline = prev
+	}
 	scan = func(tokens []lexer.Token, caller int, line int) {
+		if scanDepth >= maxNestedCodeBlockDepth {
+			return
+		}
+		scanDepth++
+		defer func() { scanDepth-- }()
+		var seenChain map[int]bool
 		for i, t := range tokens {
+			if skipInline && scanDepth == 1 && inline(tokenToRange(t).Start) {
+				continue
+			}
 			at := line
 			if caller >= 0 && line == 0 {
 				at = t.Line
@@ -1114,7 +1804,45 @@ func (r referenceSet) callGraph() *callGraph {
 			case lexer.TokenIdentifier:
 				lower := strings.ToLower(t.Text)
 				if callee, ok := byName[lower]; ok {
-					call(caller, callee, at)
+					if caller != topLevelCaller {
+						call(caller, callee, at)
+					} else if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+						call(caller, callee, at)
+					}
+				}
+				if (lower == "getinlinecode" || lower == "getregion" || lower == "getregionex") && !memberAt(tokens, i) && !IsDotGluedName(tokens, i) {
+					if open := nextSignificantToken(tokens, i+1); open >= 0 && tokens[open].Text == "(" {
+						parts := callArguments(tokens, open)
+						want := ""
+						if len(parts) > 0 {
+							if name, ok := oneString(parts[0]); ok {
+								want = strings.ToLower(name)
+							}
+						}
+						if lower == "getinlinecode" {
+							for _, blk := range blocks {
+								if want != "" && blk.name != want {
+									continue
+								}
+								scanInlineBody(blk.body, caller, at)
+								var sb strings.Builder
+								for _, u := range blk.body {
+									sb.WriteString(u.Text)
+								}
+								scanRawSQL(sb.String(), caller, at)
+							}
+						} else {
+							for _, reg := range regions {
+								if want != "" && reg.name != want {
+									continue
+								}
+								scanRawSQL(reg.text, caller, at)
+							}
+						}
+					}
+				}
+				if memberAt(tokens, i) || IsDotGluedName(tokens, i) {
+					continue
 				}
 				if lower == "doproc" || lower == "execfunction" || lower == "execudf" {
 					open := nextSignificantToken(tokens, i+1)
@@ -1130,6 +1858,24 @@ func (r referenceSet) callGraph() *callGraph {
 						callAny(caller, at)
 					}
 				}
+				if lower == "limstype" || lower == "lcase" {
+					open := nextSignificantToken(tokens, i+1)
+					if open < 0 || tokens[open].Text != "(" {
+						continue
+					}
+					parts := callArguments(tokens, open)
+					args := []int{0}
+					if lower == "lcase" {
+						args = []int{1, 2}
+					}
+					for _, a := range args {
+						if a < len(parts) && len(parts[a]) > 0 && !isSingleStaticLiteral(parts[a]) {
+							lineAt := at
+							callAny(caller, lineAt)
+							break
+						}
+					}
+				}
 			case lexer.TokenString:
 				if len(t.Text) < 2 {
 					continue
@@ -1141,33 +1887,212 @@ func (r referenceSet) callGraph() *callGraph {
 						call(caller, callee, at)
 					}
 				}
+				if strings.Count(inner, "?") > 1 {
+					for _, m := range scanMarkers(inner, true, false) {
+						if m.start >= 0 && m.end <= len(inner) && m.end-m.start > 2 && !m.built {
+							scan(markerTokens(inner[m.start+1:m.end-1]), caller, at)
+						}
+					}
+				}
+				if codeToks, ok := textCodeInnerTokens(tokens, i); ok {
+					scan(codeToks, caller, at)
+				}
+				if !seenChain[i] && strings.Contains(t.Text, "?") {
+					if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 {
+						joined = strings.ToLower(joined)
+						for _, m := range scanMarkers(joined, true, false) {
+							if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 && !m.built {
+								scan(markerTokens(joined[m.start+1:m.end-1]), caller, at)
+							}
+						}
+					}
+				}
 			case lexer.TokenCodeBlock:
 				scan(lexer.NewLexer(t.Text[1:max(1, len(t.Text)-1)]).Tokenize(), -1, at)
 			}
 		}
 	}
+	type deferredBag struct {
+		sqls    []string
+		regions []regionBody
+		fetched []inlineBlockBody
+	}
+	collectDeferred := func(slice []lexer.Token, base int, seen *map[int]bool, out *deferredBag) {
+		for j, tok := range slice {
+			if inline(tokenToRange(tok).Start) {
+				continue
+			}
+			if tok.Type == lexer.TokenString && strings.Contains(tok.Text, "?") {
+				if s, ok := closedStringContent(tok); ok && strings.Count(s, "?") > 1 {
+					out.sqls = append(out.sqls, s)
+				}
+				if !(*seen)[base+j] {
+					if joined, count := joinedLiteralChain(r.tokens, base+j, seen); count > 1 && strings.Count(joined, "?") > 1 {
+						out.sqls = append(out.sqls, joined)
+					}
+				}
+			}
+			if tok.Type == lexer.TokenIdentifier && !memberAt(slice, j) && !IsDotGluedName(slice, j) {
+				lower := strings.ToLower(tok.Text)
+				if lower == "getinlinecode" || lower == "getregion" || lower == "getregionex" {
+					if open := nextSignificantToken(slice, j+1); open >= 0 && slice[open].Text == "(" {
+						parts := callArguments(slice, open)
+						want := ""
+						if len(parts) > 0 {
+							if name, ok := oneString(parts[0]); ok {
+								want = strings.ToLower(name)
+							}
+						}
+						if lower == "getinlinecode" {
+							for _, blk := range blocks {
+								if want == "" || blk.name == want {
+									out.fetched = append(out.fetched, blk)
+								}
+							}
+						} else {
+							for _, reg := range regions {
+								if want == "" || reg.name == want {
+									out.regions = append(out.regions, reg)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	var topSQL []string
+	var topRegions []regionBody
+	var topFetched []inlineBlockBody
+	var topSeenChain map[int]bool
+	procDeferred := map[int]deferredBag{}
+	procByStart := make(map[int]*parser.ProcedureInfo, len(r.procedures))
+	for i := range r.procedures {
+		procByStart[r.procedures[i].StartLine] = &r.procedures[i]
+	}
 	var proc *parser.ProcedureInfo
+	type passedProc struct {
+		start int
+		line  int
+	}
+	var passedProcs []passedProc
 	start := 0
 	flush := func(end int) {
-		if proc != nil && start < end {
-			scan(r.tokens[start:end], proc.StartLine, 0)
+		if start >= end {
+			return
+		}
+		if proc != nil {
+			slice := r.tokens[start:end]
+			scan(slice, proc.StartLine, 0)
+			bag := procDeferred[proc.StartLine]
+			collectDeferred(slice, start, &topSeenChain, &bag)
+			if len(bag.sqls) > 0 || len(bag.regions) > 0 || len(bag.fetched) > 0 {
+				procDeferred[proc.StartLine] = bag
+			}
+			if RunsPassedCode(slice) {
+				callLine := proc.EndLine
+				for _, tok := range slice {
+					if tok.Type == lexer.TokenIdentifier {
+						switch strings.ToLower(tok.Text) {
+						case "sqlexecute", "execudf", "eval", "limstype", "lcase":
+							if tok.Line < callLine {
+								callLine = tok.Line
+							}
+						}
+					}
+				}
+				passedProcs = append(passedProcs, passedProc{start: proc.StartLine, line: callLine})
+			}
+		} else {
+			slice := r.tokens[start:end]
+			scan(slice, topLevelCaller, 0)
+			var bag deferredBag
+			collectDeferred(slice, start, &topSeenChain, &bag)
+			topSQL = append(topSQL, bag.sqls...)
+			topRegions = append(topRegions, bag.regions...)
+			topFetched = append(topFetched, bag.fetched...)
 		}
 	}
 	for i, t := range r.tokens {
 		if proc != nil && t.Line >= proc.StartLine && t.Line <= proc.EndLine {
 			continue
 		}
+		nextProc := parser.FindProcedureAtLine(r.procedures, t.Line)
+		if proc == nil && nextProc == nil {
+			continue
+		}
 		flush(i)
-		proc, start = parser.FindProcedureAtLine(r.procedures, t.Line), i
-		if proc == nil {
-			if t.Type == lexer.TokenCodeBlock {
-				scan(r.tokens[i:i+1], -1, t.Line)
+		proc, start = nextProc, i
+	}
+	flush(len(r.tokens))
+	if len(passedProcs) > 0 && (len(topSQL) > 0 || len(topRegions) > 0 || len(topFetched) > 0) {
+		for _, pp := range passedProcs {
+			for _, sqlText := range topSQL {
+				scanRawSQL(sqlText, pp.start, pp.line)
+			}
+			for _, reg := range topRegions {
+				scanRawSQL(reg.text, pp.start, pp.line)
+			}
+			for _, blk := range topFetched {
+				scanInlineBody(blk.body, pp.start, pp.line)
+				var sb strings.Builder
+				for _, u := range blk.body {
+					sb.WriteString(u.Text)
+				}
+				scanRawSQL(sb.String(), pp.start, pp.line)
 			}
 		}
 	}
-	flush(len(r.tokens))
 	for p := range callsAny {
 		g.callsAny = append(g.callsAny, p)
+	}
+	if len(passedProcs) > 0 && len(procDeferred) > 0 {
+		never := func(int) bool { return false }
+		for _, pp := range passedProcs {
+			ppInfo := procByStart[pp.start]
+			if ppInfo == nil {
+				continue
+			}
+			abovePP := g.reaching(map[int]*parser.ProcedureInfo{pp.start: ppInfo}, never)
+			for prodStart, prod := range procDeferred {
+				if prodStart == pp.start {
+					continue
+				}
+				prodInfo := procByStart[prodStart]
+				if prodInfo == nil {
+					continue
+				}
+				aboveProd := g.reaching(map[int]*parser.ProcedureInfo{prodStart: prodInfo}, never)
+				joined := aboveProd[pp.start] || abovePP[prodStart]
+				for c := range abovePP {
+					if aboveProd[c] {
+						joined = true
+						break
+					}
+				}
+				if !joined {
+					continue
+				}
+				for _, sqlText := range prod.sqls {
+					scanRawSQL(sqlText, pp.start, pp.line)
+				}
+				for _, reg := range prod.regions {
+					scanRawSQL(reg.text, pp.start, pp.line)
+				}
+				for _, blk := range prod.fetched {
+					scanInlineBody(blk.body, pp.start, pp.line)
+					var sb strings.Builder
+					for _, u := range blk.body {
+						sb.WriteString(u.Text)
+					}
+					scanRawSQL(sb.String(), pp.start, pp.line)
+				}
+			}
+		}
+		g.callsAny = g.callsAny[:0]
+		for p := range callsAny {
+			g.callsAny = append(g.callsAny, p)
+		}
 	}
 	return g
 }
@@ -1259,30 +2184,46 @@ func (r referenceSet) conflictsWith(newName string) bool {
 	if r.listsIntoABodyWord(newName) {
 		return true
 	}
+	hasDeferredUnkept := false
+	hasDeferredStored := false
 	for _, o := range r.matches {
 		if _, captured := o.blockParams[lower]; captured && symbolFamily(o.role) == familyVariable {
 			return true
 		}
+		if o.binding == 0 && o.deferred && !o.kept && symbolFamily(o.role) == familyVariable {
+			hasDeferredUnkept = true
+			if o.stored {
+				hasDeferredStored = true
+			}
+		}
 	}
-	holders := map[int]*parser.ProcedureInfo{} // procedures that have newName of their own
+	holders := map[int]*parser.ProcedureInfo{}      // procedures that have newName of their own
+	blockHolders := map[int]*parser.ProcedureInfo{} // procedures with a code-block parameter named newName
 	for _, o := range r.all {
-		if o.lower != lower {
+		if o.inInline || o.lower != lower {
 			continue
 		}
-		at := o.Range.Start.Line + 1
-		proc := parser.FindProcedureAtLine(r.procedures, at)
+		at, col := o.Range.Start.Line+1, o.Range.Start.Character+1
+		proc := findProcAtPos(r.spans, r.procedures, at, col)
 		if o.binding != 0 {
 			// A code block's parameter: the block's own while it runs,
 			// and one written outside every procedure may run under any.
-			if r.scope == nil && symbolFamily(o.role) == familyVariable {
+			if symbolFamily(o.role) == familyVariable {
 				if proc == nil {
 					proc = &parser.ProcedureInfo{StartLine: -1}
 				}
-				holders[proc.StartLine] = proc
+				blockHolders[proc.StartLine] = proc
+				if r.scope == nil {
+					holders[proc.StartLine] = proc
+				}
 			}
 			continue
 		}
-		if r.scope != nil {
+		if r.scopeSpan != nil {
+			if !procSpanContains(*r.scopeSpan, at, col) {
+				continue
+			}
+		} else if r.scope != nil {
 			if at < r.scope.StartLine || at > r.scope.EndLine {
 				continue
 			}
@@ -1293,6 +2234,100 @@ func (r referenceSet) conflictsWith(newName string) bool {
 		}
 		if family := symbolFamily(o.role); family == r.family || r.family == familyNone && family == familyVariable {
 			return true
+		}
+	}
+	if symbolFamily(r.matches[0].role) == familyVariable {
+		for _, d := range sqlBlockParamDecls(r.tokens) {
+			if d.lower != lower {
+				continue
+			}
+			proc := findProcAtPos(r.spans, r.procedures, d.pos.Line+1, d.pos.Character+1)
+			if proc == nil {
+				proc = &parser.ProcedureInfo{StartLine: -1}
+			}
+			blockHolders[proc.StartLine] = proc
+			if r.scope == nil {
+				holders[proc.StartLine] = proc
+			}
+		}
+		if fetches := inlineFetches(r.tokens); len(fetches) > 0 {
+			for _, blk := range allInlineBlocks(r.tokens) {
+				if !BlockParameter(blk.body, lower) {
+					continue
+				}
+				for _, f := range fetches {
+					if f.block != "" && f.block != blk.name {
+						continue
+					}
+					var proc *parser.ProcedureInfo
+					if f.at >= 0 && f.at < len(r.tokens) {
+						proc = findProcAtPos(r.spans, r.procedures, r.tokens[f.at].Line, r.tokens[f.at].Column)
+					}
+					if proc == nil {
+						proc = &parser.ProcedureInfo{StartLine: -1}
+					}
+					blockHolders[proc.StartLine] = proc
+					if r.scope == nil {
+						holders[proc.StartLine] = proc
+					}
+				}
+			}
+		}
+	}
+	if hasDeferredUnkept && len(blockHolders) > 0 {
+		if blockHolders[-1] != nil || hasDeferredStored {
+			return true
+		}
+		if r.scope != nil {
+			if blockHolders[r.scope.StartLine] != nil {
+				return true
+			}
+			graph := r.callGraph()
+			never := func(int) bool { return false }
+			if graph.reaching(blockHolders, never)[r.scope.StartLine] {
+				return true
+			}
+			above := graph.reaching(map[int]*parser.ProcedureInfo{r.scope.StartLine: r.scope}, never)
+			for start, bh := range blockHolders {
+				if above[start] {
+					return true
+				}
+				aboveO := graph.reaching(map[int]*parser.ProcedureInfo{bh.StartLine: bh}, never)
+				for c := range above {
+					if aboveO[c] {
+						return true
+					}
+				}
+			}
+		} else if b := r.sides(); b != nil {
+			if b.freeAnywhere[1] {
+				return true
+			}
+			for start := range blockHolders {
+				if b.freeIn[1][start] != nil {
+					return true
+				}
+			}
+			if len(b.deferredIn[1]) > 0 {
+				graph := r.callGraph()
+				never := func(int) bool { return false }
+				for _, p := range b.deferredIn[1] {
+					if b.storedIn[p.StartLine] {
+						return true
+					}
+					above := graph.reaching(map[int]*parser.ProcedureInfo{p.StartLine: p}, never)
+					for _, bh := range blockHolders {
+						aboveO := graph.reaching(map[int]*parser.ProcedureInfo{bh.StartLine: bh}, never)
+						joined := aboveO[p.StartLine] || above[bh.StartLine]
+						for c := range above {
+							joined = joined || aboveO[c]
+						}
+						if joined {
+							return true
+						}
+					}
+				}
+			}
 		}
 	}
 	// A lookup by a name built where it runs (`GetByName("g" + "E")`) may
@@ -1316,7 +2351,7 @@ func (r referenceSet) capturesAFreeRead(lower string) bool {
 	free := map[int]*parser.ProcedureInfo{}
 	passed := map[int]*parser.ProcedureInfo{} // procedures with a block or `?name?` string of lower
 	for _, o := range r.all {
-		if o.lower != lower || o.binding != 0 || symbolFamily(o.role) != familyVariable {
+		if o.inInline || o.lower != lower || o.binding != 0 || symbolFamily(o.role) != familyVariable {
 			continue
 		}
 		p := parser.FindProcedureAtLine(r.procedures, o.Range.Start.Line+1)
@@ -1351,9 +2386,15 @@ func (r referenceSet) capturesAFreeRead(lower string) bool {
 			return true
 		}
 		above := graph.reaching(map[int]*parser.ProcedureInfo{r.scope.StartLine: r.scope}, never)
-		for start := range passed {
+		for start, p := range passed {
 			if above[start] {
 				return true
+			}
+			aboveP := graph.reaching(map[int]*parser.ProcedureInfo{start: p}, never)
+			for c := range above {
+				if aboveP[c] {
+					return true
+				}
 			}
 		}
 	}
@@ -1511,7 +2552,7 @@ func isIdentifierChar(c byte) bool {
 // Rename answers no edits then; the server uses this to say why.
 func RenamesClassField(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
 	tokens := lexText(text)
-	if cursorInText(tokens, line, column) || cursorOnMember(text, line, column) {
+	if cursorInText(tokens, line, column) || cursorOnMember(text, line, column) || wordInKeywordOrOperatorToken(tokens, text, line, column) {
 		return false
 	}
 	return classFieldAt(tokens, text, line, column, procedures, variables)
@@ -1521,19 +2562,41 @@ func RenamesClassField(text string, line, column int, procedures []parser.Proced
 // a class file declares outside every procedure: one of its fields. A
 // parameter or local of the same name is a symbol of its own and is not.
 func classFieldAt(tokens []lexer.Token, text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
-	if !hasClassDeclaration(tokens) {
+	if !IsClassFile(tokens) {
+		return false
+	}
+	if _, _, _, ok := dottedIdentifierAt(tokens, line, column); ok {
 		return false
 	}
 	word := strings.ToLower(lexer.GetWordAtPosition(text, line, column))
 	if word == "" {
 		return false
 	}
+	// A code-block parameter shadows any enclosing class field of the same name.
+	for _, block := range codeBlocksAt(tokens, line, column) {
+		if block.HasParameter(word) {
+			return false
+		}
+	}
+	// Words inside :INCLUDE/:INHERIT paths, :LABEL, :REGION, or :PROCEDURE
+	// headers are never field references (feature.references A23). Note that
+	// `.sName` in `:INCLUDE Core.sName;` lexes as TokenUnknown, so check the
+	// enclosing statement keyword as well as identifier roles.
+	if onModulePathStatement(tokens, line, column) {
+		return false
+	}
+	if role, ok := cursorTokenRole(tokens, line, column); ok {
+		switch role {
+		case parser.RoleModulePath, parser.RoleLabelName, parser.RoleBlockName, parser.RoleProcedureName:
+			return false
+		}
+	}
 	decl, found := declarationPosition(tokens, text, line, column, procedures, variables)
 	if !found {
 		return false
 	}
 	for _, v := range variables {
-		if v.Scope == parser.ScopeParameter || parser.FindProcedureAtLine(procedures, v.Line) != nil {
+		if v.Scope == parser.ScopeParameter || v.Scope == parser.ScopePublic || parser.FindProcedureAtLine(procedures, v.Line) != nil {
 			continue
 		}
 		if v.Line == decl.Line+1 && strings.ToLower(v.Name) == word {
@@ -1541,6 +2604,45 @@ func classFieldAt(tokens []lexer.Token, text string, line, column int, procedure
 		}
 	}
 	return false
+}
+
+func onModulePathStatement(tokens []lexer.Token, line, column int) bool {
+	// Find the token under (line, column) and walk back to its statement opener.
+	cur := -1
+	for i, tok := range tokens {
+		if tok.Line == line && column >= tok.Column && column <= tok.Column+tok.RuneLen() &&
+			tok.Type != lexer.TokenWhitespace && tok.Type != lexer.TokenComment {
+			cur = i
+			break
+		}
+	}
+	if cur < 0 {
+		return false
+	}
+	for i := cur; i >= 0; i-- {
+		t := tokens[i]
+		if t.Type == lexer.TokenPunctuation && t.Text == ";" {
+			return false
+		}
+		if t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":") {
+			kw := strings.ToUpper(t.Text)
+			return kw == ":INCLUDE" || kw == ":INHERIT" || kw == ":LABEL" || kw == ":REGION" || kw == ":BEGININLINECODE"
+		}
+	}
+	return false
+}
+
+func cursorTokenRole(tokens []lexer.Token, line, column int) (parser.IdentifierRole, bool) {
+	roles := parser.IdentifierRoles(tokens)
+	for i, tok := range tokens {
+		if tok.Line != line {
+			continue
+		}
+		if tok.Type == lexer.TokenIdentifier && column >= tok.Column && column <= tok.Column+tok.RuneLen() && i < len(roles) {
+			return roles[i], true
+		}
+	}
+	return parser.RoleUnclassified, false
 }
 
 // textBuiltMayHold reports whether, while a built-in of the file runs or
@@ -1553,6 +2655,9 @@ func (r referenceSet) textBuiltMayHold() bool {
 		return false
 	}
 	lower := r.matches[0].lower
+	if (BuildsText(r.tokens) || RunsPassedCode(r.tokens)) && r.fetchedInlineMayName(lower) {
+		return true
+	}
 	return BuildsText(r.tokens) && (BuiltTextWords(r.tokens)[lower] || StringsMayName(r.tokens, lower)) || markerMayBuild(r.tokens, lower)
 }
 

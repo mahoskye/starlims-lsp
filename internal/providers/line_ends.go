@@ -49,7 +49,7 @@ func KeepValueLineEnds(raw string) string {
 	}
 	read := []rune(LineEndsAsLF(raw))
 	written := []rune(raw)
-	for _, t := range lexer.NewLexer(string(read)).Tokenize() {
+	for _, t := range readInlineBodies(lexer.NewLexer(string(read)).Tokenize()) {
 		switch t.Type {
 		case lexer.TokenString, lexer.TokenRegionBody, lexer.TokenCodeBlock:
 			end := t.Offset + len([]rune(t.Text))

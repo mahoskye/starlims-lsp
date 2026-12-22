@@ -131,13 +131,24 @@ func tokenAtPosition(tokens []lexer.Token, pos Position) (lexer.Token, bool) {
 }
 
 func collectEnclosingSyntaxNodes(nodes []*SyntaxNode, pos Position, out *[]*SyntaxNode) {
+	// Match tokenAtPosition: prefer a sibling whose range strictly contains pos
+	// (Start <= pos < End) over one that only touches pos at its end boundary,
+	// so adjacent statements/comments/branches (`x := 1;y := 2;`) descend into
+	// the node starting at pos rather than the preceding sibling.
+	var boundary *SyntaxNode
 	for _, n := range nodes {
-		if !rangeContainsPosition(n.Range, pos) {
-			continue
+		if comparePositions(n.Range.Start, pos) <= 0 && comparePositions(pos, n.Range.End) < 0 {
+			*out = append(*out, n)
+			collectEnclosingSyntaxNodes(n.Children, pos, out)
+			return
 		}
-		*out = append(*out, n)
-		collectEnclosingSyntaxNodes(n.Children, pos, out)
-		return
+		if boundary == nil && rangeContainsPosition(n.Range, pos) {
+			boundary = n
+		}
+	}
+	if boundary != nil {
+		*out = append(*out, boundary)
+		collectEnclosingSyntaxNodes(boundary.Children, pos, out)
 	}
 }
 

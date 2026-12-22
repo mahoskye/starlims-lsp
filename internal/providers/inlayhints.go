@@ -91,17 +91,22 @@ func GetInlayHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, star
 		return nil
 	}
 
+	inlineBody := InlineBodyAt(tokens)
 	// Find all function calls in the range. Member calls are skipped: the
 	// callee belongs to the receiver (a .NET passthrough, a class method),
 	// not to the like-named built-in (D10, issue #255).
-	hints := hintsForCalls(tokens, parser.IdentifierRoles(tokens), procedures, startLine, endLine, opts)
-	return append(hints, codeBlockHints(tokens, procedures, startLine, endLine, opts)...)
+	hints := hintsForCalls(tokens, parser.IdentifierRoles(tokens), procedures, startLine, endLine, inlineBody, opts)
+	return append(hints, codeBlockHintsDepth(tokens, procedures, startLine, endLine, inlineBody, opts, 0)...)
 }
 
-func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
+func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedures []parser.ProcedureInfo, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions) []InlayHint {
 	var hints []InlayHint
-	for _, call := range findFunctionCalls(tokens, roles, startLine, endLine) {
-		hints = append(hints, generateHintsForCall(tokens, call, procedures, opts)...)
+	for _, call := range findFunctionCallsFiltered(tokens, roles, startLine, endLine, inInline) {
+		for _, h := range generateHintsForCall(tokens, call, procedures, opts) {
+			if h.Line >= startLine && h.Line <= endLine {
+				hints = append(hints, h)
+			}
+		}
 	}
 	return hints
 }
@@ -109,28 +114,45 @@ func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedur
 // codeBlockHints hints the calls inside the code blocks among tokens, and
 // the blocks inside those.
 func codeBlockHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
+	return codeBlockHintsDepth(tokens, procedures, startLine, endLine, nil, opts, 0)
+}
+
+func codeBlockHintsDepth(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions, depth int) []InlayHint {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
 	var hints []InlayHint
 	for _, tok := range tokens {
-		if tok.Type != lexer.TokenCodeBlock || tok.Line > endLine || tok.Line+strings.Count(tok.Text, "\n") < startLine {
+		if tok.Type != lexer.TokenCodeBlock || (inInline != nil && inInline(tokenToRange(tok).Start)) || tok.Line > endLine || tok.Line+strings.Count(tok.Text, "\n") < startLine {
 			continue
 		}
 		if block := readCodeBlock(tok); block != nil {
-			hints = append(hints, hintsForCalls(block.body(), nil, procedures, startLine, endLine, opts)...)
-			hints = append(hints, codeBlockHints(block.body(), procedures, startLine, endLine, opts)...)
+			hints = append(hints, hintsForCalls(block.body(), nil, procedures, startLine, endLine, nil, opts)...)
+			hints = append(hints, codeBlockHintsDepth(block.body(), procedures, startLine, endLine, nil, opts, depth+1)...)
 		}
 	}
 	return hints
 }
 
-// findFunctionCalls scans tokens to find function calls within the specified range.
+// findFunctionCalls scans tokens to find function calls that may emit hints
+// within the specified range.
 func findFunctionCalls(tokens []lexer.Token, roles []parser.IdentifierRole, startLine, endLine int) []FunctionCall {
+	return findFunctionCallsFiltered(tokens, roles, startLine, endLine, InlineBodyAt(tokens))
+}
+
+// findFunctionCallsFiltered scans tokens to find function calls that may emit
+// hints within [startLine, endLine]. Calls starting before startLine are still
+// parsed so multi-line calls with arguments inside the range receive hints;
+// emitted hints are filtered to [startLine, endLine] by the caller.
+func findFunctionCallsFiltered(tokens []lexer.Token, roles []parser.IdentifierRole, startLine, endLine int, inInline func(Position) bool) []FunctionCall {
 	var calls []FunctionCall
 
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 
-		// Skip tokens outside the range
-		if token.Line < startLine || token.Line > endLine {
+		// Calls starting past the requested range cannot place any argument
+		// inside it, and :BEGININLINECODE bodies are stored text, not code.
+		if token.Line > endLine || (inInline != nil && inInline(tokenToRange(token).Start)) {
 			continue
 		}
 
@@ -139,8 +161,8 @@ func findFunctionCalls(tokens []lexer.Token, roles []parser.IdentifierRole, star
 			continue
 		}
 
-		// The member name of a `:` access is never a built-in call.
-		if (i < len(roles) && roles[i] == parser.RoleMember) || followsMemberColon(tokens, i) {
+		// The member name of a `:` access or dot-glued tail is never a built-in call.
+		if (i < len(roles) && roles[i] == parser.RoleMember) || followsMemberColon(tokens, i) || IsDotGluedName(tokens, i) {
 			continue
 		}
 
@@ -206,9 +228,26 @@ func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 		}
 
 		// Track nesting
+		if token.Type == lexer.TokenEOF {
+			break
+		}
 		switch token.Type {
 		case lexer.TokenPunctuation:
 			switch token.Text {
+			case ";":
+				// Unclosed call terminated by statement separator while typing:
+				// flush the in-progress argument and do not scan past `;`.
+				if parenDepth == 1 && bracketDepth == 0 && braceDepth == 0 {
+					if argStart >= 0 {
+						argToken := tokens[argStart]
+						args = append(args, ArgumentPosition{
+							Line:       argToken.Line,
+							Column:     argToken.Column,
+							TokenIndex: argStart,
+						})
+					}
+					return args
+				}
 			case "(":
 				// If this is the start of a new argument (nested call), record position
 				if argStart < 0 && parenDepth == 1 && bracketDepth == 0 && braceDepth == 0 {
@@ -277,6 +316,14 @@ func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 		}
 	}
 
+	if argStart >= 0 {
+		argToken := tokens[argStart]
+		args = append(args, ArgumentPosition{
+			Line:       argToken.Line,
+			Column:     argToken.Column,
+			TokenIndex: argStart,
+		})
+	}
 	return args
 }
 
@@ -437,8 +484,11 @@ func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, proc parse
 			continue
 		}
 
+		if token.Type == lexer.TokenEOF {
+			return hints
+		}
 		if depth == 0 && token.Type == lexer.TokenPunctuation {
-			if token.Text == "}" {
+			if token.Text == "}" || token.Text == ";" {
 				return hints
 			}
 			if token.Text == "," {

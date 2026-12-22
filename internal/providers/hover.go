@@ -18,16 +18,42 @@ type Hover struct {
 
 // GetHover returns hover information for a word at a position.
 func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) *Hover {
+	tokens := lexText(text)
+	if dp := dottedProcedureAt(tokens, line, column, procedures); dp != nil {
+		return &Hover{Contents: renderProcedureHover(*dp)}
+	}
+	if dotted, _, block, ok := dottedIdentifierAt(tokens, line, column); ok {
+		if p := block.parameter(dotted); p != nil {
+			return getVariableHover(text, p.Name, []parser.VariableInfo{*p})
+		}
+		if info := dottedVariableDeclInfo(tokens, dotted, procedures, line, column); info != nil {
+			return getVariableHover(text, info.Name, []parser.VariableInfo{*info})
+		}
+		return nil
+	}
 	word := lexer.GetWordAtPosition(text, line, column)
 
 	// `.T.`, `.AND.`, `:=` and `!=` are tokens, not words: the letters of
 	// `.AND.` are no identifier (rename A25), and `=` has none. The token
 	// under the cursor answers, unless the cursor also touches an
 	// identifier beside it (`.NOT.bDone`).
-	if word == "" || wordInKeywordOrOperatorToken(lexText(text), text, line, column) {
+	if word == "" || wordInKeywordOrOperatorToken(tokens, text, line, column) {
 		if hover := tokenHover(text, line, column); hover != nil || word == "" {
 			return hover
 		}
+		if wordInUnknownToken(tokens, text, line, column) {
+			return nil
+		}
+		if tokenAtGluedInvalid(tokens, line, column) {
+			return nil
+		}
+		if hover := getKeywordHover(word); hover != nil {
+			return hover
+		}
+		if hover := tokenHoverAtWord(tokens, text, line, column); hover != nil {
+			return hover
+		}
+		return nil
 	}
 
 	// A :LABEL, :REGION or :BEGININLINECODE name is a name, whatever
@@ -82,13 +108,13 @@ func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, 
 	// A variable may share a procedure's name (`:DECLARE sName;` beside
 	// `:PROCEDURE sName;`): where the name is used or declared as a
 	// variable, the variable in force answers, as definition finds it.
-	visible := VisibleVariables(procedures, variables, line)
+	visible := VisibleVariablesAtPosition(tokens, procedures, variables, line, column)
 	if role == parser.RoleVariable || role == parser.RoleDeclaredName {
 		if hover := getVariableHover(text, word, visible); hover != nil {
 			return hover
 		}
 	}
-	if hover := getProcedureHover(word, procedures); hover != nil {
+	if hover := getProcedureHover(word, NonInlineProcedures(tokens, procedures)); hover != nil {
 		return hover
 	}
 	if hover := getVariableHover(text, word, visible); hover != nil {
@@ -491,17 +517,132 @@ func writeMemberTables(b *strings.Builder, properties []constants.ClassProperty,
 	}
 }
 
+// isGluedDotBooleanToken reports whether tokens[i] is a `.t.`/`.f.` literal
+// keyword glued with zero whitespace after an identifier, number, `)`, or `]`,
+// or glued before an identifier or number (`Request.t.a`, `GetObj().t.a`,
+// `aRows[1].t.a`, `(o).t.a`, `o.v2.t.a`, `Request.v2.t.a`). Such a token is a
+// parity-shifted dot property segment, not a standalone boolean literal.
+func isGluedDotBooleanToken(tokens []lexer.Token, i int) bool {
+	if i < 0 || i >= len(tokens) || tokens[i].Type != lexer.TokenKeyword {
+		return false
+	}
+	t := tokens[i]
+	if !strings.EqualFold(t.Text, ".t.") && !strings.EqualFold(t.Text, ".f.") {
+		return false
+	}
+	if i > 0 {
+		prev := tokens[i-1]
+		if prev.Offset+prev.RuneLen() == t.Offset {
+			switch prev.Type {
+			case lexer.TokenIdentifier, lexer.TokenNumber, lexer.TokenString, lexer.TokenCodeBlock:
+				return true
+			case lexer.TokenKeyword:
+				if strings.EqualFold(prev.Text, "NIL") || strings.EqualFold(prev.Text, ".T.") || strings.EqualFold(prev.Text, ".F.") || dotAfterKeyword(tokens, i) {
+					return true
+				}
+			case lexer.TokenPunctuation:
+				if prev.Text == ")" || prev.Text == "]" || prev.Text == "}" {
+					return true
+				}
+			case lexer.TokenOperator:
+				if gluedLogicalOperator(tokens, i-1) || isDotGluedLogicalOp(tokens, i-1) {
+					return true
+				}
+			case lexer.TokenUnknown:
+				if strings.HasSuffix(prev.Text, ".") {
+					return true
+				}
+			}
+		}
+	}
+	if i+1 < len(tokens) {
+		next := tokens[i+1]
+		if t.Offset+t.RuneLen() == next.Offset {
+			switch next.Type {
+			case lexer.TokenIdentifier, lexer.TokenNumber:
+				return true
+			case lexer.TokenKeyword:
+				if strings.EqualFold(next.Text, "NIL") || strings.EqualFold(next.Text, ".T.") || strings.EqualFold(next.Text, ".F.") {
+					return true
+				}
+			case lexer.TokenUnknown:
+				if strings.HasPrefix(next.Text, ".") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// isGluedInvalidToken reports whether tokens[i] is part of a glued invalid
+// dot/operator/keyword sequence that SSL never evaluates as that literal,
+// operator, or keyword: a glued dot-boolean (`o.t.a`, `Email{}.t.`,
+// `o.AND..t.`), a glued-left logical operator (`Request.AND.Response`), a
+// dot-after-keyword (`:IF.NOT.b`, `:RETURN.T.`), or a `NIL` glued before a
+// dot (`NIL.t.`, `NIL.b`, `NIL.;`, `NIL.AND.b`).
+func isGluedInvalidToken(tokens []lexer.Token, i int) bool {
+	if i < 0 || i >= len(tokens) {
+		return false
+	}
+	if isGluedDotBooleanToken(tokens, i) || gluedLogicalOperator(tokens, i) || dotAfterKeyword(tokens, i) {
+		return true
+	}
+	if isDotGluedLogicalOp(tokens, i) {
+		return true
+	}
+	if i+1 < len(tokens) && tokens[i].Offset+tokens[i].RuneLen() == tokens[i+1].Offset {
+		if dotAfterKeyword(tokens, i+1) {
+			return true
+		}
+		if tokens[i].Type == lexer.TokenKeyword && strings.EqualFold(tokens[i].Text, "NIL") && strings.HasPrefix(tokens[i+1].Text, ".") {
+			return true
+		}
+	}
+	if i > 0 && tokens[i-1].Offset+tokens[i-1].RuneLen() == tokens[i].Offset &&
+		tokens[i-1].Type == lexer.TokenKeyword && strings.EqualFold(tokens[i-1].Text, "NIL") &&
+		strings.HasPrefix(tokens[i].Text, ".") {
+		return true
+	}
+	return false
+}
+
+func tokenAtGluedInvalid(tokens []lexer.Token, line, column int) bool {
+	around, _ := tokensAround(tokens, line, column)
+	i := tokenIndexAtPosition(around, line, column)
+	return i >= 0 && isGluedInvalidToken(around, i)
+}
+
 // tokenHover answers for the literal or operator token at the cursor.
 func tokenHover(text string, line, column int) *Hover {
 	tokens, _ := tokensAround(lexText(text), line, column)
 	i := tokenIndexAtPosition(tokens, line, column)
-	if i < 0 {
+	if i < 0 || dotGluedIdent(tokens, i) {
+		return nil
+	}
+	if isGluedInvalidToken(tokens, i) {
 		return nil
 	}
 	if hover := getLiteralHover(tokens[i].Text); hover != nil {
 		return hover
 	}
 	return getOperatorHover(tokens[i].Text)
+}
+
+func tokenHoverAtWord(tokens []lexer.Token, text string, line, column int) *Hover {
+	startCol, ok := wordStartColumn(text, line, column)
+	if !ok {
+		return nil
+	}
+	around, _ := tokensAround(tokens, line, column)
+	i := tokenIndexAtPosition(around, line, startCol)
+	if i < 0 {
+		return nil
+	}
+	if hover := getLiteralHover(around[i].Text); hover != nil {
+		return hover
+	}
+	return getOperatorHover(around[i].Text)
 }
 
 // getLiteralHover returns hover information for a literal from its
@@ -938,6 +1079,11 @@ func GetSQLPlaceholderHover(stringContent string, columnInString int) *Hover {
 	placeholders := ParseSQLPlaceholders(stringContent)
 
 	for _, p := range placeholders {
+		// A named placeholder inside single-quoted SQL text is plain SQL text,
+		// not a bound parameter (consistent with definition/references/rename).
+		if p.IsNamed && InSQLQuote(stringContent, p.Start) {
+			continue
+		}
 		// Check if the cursor position is within this placeholder
 		if columnInString >= p.Start && columnInString < p.End {
 			if p.IsNamed {

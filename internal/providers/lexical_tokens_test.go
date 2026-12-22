@@ -258,8 +258,11 @@ func TestLexicalTokensAgreeWithSemanticTokens(t *testing.T) {
 	overlaps := func(a, b Range) bool {
 		return positionBefore(a.Start, b.End) && positionBefore(b.Start, a.End)
 	}
+	fixtures := treeFixtures(t)
+	fixtures["codeblock_dispatch"] = ":PROCEDURE Calc;\n\t:RETURN 1;\n:ENDPROC;\nfn := {|x| DoProc(\"Calc\", {x})};\n"
 	checked := 0
-	for name, src := range treeFixtures(t) {
+	checkedCodeBlock := 0
+	for name, src := range fixtures {
 		lexed := lexer.NewLexer(src).Tokenize()
 		lexical := GetLexicalTokens(src, lexed, false)
 		for _, sem := range GetSemanticTokens(src, lexed, nil, SemanticTokenOptions{}) {
@@ -268,18 +271,21 @@ func TestLexicalTokensAgreeWithSemanticTokens(t *testing.T) {
 					continue
 				}
 				checked++
-				// A name never lies in a comment, a keyword, a region body
-				// or a code block; the one token in a string is a dispatch
-				// target, which lies wholly inside it.
-				if lex.Kind != LexicalString || !inside(sem.Range, lex.Range) || sem.Type != SemanticFunction {
+				if lex.Kind == LexicalCodeBlock {
+					checkedCodeBlock++
+				}
+				// A name never lies in a comment, a keyword or a region body;
+				// a token in a string or code block is a dispatch target,
+				// which lies wholly inside it.
+				if (lex.Kind != LexicalString && lex.Kind != LexicalCodeBlock) || !inside(sem.Range, lex.Range) || sem.Type != SemanticFunction {
 					t.Errorf("%s: semantic token %+v (type %s) overlaps the %s at %+v",
 						name, sem.Range, SemanticTokenTypes[sem.Type], lex.Kind, lex.Range)
 				}
 			}
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no fixture has a dispatch target inside a string")
+	if checked == 0 || checkedCodeBlock == 0 {
+		t.Fatalf("expected dispatch target overlaps in both string (%d) and codeBlock (%d)", checked, checkedCodeBlock)
 	}
 }
 

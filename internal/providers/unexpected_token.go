@@ -789,19 +789,12 @@ func deferredToOtherRule(tokens []lexer.Token, se *parser.StatementExprs, idx in
 				return true
 			}
 		}
-		// scientific_notation: `7e2` lexes as number `7` glued to
-		// identifier `e2`, and `.5e1` as `.5` glued to `e1`; the number is
-		// what that rule reports. Only those shapes — a number with no
-		// decimal point, or one starting with the point — are its. A
-		// well-formed number glued to a stray `E` (`2.0E+nVar`) is nobody
-		// else's and stays here.
-		if idx > 0 && tokens[idx-1].Type == lexer.TokenNumber &&
-			tokens[idx-1].Offset+len(tokens[idx-1].Text) == tok.Offset &&
-			(tok.Text[0] == 'e' || tok.Text[0] == 'E') {
-			num := tokens[idx-1].Text
-			if !strings.Contains(num, ".") || strings.HasPrefix(num, ".") {
-				return true
-			}
+		// scientific_notation: only defer true malformed scientific-notation
+		// shapes (`7e2`, `9E+1`, `.5e1`) that checkScientificNotation reports.
+		// Bare `2e;` or trailing garbage (`1e0AND`, `2.0E+nVar`) are nobody
+		// else's and stay here as unexpected_token errors.
+		if _, ok := scientificNotationMatch(tokens, idx-1); ok {
+			return true
 		}
 	}
 	return false
@@ -847,6 +840,9 @@ func bareLogicalOperatorPosition(tokens []lexer.Token, i int) bool {
 	if prev.Type == lexer.TokenPunctuation && prev.Text == ":" {
 		return false
 	}
+	if isUnclosedLogicalOpAt(tokens, i) {
+		return false
+	}
 	if upper == "NOT" {
 		// A bare AND/OR before it is an operator too (`c AND NOT(c)`),
 		// not an operand, as checkBareLogicalOperators has it.
@@ -868,8 +864,12 @@ func notOperandStart(tokens []lexer.Token, next lexer.Token) bool {
 	if next.Text != "[" && !(next.Type == lexer.TokenOperator && (next.Text == "-" || next.Text == "+")) {
 		return false
 	}
+	inline := InlineBodyAt(tokens)
 	for _, d := range parser.CollectDeclarations(tokens) {
 		for _, v := range d.Names {
+			if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
+				continue
+			}
 			if strings.EqualFold(v.Name, "NOT") {
 				return false
 			}

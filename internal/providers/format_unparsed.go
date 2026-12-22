@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"slices"
 	"strings"
 
 	"starlims-lsp/internal/lexer"
@@ -48,8 +49,20 @@ type linePiece struct {
 // its own is left verbatim when the statement had a terminator withheld,
 // and when doing so cannot confuse the block structure: the piece holds no
 // colon keyword and its delimiters balance.
+func declaredDottedOf(tokens []lexer.Token) map[string]bool {
+	if !slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") }) {
+		return nil
+	}
+	return declaredNamesOf(tokens)
+}
+
 func planUnparsed(tokens []lexer.Token) unparsedPlan {
+	return planUnparsedWith(tokens, nil)
+}
+
+func planUnparsedWith(tokens []lexer.Token, extraDeclared map[string]bool) unparsedPlan {
 	plan := unparsedPlan{noTerminator: map[int]bool{}, verbatim: map[int]int{}, joined: map[int]bool{}}
+	declared := mergeNameMaps(extraDeclared, declaredDottedOf(tokens))
 	for _, se := range unparsedStatements(tokens) {
 		pieces := statementPieces(tokens, se)
 		if len(pieces) == 0 {
@@ -62,7 +75,7 @@ func planUnparsed(tokens []lexer.Token) unparsedPlan {
 		cleanFrom := func(k int) bool {
 			groupStart := pieces[k].start
 			for m := k; m < len(pieces); m++ {
-				ok, atEnd := statementParses(tokens, groupStart, pieces[m].end)
+				ok, atEnd := statementParses(tokens, groupStart, pieces[m].end, declared)
 				switch {
 				case ok && m+1 < len(pieces):
 					groupStart = pieces[m+1].start
@@ -88,7 +101,7 @@ func planUnparsed(tokens []lexer.Token) unparsedPlan {
 				break
 			}
 			if !failed {
-				ok, atEnd := statementParses(tokens, groupStart, p.end)
+				ok, atEnd := statementParses(tokens, groupStart, p.end, declared)
 				if ok {
 					if !last {
 						groupStart = pieces[k+1].start
@@ -107,7 +120,7 @@ func planUnparsed(tokens []lexer.Token) unparsedPlan {
 			continue
 		}
 		for _, p := range pieces {
-			if ok, _ := statementParses(tokens, p.start, p.end); !ok && verbatimSafe(tokens, p.start, p.end) {
+			if ok, _ := statementParses(tokens, p.start, p.end, declared); !ok && verbatimSafe(tokens, p.start, p.end) {
 				plan.verbatim[p.start] = p.end
 			}
 		}
@@ -194,13 +207,16 @@ func unparsedStatements(tokens []lexer.Token) []parser.StatementExprs {
 // statement, and, when they do not, whether the parser only ran out of
 // input (more code could still complete it). A statement cannot start with
 // a closing delimiter (issue #355).
-func statementParses(tokens []lexer.Token, start, end int) (ok, atEnd bool) {
+func statementParses(tokens []lexer.Token, start, end int, declared map[string]bool) (ok, atEnd bool) {
 	if isCloseParen(tokens[start]) {
 		return false, false
 	}
 	sub := make([]lexer.Token, 0, end-start+2)
 	sub = append(sub, tokens[start:end+1]...)
 	sub = append(sub, lexer.Token{Type: lexer.TokenEOF})
+	if joined := joinDottedNamesWith(sub, declared); joined != nil {
+		sub = joined
+	}
 	for _, se := range parser.ExtractStatementExpressions(sub) {
 		if se.Unexpected >= 0 {
 			return false, sub[se.Unexpected].Type == lexer.TokenEOF

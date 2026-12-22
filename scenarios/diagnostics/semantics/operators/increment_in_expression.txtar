@@ -21,7 +21,7 @@ next is read. Whole-statement increments stay silent (issue #347).
 	nIndex := 1;
 	vItem := aRows[nIndex++];
 	aSeen[nIndex++] := nIndex;
-	nSum := nIndex++ +nIndex++;
+	nSum := nIndex++ + nIndex++;
 	nIndex++;
 
 	:RETURN vItem;

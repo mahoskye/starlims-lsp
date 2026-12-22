@@ -1063,10 +1063,33 @@ var decoders = map[string]bool{"urldecode": true, "htmldecode": true, "fromjson"
 // by name or by DoProc that the file does not hold. Code blocks are read
 // too.
 func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) bool {
+	return callsForeignDepth(tokens, tokens, procs, includes, 0)
+}
+
+func callsForeignDepth(fileTokens, tokens []lexer.Token, procs map[string]int, includes bool, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	inline := InlineBodyAt(tokens)
+	var seenChain map[int]bool
 	for i, t := range tokens {
+		if inline(tokenToRange(t).Start) {
+			continue
+		}
 		if t.Type == lexer.TokenCodeBlock {
 			if b := readCodeBlock(t); b != nil && callsForeign(b.body(), procs, includes) {
 				return true
+			}
+			if b := readCodeBlock(t); b != nil && inlineCodeCallsForeign(fileTokens, b.body(), procs, includes, depth+1) {
+				return true
+			}
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody && strings.Count(t.Text, "?") > 1 && strings.ContainsAny(t.Text, "(:") {
+			for _, m := range scanMarkers(t.Text, true, false) {
+				if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 && callsForeignDepth(fileTokens, markerTokens(t.Text[m.start+1:m.end-1]), procs, includes, depth+1) {
+					return true
+				}
 			}
 			continue
 		}
@@ -1074,8 +1097,25 @@ func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) boo
 		// (`"select ?o:Set()? as y"`).
 		if s, ok := stringContent(t); ok && strings.Count(s, "?") > 1 && strings.ContainsAny(s, "(:") {
 			for _, m := range scanMarkers(s, true, false) {
-				if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && callsForeign(lexer.NewLexer(s[m.start+1:m.end-1]).Tokenize(), procs, includes) {
+				if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && callsForeignDepth(fileTokens, lexer.NewLexer(s[m.start+1:m.end-1]).Tokenize(), procs, includes, depth+1) {
 					return true
+				}
+			}
+		}
+		if s, ok := closedStringContent(t); ok && strings.ContainsAny(s, "\n\r") && strings.Count(s, "?") > 1 && strings.ContainsAny(s, "(:") {
+			for _, m := range scanMarkers(s, true, false) {
+				if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 && callsForeignDepth(fileTokens, lexer.NewLexer(s[m.start+1:m.end-1]).Tokenize(), procs, includes, depth+1) {
+					return true
+				}
+			}
+		}
+		if !seenChain[i] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?") {
+			if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 && strings.ContainsAny(joined, "(:") {
+				for _, m := range scanMarkers(joined, true, false) {
+					if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 &&
+						callsForeignDepth(fileTokens, markerTokens(joined[m.start+1:m.end-1]), procs, includes, depth+1) {
+						return true
+					}
 				}
 			}
 		}
@@ -1084,6 +1124,9 @@ func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) boo
 		}
 		open := nextSignificantTokenIndex(tokens, i+1)
 		if open < 0 || tokens[open].Text != "(" {
+			continue
+		}
+		if IsDotGluedName(tokens, i) {
 			continue
 		}
 		if memberAt(tokens, i) {
@@ -1096,7 +1139,7 @@ func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) boo
 		at, block := codeBuiltins[fn]
 		block = block && (at > 0 || fn == "eval") // a block's, not SQL's
 		var parts [][]lexer.Token
-		if codeStrings[fn] != nil || block {
+		if codeStrings[fn] != nil || block || fn == "getinlinecode" {
 			parts = callArguments(tokens, open)
 		}
 		lit := nextSignificantTokenIndex(tokens, open+1)
@@ -1107,6 +1150,34 @@ func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) boo
 			literal = false
 		}
 		switch {
+		case fn == "getinlinecode":
+			want := ""
+			if len(parts) > 0 {
+				if name, ok := oneString(parts[0]); ok {
+					want = strings.ToLower(name)
+				}
+			}
+			for _, blk := range allInlineBlocks(fileTokens) {
+				if want != "" && blk.name != want {
+					continue
+				}
+				if callsForeignDepth(fileTokens, blk.body, procs, includes, depth+1) {
+					return true
+				}
+				var sb strings.Builder
+				for _, u := range blk.body {
+					sb.WriteString(u.Text)
+				}
+				raw := sb.String()
+				if strings.Count(raw, "?") > 1 && strings.ContainsAny(raw, "(:") {
+					for _, m := range scanMarkers(raw, true, false) {
+						if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 &&
+							callsForeignDepth(fileTokens, markerTokens(raw[m.start+1:m.end-1]), procs, includes, depth+1) {
+							return true
+						}
+					}
+				}
+			}
 		case fn == "runds", fn == "createudobject", fn == "execinternal":
 			return true
 		case fn == "execfunction", fn == "doproc":
@@ -1131,6 +1202,147 @@ func callsForeign(tokens []lexer.Token, procs map[string]int, includes bool) boo
 		}
 	}
 	return false
+}
+
+// inlineCodeCallsForeign checks whether a code-block body fetches a file-level
+// :BEGININLINECODE block whose code or SQL markers call foreign code.
+func inlineCodeCallsForeign(fileTokens, tokens []lexer.Token, procs map[string]int, includes bool, depth int) bool {
+	if depth >= maxNestedCodeBlockDepth {
+		return false
+	}
+	blocks := allInlineBlocks(fileTokens)
+	if len(blocks) == 0 {
+		return false
+	}
+	var seenChain map[int]bool
+	for i, t := range tokens {
+		if t.Type == lexer.TokenCodeBlock {
+			if b := readCodeBlock(t); b != nil && inlineCodeCallsForeign(fileTokens, b.body(), procs, includes, depth+1) {
+				return true
+			}
+			continue
+		}
+		if t.Type == lexer.TokenRegionBody && strings.Contains(t.Text, "?") {
+			if strings.Count(t.Text, "?") > 1 && strings.ContainsAny(t.Text, "(:") {
+				for _, m := range scanMarkers(t.Text, true, false) {
+					if m.start >= 0 && m.end <= len(t.Text) && m.end-m.start > 2 &&
+						inlineCodeCallsForeign(fileTokens, markerTokens(t.Text[m.start+1:m.end-1]), procs, includes, depth+1) {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		if t.Type == lexer.TokenString {
+			if s, ok := closedStringContent(t); ok && strings.Count(s, "?") > 1 && strings.ContainsAny(s, "(:") {
+				for _, m := range scanMarkers(s, true, false) {
+					if m.start >= 0 && m.end <= len(s) && m.end-m.start > 2 &&
+						inlineCodeCallsForeign(fileTokens, markerTokens(s[m.start+1:m.end-1]), procs, includes, depth+1) {
+						return true
+					}
+				}
+			}
+			if inner, ok := textCodeInnerTokens(tokens, i); ok && inlineCodeCallsForeign(fileTokens, inner, procs, includes, depth+1) {
+				return true
+			}
+			if !seenChain[i] && strings.Contains(t.Text, "?") {
+				if joined, count := joinedLiteralChain(tokens, i, &seenChain); count > 1 && strings.Count(joined, "?") > 1 && strings.ContainsAny(joined, "(:") {
+					for _, m := range scanMarkers(joined, true, false) {
+						if m.start >= 0 && m.end <= len(joined) && m.end-m.start > 2 &&
+							inlineCodeCallsForeign(fileTokens, markerTokens(joined[m.start+1:m.end-1]), procs, includes, depth+1) {
+							return true
+						}
+					}
+				}
+			}
+			continue
+		}
+		if t.Type != lexer.TokenIdentifier || !strings.EqualFold(t.Text, "GetInlineCode") || memberAt(tokens, i) || IsDotGluedName(tokens, i) {
+			continue
+		}
+		open := nextSignificantTokenIndex(tokens, i+1)
+		if open < 0 || tokens[open].Text != "(" {
+			continue
+		}
+		parts := callArguments(tokens, open)
+		want := ""
+		if len(parts) > 0 {
+			if name, ok := oneString(parts[0]); ok {
+				want = strings.ToLower(name)
+			}
+		}
+		for _, blk := range blocks {
+			if want != "" && blk.name != want {
+				continue
+			}
+			if callsForeignDepth(fileTokens, blk.body, procs, includes, depth+1) {
+				return true
+			}
+			var sb strings.Builder
+			for _, u := range blk.body {
+				sb.WriteString(u.Text)
+			}
+			raw := sb.String()
+			if strings.Count(raw, "?") > 1 && strings.ContainsAny(raw, "(:") {
+				for _, m := range scanMarkers(raw, true, false) {
+					if m.start >= 0 && m.end <= len(raw) && m.end-m.start > 2 &&
+						callsForeignDepth(fileTokens, markerTokens(raw[m.start+1:m.end-1]), procs, includes, depth+1) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// joinedLiteralChain concatenates adjacent string literals joined by `+` or
+// `-` starting at tokens[i] (without calling quoteFlowOf, which may hold
+// quoteFlowMu when callsForeign runs).
+func joinedLiteralChain(tokens []lexer.Token, i int, seen *map[int]bool) (string, int) {
+	s, ok := closedStringContent(tokens[i])
+	if !ok {
+		return "", 0
+	}
+	if *seen == nil {
+		*seen = map[int]bool{}
+	}
+	(*seen)[i] = true
+	var sb strings.Builder
+	sb.WriteString(s)
+	count := 1
+	cur := i
+	for {
+		next := nextSignificantTokenIndex(tokens, cur+1)
+		for next >= 0 && tokens[next].Text == ")" {
+			next = nextSignificantTokenIndex(tokens, next+1)
+		}
+		if next < 0 || !joinOperator(tokens[next]) {
+			break
+		}
+		op := tokens[next].Text
+		rhs := nextSignificantTokenIndex(tokens, next+1)
+		for rhs >= 0 && tokens[rhs].Text == "(" {
+			rhs = nextSignificantTokenIndex(tokens, rhs+1)
+		}
+		if rhs < 0 || tokens[rhs].Type != lexer.TokenString {
+			break
+		}
+		part, ok := closedStringContent(tokens[rhs])
+		if !ok {
+			break
+		}
+		if op == "-" {
+			trimmed := strings.TrimRight(sb.String(), " ")
+			sb.Reset()
+			sb.WriteString(trimmed)
+		}
+		sb.WriteString(part)
+		(*seen)[rhs] = true
+		count++
+		cur = rhs
+	}
+	return sb.String(), count
 }
 
 // longStatement is the length, in tokens, past which the flow reads a

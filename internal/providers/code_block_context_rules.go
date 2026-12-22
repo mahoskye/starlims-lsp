@@ -51,11 +51,16 @@ func (b liftedBody) holds(p Position) bool {
 // to the runner: it reads and writes the procedure's variables
 // (`fn := {|q| n := q}; Eval(fn, 9)` leaves 9 in `n`), and inside a class
 // method a bare name in it misses the field as it does in a statement.
+const maxNestedCodeBlockDepth = 64
+
 func liftCodeBlockBodies(tokens []lexer.Token) ([]lexer.Token, []liftedBody) {
 	var bodies []liftedBody
 	var waiting [][]lexer.Token
-	var collect func(block lexer.Token, outer map[string]bool)
-	collect = func(tok lexer.Token, outer map[string]bool) {
+	var collect func(block lexer.Token, outer map[string]bool, depth int)
+	collect = func(tok lexer.Token, outer map[string]bool, depth int) {
+		if depth >= maxNestedCodeBlockDepth {
+			return
+		}
 		block := readCodeBlock(tok)
 		if block == nil || tok.Unterminated || !strings.HasSuffix(tok.Text, "}") {
 			return
@@ -84,7 +89,7 @@ func liftCodeBlockBodies(tokens []lexer.Token) ([]lexer.Token, []liftedBody) {
 		waiting = append(waiting, append(body[:len(body):len(body)], end))
 		for _, inner := range body {
 			if inner.Type == lexer.TokenCodeBlock {
-				collect(inner, parameters)
+				collect(inner, parameters, depth+1)
 			}
 		}
 	}
@@ -103,7 +108,7 @@ func liftCodeBlockBodies(tokens []lexer.Token) ([]lexer.Token, []liftedBody) {
 		out = append(out, tok)
 		switch {
 		case tok.Type == lexer.TokenCodeBlock:
-			collect(tok, nil)
+			collect(tok, nil, 0)
 		case tok.Type == lexer.TokenPunctuation && tok.Text == ";":
 			flush()
 		}
@@ -149,19 +154,34 @@ func checkCodeBlockBodiesInContext(tokens []lexer.Token, opts DiagnosticOptions)
 	}
 
 	// The name a finding is about: the identifier it points at, or the
-	// `?name?` of a SQL string it points into.
+	// `?name?` of a SQL string it points into. Dotted names (`a.b`, `a.v2_3`,
+	// `a.AND + 1`) are keyed by their full dotted name across every constituent
+	// identifier token so dotted code-block parameters match cleanly.
 	names := make(map[Position]string)
-	for _, tok := range lifted {
+	for i, tok := range lifted {
 		switch tok.Type {
 		case lexer.TokenIdentifier:
-			names[Position{Line: tok.Line - 1, Character: tok.Column - 1}] = strings.ToLower(tok.Text)
+			pos := Position{Line: tok.Line - 1, Character: tok.Column - 1}
+			if _, set := names[pos]; !set {
+				names[pos] = strings.ToLower(tok.Text)
+			}
+			if raw, end := dottedNameFromOpt(lifted, i, false); raw != "" {
+				for j := i; j < end; j++ {
+					if lifted[j].Type == lexer.TokenIdentifier {
+						names[Position{Line: lifted[j].Line - 1, Character: lifted[j].Column - 1}] = raw
+					}
+				}
+			}
 		case lexer.TokenString:
 			line, column := tok.Line-1, tok.Column-1
 			runes := []rune(tok.Text)
 			for i, r := range runes {
 				if r == '?' {
 					if end := slices.Index(runes[i+1:], '?'); end > 0 {
-						names[Position{Line: line, Character: column}] = strings.ToLower(string(runes[i+1 : i+1+end]))
+						base := extractBaseVarName(string(runes[i+1 : i+1+end]))
+						if base != "" {
+							names[Position{Line: line, Character: column}] = strings.ToLower(base)
+						}
 					}
 				}
 				if r == '\n' {

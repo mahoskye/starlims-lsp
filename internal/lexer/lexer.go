@@ -87,9 +87,10 @@ func (t Token) RuneLen() int {
 // Lexer tokenizes SSL source code.
 type Lexer struct {
 	input  []rune
-	pos    int
-	line   int
-	column int
+	pos          int
+	line         int
+	column       int
+	inInlineBody bool
 }
 
 // NewLexer creates a new Lexer for the given input.
@@ -232,7 +233,7 @@ func (l *Lexer) Tokenize() []Token {
 		switch {
 		case last.Type == TokenKeyword && strings.EqualFold(last.Text, ":REGION"):
 			closer = ":ENDREGION"
-		case last.Type == TokenKeyword && strings.EqualFold(last.Text, ":BEGININLINECODE"):
+		case !l.inInlineBody && last.Type == TokenKeyword && strings.EqualFold(last.Text, ":BEGININLINECODE"):
 			closer = ":ENDINLINECODE"
 		case closer == ":ENDREGION" && last.Type == TokenWhitespace && strings.Contains(last.Text, "\n"),
 			closer != "" && last.Type == TokenKeyword && strings.HasPrefix(last.Text, ":"):
@@ -550,7 +551,7 @@ func (l *Lexer) isKeywordStart(tokens []Token) bool {
 		if t.Type == TokenWhitespace || t.Type == TokenComment {
 			continue
 		}
-		if !endsReceiver(t) {
+		if !endsReceiverAt(tokens, i) {
 			return true
 		}
 		// `:LABEL` in capitals is the label keyword even written against
@@ -620,6 +621,17 @@ func followOf(text string, glued bool) int {
 	switch c := text[0]; {
 	case c == ';':
 		return followEnd
+	case (c == '+' || c == '-') && len(text) >= 2 && text[1] == c:
+		rest := strings.TrimLeft(text[2:], " \t")
+		if rest == "" || strings.IndexByte(";)],}*/%^=<>#$:", rest[0]) >= 0 {
+			return followMore
+		}
+		if glued {
+			return followOperandOn
+		}
+		return followOperand
+	case (c == '+' || c == '-') && len(text) > 1 && (text[1] == '=' || text[1] == ' ' || text[1] == '\t' || text[1] == '\r' || text[1] == '\n'):
+		return followMore
 	case strings.IndexByte("([+-", c) >= 0 && glued:
 		return followOperandOn
 	case strings.IndexByte("([+-", c) >= 0:
@@ -665,7 +677,7 @@ func (l *Lexer) memberFollows() int {
 	if i >= len(l.input) {
 		return followNone
 	}
-	return followOf(string(l.input[i:min(i+5, len(l.input))]), i == l.pos)
+	return followOf(string(l.input[i:min(i+16, len(l.input))]), i == l.pos)
 }
 
 // blockKeywords shape blocks: on the line after a value, `:ENDIF;` is far
@@ -711,7 +723,7 @@ func keywordMember(tokens []Token, i int, follow int) bool {
 		case u.Type == TokenWhitespace && strings.Contains(u.Text, "\n") && !nextLine:
 			return false
 		case u.Type == TokenWhitespace || u.Type == TokenComment:
-		case !endsReceiver(u):
+		case !endsReceiverAt(tokens, k):
 			return false
 		default:
 			return readsExpression(tokens, k, t.Text)
@@ -734,7 +746,7 @@ func readsExpression(tokens []Token, k int, kw string) bool {
 		return true
 	}
 	switch strings.ToUpper(tokens[head].Text) {
-	case ":RETURN", ":IF", ":WHILE", ":CASE":
+	case ":RETURN", ":IF", ":WHILE", ":CASE", ":DEFAULT":
 		return true
 	case ":FOR":
 		return !forKeywordDue(tokens, k, kw)
@@ -748,6 +760,10 @@ func readsExpression(tokens []Token, k int, kw string) bool {
 // written against it or not (the SSL runner: `:FOR i := 1 :TO n:STEP 2`
 // and `:FOR i := o :Step :TO 6` run).
 func forKeywordDue(tokens []Token, k int, kw string) bool {
+	kwUpper := strings.ToUpper(kw)
+	if kwUpper != ":TO" && kwUpper != ":STEP" {
+		return false
+	}
 	to, step := false, false
 	for ; k >= 0 && tokens[k].Text != ";"; k-- {
 		t := tokens[k]
@@ -756,11 +772,17 @@ func forKeywordDue(tokens []Token, k int, kw string) bool {
 		}
 		switch strings.ToUpper(t.Text) {
 		case ":TO":
+			if kwUpper == ":TO" {
+				return false
+			}
 			to = true
 		case ":STEP":
+			if kwUpper == ":STEP" {
+				return false
+			}
 			step = true
 		case ":FOR":
-			switch strings.ToUpper(kw) {
+			switch kwUpper {
 			case ":TO":
 				return !to
 			case ":STEP":
@@ -780,6 +802,22 @@ func forKeywordDue(tokens []Token, k int, kw string) bool {
 func endsReceiver(t Token) bool {
 	return t.Type == TokenIdentifier || (t.Type == TokenPunctuation && (t.Text == ")" || t.Text == "]")) ||
 		(t.Type == TokenKeyword && strings.EqualFold(t.Text, "NIL")) || dottedMember(t)
+}
+
+// endsReceiverAt reports whether tokens[i] can end a member-access receiver,
+// including digit-bearing dotted names like `a.v2` (`.v` + `2`) and `a.sub_1`
+// (`.sub_` + `1`) whose final token is an adjacent integer TokenNumber glued
+// to a dottedMember.
+func endsReceiverAt(tokens []Token, i int) bool {
+	if i < 0 || i >= len(tokens) {
+		return false
+	}
+	t := tokens[i]
+	if endsReceiver(t) {
+		return true
+	}
+	return i > 0 && t.Type == TokenNumber && !strings.ContainsAny(t.Text, ".eE") &&
+		tokens[i-1].Offset+tokens[i-1].RuneLen() == t.Offset && dottedMember(tokens[i-1])
 }
 
 // peekWord returns the identifier characters starting `offset` runes
@@ -1087,7 +1125,14 @@ func (l *Lexer) lexInlineBody(tokens []Token) []Token {
 	end := l.closerAt(":ENDINLINECODE")
 	var body []Token
 	if end > start {
-		body = NewLexer(string(l.input[start:end])).Tokenize()
+		child := &Lexer{
+			input:        l.input[start:end],
+			pos:          0,
+			line:         1,
+			column:       1,
+			inInlineBody: true,
+		}
+		body = child.Tokenize()
 		body = body[:len(body)-1] // the body's EOF is none
 	}
 	for _, t := range body {

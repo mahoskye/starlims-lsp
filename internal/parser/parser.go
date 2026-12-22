@@ -642,7 +642,15 @@ func (p *Parser) handleBlockEnd(stmt *Node, currentNode *Node, stack *[]*Node) *
 			if starter == nil {
 				continue
 			}
-			if st := p.getFirstSignificantToken(starter); st == nil || p.getNormalizedText(st) != "PROCEDURE" {
+			st := p.getFirstSignificantToken(starter)
+			if st == nil {
+				continue
+			}
+			kw := p.getNormalizedText(st)
+			if kw == "BEGININLINECODE" {
+				return currentNode
+			}
+			if kw != "PROCEDURE" {
 				continue
 			}
 			for len(*stack) > k {
@@ -651,6 +659,23 @@ func (p *Parser) handleBlockEnd(stmt *Node, currentNode *Node, stack *[]*Node) *
 				popped.EndLine = stmt.EndLine
 			}
 			return (*stack)[len(*stack)-1]
+		}
+	}
+
+	if first != nil && p.getNormalizedText(first) == "ENDINLINECODE" {
+		for k := len(*stack) - 1; k > 0; k-- {
+			starter := p.getBlockStarter((*stack)[k])
+			if starter == nil {
+				continue
+			}
+			if st := p.getFirstSignificantToken(starter); st != nil && p.getNormalizedText(st) == "BEGININLINECODE" {
+				for len(*stack) > k {
+					popped := (*stack)[len(*stack)-1]
+					*stack = (*stack)[:len(*stack)-1]
+					popped.EndLine = stmt.EndLine
+				}
+				return (*stack)[len(*stack)-1]
+			}
 		}
 	}
 

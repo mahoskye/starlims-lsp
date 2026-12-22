@@ -270,6 +270,9 @@ func sqlTextArgument(tokens []lexer.Token, first, last int) string {
 	for before >= 0 && after >= 0 && tokens[before].Text == "(" {
 		name := previousSignificantTokenIndex(tokens, before-1)
 		if name >= 0 && tokens[name].Type == lexer.TokenIdentifier {
+			if IsDotGluedName(tokens, name) {
+				return ""
+			}
 			lower := strings.ToLower(tokens[name].Text)
 			at, ok := codeBuiltins[lower]
 			colon := previousSignificantTokenIndex(tokens, name-1)
@@ -467,8 +470,46 @@ func readsAsExpression(s string) bool {
 		}
 		return (word(first) || strings.ContainsRune("([{-!", first)) && (word(last) || strings.ContainsRune(")]}", last))
 	}
-	stmts := parser.ExtractStatementExpressions(lexer.NewLexer(":RETURN " + s + ";").Tokenize())
+	toks := lexer.NewLexer(":RETURN " + s + ";").Tokenize()
+	if joined := joinAnyDottedNames(toks); joined != nil {
+		toks = joined
+	}
+	stmts := parser.ExtractStatementExpressions(toks)
 	return len(stmts) == 1 && stmts[0].Unexpected < 0
+}
+
+// joinAnyDottedNames collapses valid dotted identifiers (`a.b`, `a.v2_3`,
+// `a.b.AND`) in tokens into single TokenIdentifiers so readsAsExpression can
+// parse `?...?` placeholder expressions containing dotted variables.
+func joinAnyDottedNames(tokens []lexer.Token) []lexer.Token {
+	if !slices.ContainsFunc(tokens, func(t lexer.Token) bool { return t.Type == lexer.TokenUnknown && strings.HasPrefix(t.Text, ".") }) {
+		return nil
+	}
+	var out []lexer.Token
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.Type == lexer.TokenIdentifier {
+			if raw, rawEnd := dottedNameFromOpt(tokens, i, false); raw != "" {
+				var text strings.Builder
+				for _, part := range tokens[i:rawEnd] {
+					text.WriteString(part.Text)
+				}
+				if strings.EqualFold(text.String(), raw) {
+					if out == nil {
+						out = append(make([]lexer.Token, 0, len(tokens)), tokens[:i]...)
+					}
+					t.Text = text.String()
+					out = append(out, t)
+					i = rawEnd - 1
+					continue
+				}
+			}
+		}
+		if out != nil {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // scanMarkers reads the markers of text. Where it is open, text joined

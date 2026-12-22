@@ -7,6 +7,48 @@ import (
 	"starlims-lsp/internal/parser"
 )
 
+type codeBlockEntry struct {
+	body   []lexer.Token
+	params map[string]bool // lower-cased parameter names of this block and enclosing blocks
+}
+
+func codeBlockHeaderParams(block *CodeBlockPosition) map[string]bool {
+	var params map[string]bool
+	header := block.Tokens[:block.header]
+	for i := 0; i < len(header); i++ {
+		if header[i].Type != lexer.TokenIdentifier {
+			continue
+		}
+		name, end := dottedNameFromOpt(header, i, false)
+		if name == "" {
+			name = strings.ToLower(header[i].Text)
+		}
+		if params == nil {
+			params = map[string]bool{}
+		}
+		params[name] = true
+		i = end - 1
+	}
+	return params
+}
+
+func mergeNameMaps(a, b map[string]bool) map[string]bool {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		return b
+	}
+	out := make(map[string]bool, len(a)+len(b))
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
 // codeBlockBodies returns the body of every code block in tokens and of
 // the blocks inside those, each as its own token run with line and column
 // counted in the document. A run ends with the block's closing `}`, which
@@ -15,7 +57,19 @@ import (
 // of its own. A block that never closes holds the rest of the file and
 // is not judged; checkUnclosedCodeBlocks reports it.
 func codeBlockBodies(tokens []lexer.Token) [][]lexer.Token {
-	var out [][]lexer.Token
+	entries := codeBlockBodiesDepth(tokens, 0)
+	out := make([][]lexer.Token, len(entries))
+	for i, e := range entries {
+		out[i] = e.body
+	}
+	return out
+}
+
+func codeBlockBodiesDepth(tokens []lexer.Token, depth int) []codeBlockEntry {
+	if depth >= maxNestedCodeBlockDepth {
+		return nil
+	}
+	var out []codeBlockEntry
 	for _, tok := range tokens {
 		if tok.Type != lexer.TokenCodeBlock {
 			continue
@@ -32,8 +86,13 @@ func codeBlockBodies(tokens []lexer.Token) [][]lexer.Token {
 			closing.Offset = body[len(body)-1].Offset + body[len(body)-1].RuneLen()
 		}
 		body = append(body[:len(body):len(body)], closing)
-		out = append(out, body)
-		out = append(out, codeBlockBodies(body)...)
+		params := codeBlockHeaderParams(block)
+		out = append(out, codeBlockEntry{body: body, params: params})
+		before := len(out)
+		out = append(out, codeBlockBodiesDepth(body, depth+1)...)
+		for k := before; k < len(out); k++ {
+			out[k].params = mergeNameMaps(params, out[k].params)
+		}
 	}
 	return out
 }
@@ -53,14 +112,21 @@ func codeBlockBodies(tokens []lexer.Token) [][]lexer.Token {
 // expression and has no statement to move anything to.
 func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInfo, opts DiagnosticOptions) []Diagnostic {
 	var diagnostics []Diagnostic
-	bodies := codeBlockBodies(tokens)
-	if len(bodies) == 0 {
+	entries := codeBlockBodiesDepth(tokens, 0)
+	if len(entries) == 0 {
 		return nil
 	}
 	class := classReferenceContextOf(tokens)
 	procIndex := indexProcsByName(procedures)
-	dotted := declaredNamesOf(tokens)
-	for _, body := range bodies {
+	fileDotted := declaredNamesOf(tokens)
+	fileBound := boundNamesMap(tokens)
+	for _, entry := range entries {
+		body := entry.body
+		dotted := mergeNameMaps(fileDotted, entry.params)
+		bound := mergeNameMaps(fileBound, entry.params)
+		if joined := joinDottedNamesWith(body, dotted); joined != nil {
+			body = joined
+		}
 		stmts := parser.ExtractValueExpressions(body)
 		calls := parser.CollectCallsIn(stmts)
 
@@ -96,14 +162,14 @@ func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInf
 		diagnostics = append(diagnostics, checkIIfGuardIneffective(body, calls)...)
 		diagnostics = append(diagnostics, checkBuiltinExcessArguments(body, calls)...)
 		diagnostics = append(diagnostics, checkNilMethodCalls(body)...)
-		diagnostics = append(diagnostics, checkDotPropertyAccess(body, dotted)...)
+		diagnostics = append(diagnostics, checkDotPropertyAccessWithBound(body, dotted, bound)...)
 		diagnostics = append(diagnostics, checkGluedLogicalOperators(body)...)
 		diagnostics = append(diagnostics, checkClassInstantiationSyntax(body)...)
 		diagnostics = append(diagnostics, checkCreateUdObjectBuiltinClassMisuse(body)...)
 		diagnostics = append(diagnostics, checkNamedSQLParamsWithWrongFunction(body)...)
 		diagnostics = append(diagnostics, checkRunSQLNonDML(body, calls)...)
 		diagnostics = append(diagnostics, checkDirectProcedureCalls(body, procIndex)...)
-		diagnostics = append(diagnostics, checkMissingQuotesInExecFunction(body)...)
+		diagnostics = append(diagnostics, checkMissingQuotesInExecFunctionWithBound(body, bound)...)
 		diagnostics = append(diagnostics, checkNegatedComparison(body, stmts)...)
 		diagnostics = append(diagnostics, checkArrayIndexWholeNumber(body, stmts)...)
 		diagnostics = append(diagnostics, checkMixedLogical(body, stmts)...)

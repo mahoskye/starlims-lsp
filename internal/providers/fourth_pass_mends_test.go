@@ -4416,7 +4416,7 @@ func TestProblems_FiftyFirstPass(t *testing.T) {
 		":BEGININLINECODE R;\nx := 1;\n:EndInlineCode x\n:ENDINLINECODE;\n:RETURN GetInlineCode(\"R\");\n",
 		":BEGININLINECODE R;\nx := 1; :ENDINLINECODE /* c */; y := 2;\n:ENDINLINECODE;\n:RETURN GetInlineCode(\"R\");\n",
 	} {
-		if got := codes(text); slices.Contains(got, "unmatched_block_end") || slices.Contains(got, "keyword_uppercase") {
+		if got := codes(text); slices.Contains(got, "unmatched_block_end") || slices.Contains(got, "keyword_uppercase") || slices.Contains(got, "unknown_token") {
 			t.Errorf("%q: %v", text, got)
 		}
 		if got := fixAll(text); got != text {

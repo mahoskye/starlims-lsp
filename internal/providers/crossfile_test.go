@@ -386,39 +386,39 @@ func extractSites(t *testing.T, src string) []CallSite {
 }
 
 func TestExtractCallSites_DispatchKindsAndRanges(t *testing.T) {
-	src := `:PROCEDURE Run;
+	src := `:INCLUDE SharedLib;
+:PROCEDURE Run;
 :RETURN ExecFunction("Cat.Script.Proc", {1});
 result := DoProc('Other.Thing');
 aData := RunDS("DS_CAT.Orders");
-:INCLUDE SharedLib;
 :ENDPROC;`
 	sites := extractSites(t, src)
 	if len(sites) != 4 {
 		t.Fatalf("expected 4 sites, got %d: %+v", len(sites), sites)
 	}
 
-	if sites[0].Kind != CallDispatch || sites[0].Raw != "Cat.Script.Proc" || sites[0].IsDoProc {
-		t.Errorf("site 0: %+v", sites[0])
+	if sites[0].Kind != CallInclude || sites[0].Raw != "SharedLib" {
+		t.Errorf("site 0 (include): %+v", sites[0])
 	}
-	if sites[0].Range.Start.Line != 1 {
-		t.Errorf("site 0 line = %d, want 1", sites[0].Range.Start.Line)
+	if sites[1].Kind != CallDispatch || sites[1].Raw != "Cat.Script.Proc" || sites[1].IsDoProc {
+		t.Errorf("site 1: %+v", sites[1])
+	}
+	if sites[1].Range.Start.Line != 2 {
+		t.Errorf("site 1 line = %d, want 2", sites[1].Range.Start.Line)
 	}
 	wantStart := len(`:RETURN ExecFunction("`)
-	if sites[0].Range.Start.Character != wantStart {
-		t.Errorf("site 0 start = %d, want %d (content, quotes excluded)", sites[0].Range.Start.Character, wantStart)
+	if sites[1].Range.Start.Character != wantStart {
+		t.Errorf("site 1 start = %d, want %d (content, quotes excluded)", sites[1].Range.Start.Character, wantStart)
 	}
-	if got := sites[0].Range.End.Character - sites[0].Range.Start.Character; got != len("Cat.Script.Proc") {
-		t.Errorf("site 0 span = %d, want %d", got, len("Cat.Script.Proc"))
+	if got := sites[1].Range.End.Character - sites[1].Range.Start.Character; got != len("Cat.Script.Proc") {
+		t.Errorf("site 1 span = %d, want %d", got, len("Cat.Script.Proc"))
 	}
 
-	if sites[1].Kind != CallDispatch || sites[1].Raw != "Other.Thing" || !sites[1].IsDoProc {
-		t.Errorf("site 1 (single quotes): %+v", sites[1])
+	if sites[2].Kind != CallDispatch || sites[2].Raw != "Other.Thing" || !sites[2].IsDoProc {
+		t.Errorf("site 2 (single quotes): %+v", sites[2])
 	}
-	if sites[2].Kind != CallDataSource || sites[2].Raw != "DS_CAT.Orders" {
-		t.Errorf("site 2 (RunDS): %+v", sites[2])
-	}
-	if sites[3].Kind != CallInclude || sites[3].Raw != "SharedLib" {
-		t.Errorf("site 3 (include): %+v", sites[3])
+	if sites[3].Kind != CallDataSource || sites[3].Raw != "DS_CAT.Orders" {
+		t.Errorf("site 3 (RunDS): %+v", sites[3])
 	}
 }
 

@@ -61,8 +61,7 @@ func cliMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int
 	case first == "--format":
 		return formatMain(args[1:], stdin, stdout, stderr), false
 	case first == "--export-signatures":
-		runExportSignatures()
-		return exitOK, false
+		return exportSignaturesMain(args[1:], stdout, stderr), false
 	case first == "--help" || first == "-h":
 		printMainHelp(stdout)
 		return exitOK, false

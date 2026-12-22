@@ -74,6 +74,7 @@ func declaredNames(tokens []lexer.Token, from, end int, scope VariableScope) ([]
 	var names []VariableInfo
 	var indices []int
 	expectingName := true
+	depth := 0
 
 	for i := from; i <= end && i < len(tokens); i++ {
 		t := tokens[i]
@@ -81,8 +82,19 @@ func declaredNames(tokens []lexer.Token, from, end int, scope VariableScope) ([]
 		case lexer.TokenWhitespace, lexer.TokenComment:
 			continue
 		case lexer.TokenPunctuation:
-			if t.Text == "," {
-				expectingName = true
+			switch t.Text {
+			case "(", "[", "{":
+				depth++
+				expectingName = false
+			case ")", "]", "}":
+				if depth > 0 {
+					depth--
+				}
+				expectingName = false
+			case ",":
+				if depth == 0 {
+					expectingName = true
+				}
 			}
 			continue
 		case lexer.TokenIdentifier:

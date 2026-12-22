@@ -112,3 +112,32 @@ func TestDeclarationSpansCoverBindingStatements(t *testing.T) {
 		t.Error("the assignment target is a use, not a binding position")
 	}
 }
+
+func TestCollectDeclarations_SkipsNestedCommasInDefaults(t *testing.T) {
+	cases := []struct {
+		src  string
+		want []string
+	}{
+		{":PARAMETERS a := IIf(.T., 1, OR), b := 1;", []string{"a", "b"}},
+		{":PARAMETERS a := {1, NOT}, b := 1;", []string{"a", "b"}},
+		{":PARAMETERS a := Max(1, nY), b := Func(x, {y, z}), c;", []string{"a", "b", "c"}},
+	}
+	for _, tc := range cases {
+		decls := CollectDeclarations(lexer.NewLexer(tc.src).Tokenize())
+		if len(decls) != 1 {
+			t.Fatalf("%q: got %d declarations, want 1", tc.src, len(decls))
+		}
+		var got []string
+		for _, v := range decls[0].Names {
+			got = append(got, v.Name)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%q: declared names = %v, want %v", tc.src, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Errorf("%q: name[%d] = %q, want %q (all=%v)", tc.src, i, got[i], tc.want[i], got)
+			}
+		}
+	}
+}

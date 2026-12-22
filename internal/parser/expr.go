@@ -293,6 +293,12 @@ func (p *exprParser) unknownHere() *Expr {
 // carries it as a binary node with the assignment operator, nesting to the
 // right, and typing reads a `:=` node as its right-hand value.
 func (p *exprParser) parseAssignable() *Expr {
+	if p.depth >= maxExprDepth {
+		return p.unknownHere()
+	}
+	p.depth++
+	defer func() { p.depth-- }()
+
 	e := p.parseBinary(1)
 	if e.Kind == ExprUnknown {
 		return e

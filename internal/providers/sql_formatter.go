@@ -617,12 +617,14 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 			// expanded puts each column of a SELECT with several on its own
 			// line, one level in (CONFIGURATION 4.2: multi-column SELECT
 			// wrap "Always"). The first column leaves the SELECT line, or
-			// the DISTINCT or ALL after it. A subquery column keeps its '('
-			// at the end of the line before, as `IN (` does.
+			// the DISTINCT, ALL or TOP clause after it. A subquery column
+			// keeps its '(' at the end of the line before, as `IN (` does.
 			if style == "expanded" && !needsBreak && prev != nil && inSelectColumns && projDepth == 0 &&
-				(prev.Text == "," || (prevUpper == "SELECT" || prevUpper == "DISTINCT" || prevUpper == "ALL") &&
-					upperText != "DISTINCT" && upperText != "ALL" && upperText != "TOP" &&
-					selectHasSeveralColumns(nonWSTokens, i)) {
+				(prev.Text == "," ||
+					((prevUpper == "SELECT" || prevUpper == "DISTINCT" || prevUpper == "ALL") &&
+						upperText != "DISTINCT" && upperText != "ALL" && upperText != "TOP" ||
+						afterSelectTopClause(nonWSTokens, i)) &&
+						selectHasSeveralColumns(nonWSTokens, i)) {
 				needsBreak = true
 				extraIndent = f.indentString
 			}
@@ -712,7 +714,7 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 						}
 						extraIndent = strings.Repeat(" ", spaces)
 					} else if inSelectColumns {
-						extraIndent = strings.Repeat(" ", 7) // Align with SELECT columns
+						extraIndent = f.selectColIndent()
 					} else {
 						extraIndent = f.indentString
 					}
@@ -810,7 +812,7 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 						// a CASE item in the SELECT list starts its own line
 						// at the SELECT-list column
 						needsBreak = true
-						extraIndent = strings.Repeat(" ", 7)
+						extraIndent = f.selectColIndent()
 					case !needsBreak && parenDepth > 0 && !subqueryParenDepths[parenDepth] &&
 						f.caseFitsInline(nonWSTokens, i, frame.endIdx, currentLineLen, prev, prevPrevToken):
 						frame.inline = true
@@ -825,7 +827,7 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 						}
 						wrapExtra := f.indentString
 						if inSelectColumns {
-							wrapExtra = strings.Repeat(" ", 7) // SELECT-list column
+							wrapExtra = f.selectColIndent() // SELECT-list column
 						}
 						wrapCol := baseW + len(f.indentString)*parenDepth + len(wrapExtra)
 						if wrapCol < caseCol &&
@@ -898,7 +900,7 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 			tailLen := f.projectionRenderLen(nonWSTokens, i, end)
 			if currentLineLen+1+tailLen > f.opts.MaxLineLength {
 				needsBreak = true
-				extraIndent = strings.Repeat(" ", 7)
+				extraIndent = f.selectColIndent()
 			}
 		}
 
@@ -1017,7 +1019,7 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 		if pendingItemBreak && prev != nil && prev.Text == "," {
 			needsBreak = true
 			if extraIndent == "" {
-				extraIndent = strings.Repeat(" ", 7)
+				extraIndent = f.selectColIndent()
 			}
 			pendingItemBreak = false
 		}
@@ -1085,8 +1087,8 @@ func (f *SQLFormatter) FormatSQL(sql string, baseIndent string) string {
 			if (prev == nil || (prev.Type != SQLTokenFunction && prev.Type != SQLTokenIdentifier)) &&
 				!isSQLSubqueryOpen(nonWSTokens, i) {
 				if closeIdx := matchingSQLParen(nonWSTokens, i); nonWSTokens[closeIdx].Text == ")" &&
-					f.opts.MaxLineLength > 0 &&
-					currentLineLen+f.projectionRenderLen(nonWSTokens, i+1, closeIdx+1) <= f.opts.MaxLineLength {
+					(f.opts.MaxLineLength == 0 ||
+						currentLineLen+f.projectionRenderLen(nonWSTokens, i+1, closeIdx+1) <= f.opts.MaxLineLength) {
 					inlineGroups[parenDepth] = true
 				}
 			}
@@ -1190,18 +1192,31 @@ func findSQLCaseEnd(tokens []SQLToken, start int) int {
 	return len(tokens)
 }
 
+// selectColIndent returns the continuation indent for items in a SELECT list:
+// one indent level in expanded style, or column 7 (aligned under "SELECT ") in
+// canonicalCompact/standard styles.
+func (f *SQLFormatter) selectColIndent() string {
+	if f.opts.Style == "expanded" {
+		return f.indentString
+	}
+	return strings.Repeat(" ", 7)
+}
+
 // caseFitsInline reports whether the CASE at start, together with the rest
 // of the argument list it sits in, fits on the current line — the inline
 // form the reference uses for `SUM(CASE WHEN ... THEN 1 ELSE 0 END)`. A CASE
 // holding a subquery never stays inline: the subquery breaks regardless.
 func (f *SQLFormatter) caseFitsInline(tokens []SQLToken, start, end, lineLen int, prev, prevPrev *SQLToken) bool {
-	if f.opts.MaxLineLength <= 0 || end >= len(tokens) {
+	if f.opts.MaxLineLength < 0 || end >= len(tokens) {
 		return false
 	}
 	for j := start; j <= end; j++ {
 		if tokens[j].Type == SQLTokenKeyword && strings.ToUpper(tokens[j].Text) == "SELECT" {
 			return false
 		}
+	}
+	if f.opts.MaxLineLength == 0 {
+		return true
 	}
 	// Extend through the ')' closing the enclosing argument list.
 	stop := end + 1
@@ -1329,7 +1344,7 @@ func (f *SQLFormatter) caseValueBreaks(tokens []SQLToken, kwIdx, valStart, valEn
 // line length to fit against, or no THEN follows. A nested CASE inside the
 // predicate is measured as written.
 func (f *SQLFormatter) whenPredicateInline(tokens []SQLToken, whenIdx, col int) int {
-	if f.opts.MaxLineLength <= 0 {
+	if f.opts.MaxLineLength < 0 {
 		return -1
 	}
 	nest, paren := 0, 0
@@ -1343,7 +1358,7 @@ func (f *SQLFormatter) whenPredicateInline(tokens []SQLToken, whenIdx, col int) 
 		if nest == 0 && paren == 0 && isKw {
 			switch upper {
 			case "THEN":
-				if col+f.projectionRenderLen(tokens, whenIdx, j+1) <= f.opts.MaxLineLength {
+				if f.opts.MaxLineLength == 0 || col+f.projectionRenderLen(tokens, whenIdx, j+1) <= f.opts.MaxLineLength {
 					return j
 				}
 				return -1
@@ -2228,6 +2243,50 @@ func hasUnterminatedSQLBlockComment(content string) bool {
 // selectHasSeveralColumns reports whether the SELECT list that starts at
 // tokens[i] has a comma of its own before its FROM, or before the end of
 // its parenthesis: whether it lists more than one column.
+// afterSelectTopClause reports whether tokens[i] is the first select-list item
+// immediately following a `SELECT [DISTINCT|ALL] TOP <n|(expr)> [PERCENT] [WITH TIES]`
+// prefix.
+func afterSelectTopClause(tokens []SQLToken, i int) bool {
+	if i < 2 {
+		return false
+	}
+	upper := strings.ToUpper(tokens[i].Text)
+	if upper == "PERCENT" || upper == "WITH" || upper == "TIES" {
+		return false
+	}
+	j := i - 1
+	if j >= 1 && strings.EqualFold(tokens[j].Text, "TIES") && strings.EqualFold(tokens[j-1].Text, "WITH") {
+		j -= 2
+	}
+	if j >= 0 && strings.EqualFold(tokens[j].Text, "PERCENT") {
+		j--
+	}
+	if j < 1 {
+		return false
+	}
+	if tokens[j].Text == ")" {
+		depth := 1
+		for j--; j >= 0 && depth > 0; j-- {
+			switch tokens[j].Text {
+			case ")":
+				depth++
+			case "(":
+				depth--
+			}
+		}
+		if depth != 0 || j < 0 {
+			return false
+		}
+	} else {
+		j--
+	}
+	if j < 1 || !strings.EqualFold(tokens[j].Text, "TOP") {
+		return false
+	}
+	prev := strings.ToUpper(tokens[j-1].Text)
+	return prev == "SELECT" || prev == "DISTINCT" || prev == "ALL"
+}
+
 func selectHasSeveralColumns(tokens []SQLToken, i int) bool {
 	depth := 0
 	for ; i < len(tokens); i++ {

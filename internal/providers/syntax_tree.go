@@ -237,11 +237,11 @@ func (b *treeBuilder) leaf(c *parser.Node, span Range, kw string) *SyntaxNode {
 				if name == "" {
 					name, located = "Region", ""
 				}
-				col, length := regionNameSpan(t, located)
+				nameLine, col, length := regionNameSpanPos(t, located)
 				n.Kind, n.Name = SyntaxRegionStart, name
 				n.NameRange = &Range{
-					Start: Position{Line: t.Line - 1, Character: col},
-					End:   Position{Line: t.Line - 1, Character: col + length},
+					Start: Position{Line: nameLine - 1, Character: col},
+					End:   Position{Line: nameLine - 1, Character: col + length},
 				}
 			} else if treeRegionEnd.MatchString(text) {
 				n.Kind = SyntaxRegionEnd
@@ -356,6 +356,11 @@ func headerName(c *parser.Node, whole bool) (string, *Range) {
 				return name, &Range{Start: start, End: Position{Line: start.Line, Character: start.Character + utf8.RuneCountInString(name)}}
 			}
 			return t.Text, &Range{Start: start, End: tokenEnd(t)}
+		case t.Type == lexer.TokenString && seenKeyword && !whole && !t.Unterminated && isClosedNonEmptyString(t.Text):
+			runes := []rune(t.Text)
+			name := string(runes[1 : len(runes)-1])
+			start := Position{Line: t.Line - 1, Character: t.Column - 1}
+			return name, &Range{Start: start, End: tokenEnd(t)}
 		case t.Type != lexer.TokenWhitespace && t.Type != lexer.TokenComment && seenKeyword:
 			return "", nil
 		}

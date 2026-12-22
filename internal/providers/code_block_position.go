@@ -87,12 +87,23 @@ func readCodeBlock(tok lexer.Token) *CodeBlockPosition {
 		Tokens: append(header, tokensAt(text[bodyStart:], tok, text[:bodyStart])...),
 		header: len(header),
 	}
-	for _, t := range header {
-		if t.Type == lexer.TokenIdentifier {
-			block.Parameters = append(block.Parameters, parser.VariableInfo{
-				Name: t.Text, Line: t.Line, Column: t.Column, Scope: scopeCodeBlock,
-			})
+	for i := 0; i < len(header); i++ {
+		t := header[i]
+		if t.Type != lexer.TokenIdentifier {
+			continue
 		}
+		name := t.Text
+		if dotted, end := dottedNameFromOpt(header, i, false); dotted != "" {
+			var sb strings.Builder
+			for j := i; j < end; j++ {
+				sb.WriteString(header[j].Text)
+			}
+			name = sb.String()
+			i = end - 1
+		}
+		block.Parameters = append(block.Parameters, parser.VariableInfo{
+			Name: name, Line: t.Line, Column: t.Column, Scope: scopeCodeBlock,
+		})
 	}
 	return block
 }
@@ -100,6 +111,14 @@ func readCodeBlock(tok lexer.Token) *CodeBlockPosition {
 // body returns the tokens after the parameter list.
 func (b *CodeBlockPosition) body() []lexer.Token {
 	return b.Tokens[b.header:]
+}
+
+// Role classifies the identifier at index i of the block's tokens.
+func (b *CodeBlockPosition) Role(i int) parser.IdentifierRole {
+	if b == nil {
+		return parser.RoleUnclassified
+	}
+	return b.role(i)
 }
 
 // role classifies the identifier at index i of the block's tokens.
@@ -160,6 +179,7 @@ func useInText(tokens []lexer.Token, text string, line, column int) (use *occurr
 	// The token the cursor is in holds the use, if any: it alone is read
 	// (a string reads the chain it stands in).
 	var s occurrenceScanner
+	s.declaredDotted = declaredDottedOf(tokens)
 	if i := tokenCovering(tokens, line, column); i >= 0 {
 		s.token(tokens, i, parser.RoleUnclassified, Position{}, nil)
 	}
@@ -236,6 +256,19 @@ func (b *CodeBlockPosition) HasParameter(name string) bool {
 // position can mean: none after a `:`, where it is a member of the receiver,
 // and only the parameter where it names one.
 func (b *CodeBlockPosition) Symbols(line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) ([]parser.ProcedureInfo, []parser.VariableInfo) {
+	return b.SymbolsIn(nil, line, column, procedures, variables)
+}
+
+// SymbolsIn is Symbols with the enclosing file's tokens supplied so logical-suffix
+// dotted variables declared in the file (`a.AND`, `a.OR`, `a.NOT`) are recognized
+// inside the code block without wiping `procedures`.
+func (b *CodeBlockPosition) SymbolsIn(fileTokens []lexer.Token, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) ([]parser.ProcedureInfo, []parser.VariableInfo) {
+	if dotted, _, _, ok := dottedIdentifierIn(b.Tokens, fileTokens, b, line, column); ok {
+		if b.HasParameter(dotted) {
+			return nil, b.Parameters
+		}
+		return procedures, nil
+	}
 	for i, t := range b.Tokens {
 		if t.Type != lexer.TokenIdentifier || t.Line != line || column < t.Column || column > t.Column+t.RuneLen() {
 			continue
@@ -249,4 +282,166 @@ func (b *CodeBlockPosition) Symbols(line, column int, procedures []parser.Proced
 		break
 	}
 	return procedures, variables
+}
+
+// dottedIdentifierAt reports whether the 1-based (line, column) cursor sits on
+// any segment of a dotted identifier (`a.b`, `a.v2_3`, `a.AND`), looking inside
+// the innermost code block if any. Returns the source-cased dotted name, its
+// 0-based Range, the innermost CodeBlockPosition (or nil at top level), and true.
+func dottedIdentifierAt(tokens []lexer.Token, line, column int) (string, Range, *CodeBlockPosition, bool) {
+	around, block := tokensAround(tokens, line, column)
+	return dottedIdentifierIn(around, tokens, block, line, column)
+}
+
+func dottedIdentifierIn(around, fileTokens []lexer.Token, block *CodeBlockPosition, line, column int) (string, Range, *CodeBlockPosition, bool) {
+	var declared map[string]bool
+	declaredLoaded := false
+	isDeclared := func(lower string) bool {
+		if block != nil && block.HasParameter(lower) {
+			return true
+		}
+		if fileTokens == nil {
+			return false
+		}
+		if !declaredLoaded {
+			declared = declaredDottedOf(fileTokens)
+			declaredLoaded = true
+		}
+		return declared[lower]
+	}
+	for i := 0; i < len(around); i++ {
+		if around[i].Type != lexer.TokenIdentifier {
+			continue
+		}
+		if around[i].Line != line {
+			if around[i].Line > line {
+				break
+			}
+			continue
+		}
+		if followsMemberColon(around, i) {
+			continue
+		}
+		if dotGluedIdent(around, i) {
+			if _, rawEnd := dottedNameFromOpt(around, i, false); rawEnd > i {
+				i = rawEnd - 1
+			}
+			continue
+		}
+		if p := previousSignificantTokenIndex(around, i-1); p >= 0 && around[p].Type == lexer.TokenKeyword {
+			switch strings.ToUpper(around[p].Text) {
+			case ":INCLUDE", ":INHERIT", ":PROCEDURE", ":CLASS", ":LABEL", ":REGION", ":BEGININLINECODE", ":ENDREGION", ":ENDINLINECODE":
+				continue
+			}
+		}
+		raw, rawEnd := dottedNameFromOpt(around, i, false)
+		if raw == "" {
+			continue
+		}
+		stopped, sEnd := dottedNameFrom(around, i)
+		useEnd := sEnd
+		if stopped == "" {
+			if isDeclared(raw) {
+				useEnd = rawEnd
+			} else {
+				continue
+			}
+		} else if rawEnd > sEnd && isDeclared(raw) {
+			useEnd = rawEnd
+		}
+		if gluedLogicalOperator(around, useEnd) {
+			i = useEnd - 1
+			continue
+		}
+		if isUnclosedLogicalOpAt(around, useEnd) {
+			i = useEnd - 1
+			continue
+		}
+		first, last := around[i], around[useEnd-1]
+		startCol := first.Column
+		endCol := last.Column + last.RuneLen()
+		if column >= startCol && column <= endCol {
+			var sb strings.Builder
+			for j := i; j < useEnd; j++ {
+				sb.WriteString(around[j].Text)
+			}
+			rng := Range{
+				Start: Position{Line: first.Line - 1, Character: startCol - 1},
+				End:   Position{Line: last.Line - 1, Character: endCol - 1},
+			}
+			return sb.String(), rng, block, true
+		}
+		i = useEnd - 1
+	}
+	return "", Range{}, nil, false
+}
+
+// IsDottedOrDotGluedAt reports whether the 1-based (line, column) position
+// stands inside a dotted identifier (`Request.b`, `Request.t.a`) or a
+// dot-glued tail (`o.b.Request`, `o.t.Response`), including inside a code block.
+func IsDottedOrDotGluedAt(tokens []lexer.Token, line, column int) bool {
+	if _, _, _, ok := dottedIdentifierAt(tokens, line, column); ok {
+		return true
+	}
+	around, _ := tokensAround(tokens, line, column)
+	for i, t := range around {
+		if t.Line != line {
+			continue
+		}
+		if column >= t.Column && column <= t.Column+t.RuneLen() &&
+			(dotGluedIdent(around, i) || dottedNameAround(around, i) != "" || isParityShiftedDotKeyword(around, i+1)) {
+			return true
+		}
+		if column >= t.Column && column <= t.Column+t.RuneLen() && hasAdjacentDotNumber(around, i) {
+			return true
+		}
+		if column >= t.Column && column <= t.Column+t.RuneLen() && hasGluedLogicalOrBareDotAfter(around, i) {
+			return true
+		}
+		if column >= t.Column && column <= t.Column+t.RuneLen() && hasUnclosedLogicalOpAfter(around, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// dottedVariableDeclInfo finds the :DECLARE / :PARAMETERS / :PUBLIC
+// declaration of a dotted variable name (`a.b`, `a.v2_3`) outside inline
+// bodies, preferring a declaration in the same procedure as (line, column)
+// before falling back to top-level declarations.
+func dottedVariableDeclInfo(tokens []lexer.Token, dotted string, procedures []parser.ProcedureInfo, line, column int) *parser.VariableInfo {
+	lower := strings.ToLower(dotted)
+	inline := InlineBodyAt(tokens)
+	spans := buildProcSpans(tokens, procedures)
+	cursorSpan := findProcSpan(spans, line, column)
+	var fallback *parser.VariableInfo
+	for _, decl := range parser.CollectDeclarations(tokens) {
+		for _, idx := range decl.Indices {
+			if inline(Position{Line: tokens[idx].Line - 1, Character: tokens[idx].Column - 1}) {
+				continue
+			}
+			raw, end := dottedNameFromOpt(tokens, idx, false)
+			if raw != lower {
+				continue
+			}
+			var sb strings.Builder
+			for j := idx; j < end; j++ {
+				sb.WriteString(tokens[j].Text)
+			}
+			info := &parser.VariableInfo{
+				Name:   sb.String(),
+				Line:   tokens[idx].Line,
+				Column: tokens[idx].Column,
+				Scope:  decl.Scope,
+			}
+			declSpan := findProcSpan(spans, info.Line, info.Column)
+			if cursorSpan != nil && procSpanContains(*cursorSpan, info.Line, info.Column) {
+				return info
+			}
+			if (declSpan == nil || decl.Scope == parser.ScopePublic) && fallback == nil {
+				fallback = info
+			}
+		}
+	}
+	return fallback
 }

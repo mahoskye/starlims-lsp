@@ -64,7 +64,7 @@ func typedReceiverPass(tokens []lexer.Token, typed map[string]string, endpointFi
 			continue
 		}
 		if typeName := resolveProducerExpr(tokens, rhsIdx, typed, endpointFile, key); typeName != "" {
-			name := key(tokens[i].Text, tokens[i].Line)
+			name := key(tokens[i].Text, tokens[i].Line, tokens[i].Column)
 			if typed[name] != typeName {
 				typed[name] = typeName
 				changed = true
@@ -107,7 +107,7 @@ func resolveProducerExpr(tokens []lexer.Token, rhsIdx int, typed map[string]stri
 	case chainOpens:
 		// Member call on a typed variable or an endpoint ambient.
 		base := ""
-		if t, ok := typed[key(head, tokens[rhsIdx].Line)]; ok {
+		if t, ok := typed[key(head, tokens[rhsIdx].Line, tokens[rhsIdx].Column)]; ok {
 			base = t
 		} else if endpointFile && strings.EqualFold(head, "Request") {
 			base = "SSLRequest"

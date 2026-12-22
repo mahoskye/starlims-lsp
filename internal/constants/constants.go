@@ -174,6 +174,13 @@ var ParameterizedSQLFunctions = []string{
 	"XmlExportSql",
 }
 
+// NamedAtSQLFunctions are SQL-related functions that take '@name' parameter
+// markers with parallel name and value arrays (rather than SQLExecute's
+// '?var?' substitution or positional '?' markers).
+var NamedAtSQLFunctions = []string{
+	"GetSSLDataset",
+}
+
 // IsSQLFunction checks if a function name, in any case, is any SQL-related
 // function.
 func IsSQLFunction(name string) bool {
@@ -183,6 +190,11 @@ func IsSQLFunction(name string) bool {
 		}
 	}
 	for _, f := range ParameterizedSQLFunctions {
+		if strings.EqualFold(name, f) {
+			return true
+		}
+	}
+	for _, f := range NamedAtSQLFunctions {
 		if strings.EqualFold(name, f) {
 			return true
 		}

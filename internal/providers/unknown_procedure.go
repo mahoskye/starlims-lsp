@@ -67,10 +67,10 @@ func reachOf(tokens []lexer.Token, sites []ClassSite, reached *ReachedProcedures
 	// An inline-code body is text the class reads, not code it compiles
 	// (the SSL runner: "Invalid method in call Base:b()" for a class whose
 	// only B is declared in one).
-	inline := InlineCodeLines(tokens)
+	inline := InlineBodyAt(tokens)
 	if reached == nil {
 		for _, site := range sites {
-			if site.Kind == ClassInherit && !inline(site.NameRange().Start.Line+1) {
+			if site.Kind == ClassInherit {
 				return nil, nil, nil, false
 			}
 		}
@@ -84,7 +84,7 @@ func reachOf(tokens []lexer.Token, sites []ClassSite, reached *ReachedProcedures
 	}
 	own, included, inherited = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, token := range tokens {
-		if token.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PROCEDURE") || inline(token.Line) {
+		if token.Type != lexer.TokenKeyword || !strings.EqualFold(strings.TrimPrefix(token.Text, ":"), "PROCEDURE") || inline(tokenToRange(token).Start) {
 			continue
 		}
 		// Written whole: `:PROCEDURE B.X` declares `B.X`, no `B`.
@@ -120,15 +120,12 @@ func missingMethods(tokens []lexer.Token, sites []ClassSite, reached *ReachedPro
 	if !known {
 		return nil, false
 	}
-	// An inline-code body is text the class reads, not code it compiles
-	// (the SSL runner compiles a class whose body calls `Me:Nope()`).
-	inline := InlineCodeLines(tokens)
 	inherits := false
 	for _, site := range sites {
-		inherits = inherits || site.Kind == ClassInherit && !inline(site.NameRange().Start.Line+1)
+		inherits = inherits || site.Kind == ClassInherit
 	}
 	for _, site := range sites {
-		if site.Kind != ClassMethod || site.Class != "" || inline(site.NameRange().Start.Line+1) {
+		if site.Kind != ClassMethod || site.Class != "" {
 			continue
 		}
 		name := strings.ToLower(site.Method)

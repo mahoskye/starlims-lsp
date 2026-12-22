@@ -154,6 +154,9 @@ func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSit
 		if call.Call == nil || call.Call.Start < 0 || call.Call.Start >= len(tokens) {
 			continue
 		}
+		if IsDotGluedName(tokens, call.Call.Start) {
+			continue
+		}
 		// Parentheses change nothing on the target either: the SSL runner
 		// refuses `DoProc(("Helper"), a)` as it does `DoProc("Helper", a)`.
 		target, args := stripGroups(call.Args[0]), call.Args[1]
@@ -288,6 +291,9 @@ func checkBuiltinExcessArguments(tokens []lexer.Token, calls []parser.CallSite) 
 		// A qualified call is the receiver's method, not the builtin
 		// (`oDoc:Left(...)` is the object's Left).
 		if call.Qualified() {
+			continue
+		}
+		if call.Call != nil && IsDotGluedName(tokens, call.Call.Start) {
 			continue
 		}
 		lower := strings.ToLower(call.Name)

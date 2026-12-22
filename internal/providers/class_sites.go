@@ -101,7 +101,11 @@ func ExtractClassMemberSites(tokens []lexer.Token) []ClassSite {
 // has one of the name.
 func ExtractMemberSites(tokens []lexer.Token) (sites, unsettled []ClassSite) {
 	scopes, classes := variableClasses(tokens)
+	inline := InlineBodyAt(tokens)
 	for i, token := range tokens {
+		if inline(tokenToRange(token).Start) {
+			continue
+		}
 		switch token.Type {
 		case lexer.TokenCodeBlock:
 			// A method a code block calls is called where the block runs,
@@ -196,16 +200,22 @@ func ClassSiteAt(sites []ClassSite, line, column int) (ClassSite, bool) {
 // the token at idx is a variable whose class is settled where it stands
 // (ExtractClassSites), and "" otherwise.
 func SettledClass(tokens []lexer.Token, idx int) string {
-	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenIdentifier {
-		return ""
-	}
-	// A member of something else is not the variable of that name.
-	if prev := previousSignificantTokenIndex(tokens, idx-1); prev >= 0 &&
-		tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
+	if !IsStandaloneCompletionReceiver(tokens, idx) {
 		return ""
 	}
 	scopes, classes := variableClasses(tokens)
 	return classes[scopes[idx]][strings.ToLower(tokens[idx].Text)]
+}
+
+// SettledClassInScope returns the class target variable name was created as at
+// the 1-based (line, column) position (including inside code blocks), or "".
+func SettledClassInScope(tokens []lexer.Token, name string, line, column int) string {
+	idx := tokenCovering(tokens, line, column)
+	if idx < 0 {
+		return ""
+	}
+	scopes, classes := variableClasses(tokens)
+	return classes[scopes[idx]][strings.ToLower(name)]
 }
 
 // ClassStatement reads a class file's :CLASS statement: the name it
@@ -231,7 +241,10 @@ func ClassStatement(tokens []lexer.Token) (name string, at Range, isClass bool) 
 // CreateUdObject("Class"…, the class named by one string literal alone,
 // returning the string token.
 func createdClassAt(tokens []lexer.Token, i int) (lexer.Token, bool) {
-	if !strings.EqualFold(tokens[i].Text, "CreateUdObject") {
+	if !strings.EqualFold(tokens[i].Text, "CreateUdObject") || followsMemberColon(tokens, i) {
+		return lexer.Token{}, false
+	}
+	if IsDotGluedName(tokens, i) {
 		return lexer.Token{}, false
 	}
 	parenIdx := nextSignificantTokenIndex(tokens, i+1)
@@ -274,9 +287,9 @@ func memberSiteAt(tokens []lexer.Token, i int) (ClassSite, bool) {
 		tokens[parenIdx].Type == lexer.TokenPunctuation && tokens[parenIdx].Text == "(" {
 		kind = ClassMethod
 	}
-	// The receiver must be a whole name: not the member of something else.
-	if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
-		tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
+	// The receiver must be a standalone variable name: not a member after `:`,
+	// nor a dot/number-glued tail (`o.b.oRule`, `o.2oRule`).
+	if !IsStandaloneReceiver(tokens, i) {
 		return ClassSite{}, false
 	}
 	receiver := tokens[i]
@@ -307,9 +320,51 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 	assigned := map[int]map[string]bool{}
 	public := map[string]bool{}
 	names := func(i int, each func(string)) {
-		for j := i + 1; j < len(tokens) && !(tokens[j].Type == lexer.TokenPunctuation && tokens[j].Text == ";"); j++ {
-			if tokens[j].Type == lexer.TokenIdentifier {
-				each(strings.ToLower(tokens[j].Text))
+		// Only collect declared parameter/variable names; skip inline default
+		// expressions (`:PARAMETERS sA := Func(oRule);`) and stop at a new
+		// statement keyword if `;` is missing.
+		expectName := true
+		paren, bracket, brace := 0, 0, 0
+		for j := i + 1; j < len(tokens); j++ {
+			t := tokens[j]
+			if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
+				continue
+			}
+			if t.Type == lexer.TokenEOF {
+				break
+			}
+			if paren == 0 && bracket == 0 && brace == 0 {
+				if t.Type == lexer.TokenPunctuation && t.Text == ";" {
+					break
+				}
+				if t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":") {
+					break
+				}
+				if t.Type == lexer.TokenPunctuation && t.Text == "," {
+					expectName = true
+					continue
+				}
+				if expectName && t.Type == lexer.TokenIdentifier {
+					each(strings.ToLower(t.Text))
+					expectName = false
+					continue
+				}
+			}
+			if t.Type == lexer.TokenPunctuation {
+				switch t.Text {
+				case "(":
+					paren++
+				case ")":
+					paren = max(paren-1, 0)
+				case "[":
+					bracket++
+				case "]":
+					bracket = max(bracket-1, 0)
+				case "{":
+					brace++
+				case "}":
+					brace = max(brace-1, 0)
+				}
 			}
 		}
 	}
@@ -319,8 +374,13 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 		}
 		sets[scope][name] = true
 	}
+	inInline := InlineBodyAt(tokens)
 	scope, procedures := 0, 0
 	for i, token := range tokens {
+		if inInline(tokenToRange(token).Start) {
+			scopes[i] = scope
+			continue
+		}
 		if token.Type == lexer.TokenKeyword {
 			switch strings.ToUpper(strings.TrimPrefix(token.Text, ":")) {
 			case "PROCEDURE":
@@ -351,9 +411,9 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 		if opIdx < 0 || tokens[opIdx].Type != lexer.TokenOperator || tokens[opIdx].Text != ":=" {
 			continue
 		}
-		// oObject:Property := … assigns a member, not the variable.
-		if prev := previousSignificantTokenIndex(tokens, i-1); prev >= 0 &&
-			tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
+		// Only statement-start variable assignments settle a variable's class
+		// (`oObject:Property := …` and `o.b.Request := …` do not).
+		if !atStatementStart(tokens, i) {
 			continue
 		}
 		name := strings.ToLower(token.Text)

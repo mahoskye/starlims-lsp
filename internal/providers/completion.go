@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"starlims-lsp/internal/constants"
+	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
 )
 
@@ -434,16 +435,42 @@ func GetProcedureNameCompletions(procedures []parser.ProcedureInfo) []Completion
 // and parameters are out of scope (issue #258). Names are de-duplicated
 // case-insensitively, the nearest scope winning.
 func VisibleVariables(procedures []parser.ProcedureInfo, variables []parser.VariableInfo, line int) []parser.VariableInfo {
-	cursorProc := parser.FindProcedureAtLine(procedures, line)
+	return VisibleVariablesAtPosition(nil, procedures, variables, line, 0)
+}
+
+// VisibleVariablesAtPosition is VisibleVariables with token-span precision so
+// two procedures sharing one line keep distinct local/parameter scopes.
+func VisibleVariablesAtPosition(tokens []lexer.Token, procedures []parser.ProcedureInfo, variables []parser.VariableInfo, line, column int) []parser.VariableInfo {
+	variables = nonInlineVariables(tokens, variables)
+	spans := buildProcSpans(tokens, procedures)
+	var cursorSpan *procSpan
+	var cursorProc *parser.ProcedureInfo
+	if len(spans) > 0 && column > 0 {
+		cursorSpan = findProcSpan(spans, line, column)
+		if cursorSpan != nil {
+			cursorProc = cursorSpan.proc
+		}
+	} else {
+		cursorProc = parser.FindProcedureAtLine(procedures, line)
+	}
 	inCursorProc := func(v parser.VariableInfo) bool {
+		if cursorSpan != nil {
+			return procSpanContains(*cursorSpan, v.Line, v.Column)
+		}
 		return cursorProc != nil && v.Line >= cursorProc.StartLine && v.Line <= cursorProc.EndLine
+	}
+	inAnyProc := func(v parser.VariableInfo) bool {
+		if len(spans) > 0 {
+			return findProcSpan(spans, v.Line, v.Column) != nil
+		}
+		return parser.FindProcedureAtLine(procedures, v.Line) != nil
 	}
 	var local, outer []parser.VariableInfo
 	for _, v := range variables {
 		switch {
 		case inCursorProc(v):
 			local = append(local, v)
-		case v.Scope == parser.ScopePublic || parser.FindProcedureAtLine(procedures, v.Line) == nil:
+		case v.Scope == parser.ScopePublic || !inAnyProc(v):
 			outer = append(outer, v)
 		}
 	}
@@ -853,11 +880,11 @@ func getStandardSnippets() []CompletionItem {
 			Detail:        "SSL Class Definition",
 			Documentation: "Define a new class",
 			InsertText: `:CLASS ${1:ClassName};
-	:INHERIT ${2:BaseClass};
+:INHERIT ${2:Category.BaseClass};
 
-	:DECLARE ${3:sValue};
+:DECLARE ${3:sValue};
 
-	:PROCEDURE ${4:MethodName};
+:PROCEDURE ${4:MethodName};
 	${5}
 :ENDPROC;
 
@@ -872,11 +899,11 @@ func getStandardSnippets() []CompletionItem {
 			Detail:        "SSL Class with Constructor",
 			Documentation: "Define a new class with a constructor",
 			InsertText: `:CLASS ${1:ClassName};
-	:INHERIT ${2:BaseClass};
+:INHERIT ${2:Category.BaseClass};
 
-	:DECLARE ${3:sValue};
+:DECLARE ${3:sValue};
 
-	:PROCEDURE ${4:MethodName};
+:PROCEDURE ${4:MethodName};
 	Me:${3:sValue} := ${5:""};
 :ENDPROC;
 
@@ -901,9 +928,9 @@ func getStandardSnippets() []CompletionItem {
 			Detail:        "SSL Expando Object",
 			Documentation: "Create a new Expando object",
 			InsertText: `:DECLARE ${1:oObj};
-	${1:oObj} := CreateUdObject();
-	${1:oObj}:AddProperty("${2:PropertyName}");
-	${0}`,
+${1:oObj} := CreateUdObject();
+${1:oObj}:AddProperty("${2:PropertyName}");
+${0}`,
 			InsertTextFormat: InsertTextFormatSnippet,
 		},
 		{
@@ -911,7 +938,7 @@ func getStandardSnippets() []CompletionItem {
 			Kind:             CompletionKindSnippet,
 			Detail:           "Inherit Class",
 			Documentation:    "Inherit from a parent class",
-			InsertText:       `:INHERIT ${1:ParentClass};`,
+			InsertText:       `:INHERIT ${1:Category.ParentClass};`,
 			InsertTextFormat: InsertTextFormatSnippet,
 		},
 		{
@@ -936,9 +963,9 @@ func getStandardSnippets() []CompletionItem {
 			Detail:        "LIMS OLE Connection",
 			Documentation: "Connect to an OLE object",
 			InsertText: `:DECLARE ${1:oOle};
-	${1:oOle} := LimsOleConnect("${2:ProgID}");
-	${0}
-	EndLimsOleConnect(${1:oOle});`,
+${1:oOle} := LimsOleConnect("${2:ProgID}");
+${0}
+EndLimsOleConnect(${1:oOle});`,
 			InsertTextFormat: InsertTextFormatSnippet,
 		},
 		{

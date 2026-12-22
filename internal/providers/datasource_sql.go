@@ -342,11 +342,22 @@ func blankRepeatedParameters(header string) string {
 	if len(spans) == 0 {
 		return header
 	}
+	// Token.Offset counts runes, whereas header/out are UTF-8 byte slices.
+	runeByte := make([]int, 0, len(header)+1)
+	for byteOff := range header {
+		runeByte = append(runeByte, byteOff)
+	}
+	runeByte = append(runeByte, len(header))
 	out := []byte(header)
 	for _, span := range spans {
 		from, last := tokens[span[0]], tokens[span[1]]
-		to := last.Offset + len(last.Text)
-		copy(out[from.Offset:to], blankText(header[from.Offset:to]))
+		startRune := from.Offset
+		endRune := last.Offset + last.RuneLen()
+		if startRune < 0 || endRune > len(runeByte)-1 || startRune >= endRune {
+			continue
+		}
+		startByte, endByte := runeByte[startRune], runeByte[endRune]
+		copy(out[startByte:endByte], blankText(header[startByte:endByte]))
 	}
 	return string(out)
 }
@@ -494,8 +505,15 @@ func DataSourceSQLCompletion(content string, line, column int) (items []Completi
 	if !IsSQLModeDataSourceSplit(content, header, body) {
 		return nil, Range{}, false
 	}
-	// The header is whole lines, so the body starts at a line start.
+	// Handle single-line header+SQL (`:PARAMETERS nLab := 1; SELECT ...`):
+	// SplitDataSourceHeader already pads body line 1 with `tail` spaces, so
+	// columns at or before `tail` lie in the SSL header and columns past `tail`
+	// already match body's 1-based column coordinates.
+	tail := headerTailWidth(header)
 	bodyLine := line - strings.Count(header, "\n")
+	if bodyLine == 1 && tail > 0 && column <= tail {
+		return nil, Range{}, false
+	}
 	lines := strings.Split(body, "\n")
 	if bodyLine < 1 || bodyLine > len(lines) {
 		return nil, Range{}, false
