@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-22
+
 ### Breaking
 - **Six new codes can fail validation** (D16):
   - `missing_semicolon`
@@ -268,6 +270,33 @@ being formatted, and formatting the new output again changes no file.
   references to a procedure of a class file grows by its method calls.
 
 ### Changed
+- **Large-file latency and scalability hardened to linear scaling across all LSP and CLI paths.**
+  Computing `StringNamesOf` once lazily in `sqlStringsByUse`, memoizing
+  `InlineBodyAt`, `allInlineBlocks`, and `inlineFetches`, switching `findProcSpan`
+  to binary search, pre-indexing procedure spans and local dispatch targets,
+  eliminating `O(P^3)`/`O(P^2)` reachability walks in `callGraph`,
+  `splitsABinding`, and `capturesAFreeRead`, sharing read-only `LexShared`
+  tokens between `DocumentCache` and providers, and caching uncapped per-document
+  diagnostics for unchanged `codeAction` requests removed every super-linear
+  bottleneck. On a 20,741-line realistic SSL file: LSP `formatting` drops from
+  `>35 s` to `848 ms` (`>41×`), `rangeFormatting` (25 lines) from `>25 s` to
+  `187 ms` (`>133×`), CLI `--format` from `>45 s` to `894 ms` (`>50×`),
+  `documentSymbol` from `882 ms` to `37.4 ms` (`23.6×`), `semanticTokens/full`
+  from `990 ms` to `110.7 ms` (`8.9×`), cursor-move `codeAction` from `422 ms`
+  to `5.4 ms` (`78×`), and local SQL `prepareRename`/`rename` from `>25 s`
+  timeouts to `1.40 s` / `2.93 s` (strictly linear `~2.0×` from 10.6k to 20.7k
+  lines).
+- **`:BEGININLINECODE` isolation (D23) and dynamic-rename boundary (D24)**
+  ([DECISIONS.md](catalog/DECISIONS.md), [feature.rename](catalog/features/rename.md)).
+  `:BEGININLINECODE` bodies are isolated as stored template text across
+  diagnostics, workspace indexing, open-file overlays, outline, folding, call
+  graph, navigation, completion, inlay hints, signature help, and rename unless
+  fetched via `GetInlineCode`. For dynamic-scoping rename safety (D24),
+  straight-line top-level `GetInlineCode` fetches of own blocks remain allowed,
+  while nested `GetInlineCode` inside dynamic contexts (`Eval`, `ExecUdf`,
+  `SQLExecute("?...? ")`, `:REGION`, another `:BEGININLINECODE`) before
+  `:DECLARE` is conservatively refused instead of tracking brittle multi-layer
+  clobber proofs.
 - **Formatting and the outline are faster on large files.** Formatting
   lexes each text once, where it lexed the same text up to sixteen times,
   and a file that is already formatted takes one pass, not two. Finding
@@ -1581,6 +1610,31 @@ being formatted, and formatting the new output again changes no file.
   It is no gap: `RunDS` passes its values by position, so no caller writes a
   parameter's name, and the rename rightly edits the data source alone. The
   entry is corrected and the behaviour is pinned by a test.
+- **Flat-layout `unknown_procedure`, unterminated `:BEGININLINECODE` quick fixes, and SQL-mode data-source renames**
+  ([diag.unknown_procedure](catalog/diagnostics/unknown_procedure.md),
+  [feature.code_actions](catalog/features/code_actions.md),
+  [feature.rename](catalog/features/rename.md)). Three-part
+  `ExecFunction("FlatCat.Helpers.Missing", ...)` calls now report
+  `unknown_procedure` in flat (unanchored) workspaces matching the parent folder
+  name; quick fixes and `source.fixAll` recover cleanly after an unterminated
+  `:BEGININLINECODE` header instead of swallowing the rest of the file; and
+  renaming a local variable used in `SQLExecute` now succeeds when the script
+  also calls `RunDS` targeting a SQL-mode `.ds` whose `:PARAMETERS` happens to
+  share the variable name (SSL-mode `.ds` targets remain conservatively guarded).
+- **Live workspace index sync, multi-root folders, and edge formatting/diagnostics**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  [diag.execfunction_missing_quotes](catalog/diagnostics/execfunction_missing_quotes.md),
+  [feature.formatting](catalog/features/formatting.md),
+  [feature.cli_contract](catalog/features/cli_contract.md)). Eliminated async
+  `ReindexAsync` races on `didSave`, `didClose`, and `didChangeWatchedFiles`
+  with synchronous index updates and live-overlay reversion; verified dynamic
+  `workspace/didChangeWorkspaceFolders`; extended `execfunction_missing_quotes`
+  (and quick fix) to `RunDS` and `CreateUdObject` while exempting declared
+  dotted variables (`a.b`, `a.v2`); enforced `:ENDINLINECODE;` trailing
+  semicolons; fixed code-block operator formatting (`a + ++b`, `! =`,
+  `operatorSpacing: false` logical operators), `:LABEL` formatting, multi-BOM
+  and bare-CR handling, SQL `expanded` style `CASE`/`TOP`, and
+  `--export-signatures` argument handling.
 
 ## [0.35.0] - 2026-12-15
 
@@ -5245,7 +5299,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.0...v0.33.1

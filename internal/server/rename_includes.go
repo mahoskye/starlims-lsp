@@ -1253,7 +1253,9 @@ func (s *SSLServer) runThroughIncluders(uri string, procs []string, top bool, sp
 				return true
 			}
 			for _, list := range sites {
-				if slices.ContainsFunc(list, func(c providers.ClassSite) bool { return holdsFold(c.Raw, name) || holdsFold(c.Class, name) || holdsFold(c.Method, name) }) {
+				if slices.ContainsFunc(list, func(c providers.ClassSite) bool {
+					return holdsFold(c.Raw, name) || holdsFold(c.Class, name) || holdsFold(c.Method, name)
+				}) {
 					return true
 				}
 			}

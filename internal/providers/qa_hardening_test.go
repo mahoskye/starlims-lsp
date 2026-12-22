@@ -2451,9 +2451,9 @@ func TestDecisionPass_UnquotedTargetPathsAndFixes(t *testing.T) {
 	// Single quick fixes on chained glued binary operators must space every glued
 	// binary operator in one edit (no glued_logical_operator), and Fix All must converge cleanly.
 	for _, tc := range []struct {
-		in             string
-		wantSingleSub  string
-		wantFixAllSub  string
+		in            string
+		wantSingleSub string
+		wantFixAllSub string
 	}{
 		{
 			in:            ":DECLARE b, o, o.p.q, c;\nb := .F.;\no := CreateUdObject();\no.p.q := .T.;\nc := .T.;\n:IF b OR.o.p.q.AND.c;\n:ENDIF;\n",
@@ -3611,48 +3611,48 @@ func TestDecisionPass_Round19DotGluedTailsKeywordHoverAndMultilineHL(t *testing.
 		wantLine string
 	}{
 		{
-			src:      ":DECLARE o, b, AND, x;\no := 1; b := 1; AND := 1;\nx := o.b.AND + 1;\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, b, AND, x;\no := 1; b := 1; AND := 1;\nx := o.b.AND + 1;\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.b.AND + 1;",
 		},
 		{
-			src:      ":DECLARE o, b, AND, c, x;\no := 1; b := 1; AND := 1; c := 1;\nx := o.b.AND c;\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, b, AND, c, x;\no := 1; b := 1; AND := 1; c := 1;\nx := o.b.AND c;\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.b.AND c;",
 		},
 		{
-			src:      ":DECLARE o, b, OR, x;\no := 1; b := 1; OR := 1;\nx := o.b.OR + 1;\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, b, OR, x;\no := 1; b := 1; OR := 1;\nx := o.b.OR + 1;\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.b.OR + 1;",
 		},
 		{
-			src:      ":DECLARE o, b, NOT, c, x;\no := 1; b := 1; NOT := 1; c := 1;\nx := o.b.NOT c;\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, b, NOT, c, x;\no := 1; b := 1; NOT := 1; c := 1;\nx := o.b.NOT c;\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.b.NOT c;",
 		},
 		{
-			src:      ":DECLARE o, b, c, d, AND, x;\no := 1; b := 1; c := 1; d := 1; AND := 1;\nx := o.b.c.d.AND + 1;\n",
-			renLine:  1, renCol: 22, tailLine: 3, tailCol: 15,
+			src:     ":DECLARE o, b, c, d, AND, x;\no := 1; b := 1; c := 1; d := 1; AND := 1;\nx := o.b.c.d.AND + 1;\n",
+			renLine: 1, renCol: 22, tailLine: 3, tailCol: 15,
 			wantLine: "x := o.b.c.d.AND + 1;",
 		},
 		{
-			src:      ":DECLARE o, AND, c, x;\no := 1; AND := 1; c := 1;\nx := o.t.AND c;\n",
-			renLine:  1, renCol: 13, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, AND, c, x;\no := 1; AND := 1; c := 1;\nx := o.t.AND c;\n",
+			renLine: 1, renCol: 13, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.t.AND c;",
 		},
 		{
-			src:      ":DECLARE o, p, AND, x;\no := 1; p := 1; AND := 1;\nx := o.p.AND.T.;\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 11,
+			src:     ":DECLARE o, p, AND, x;\no := 1; p := 1; AND := 1;\nx := o.p.AND.T.;\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 11,
 			wantLine: "x := o.p.AND.T.;",
 		},
 		{
-			src:      ":DECLARE o, b, AND, fn;\no := 1; b := 1; AND := 1;\nfn := {|x| o.b.AND + x};\n",
-			renLine:  1, renCol: 16, tailLine: 3, tailCol: 17,
+			src:     ":DECLARE o, b, AND, fn;\no := 1; b := 1; AND := 1;\nfn := {|x| o.b.AND + x};\n",
+			renLine: 1, renCol: 16, tailLine: 3, tailCol: 17,
 			wantLine: "fn := {|x| o.b.AND + x};",
 		},
 		{
-			src:      ":DECLARE o, AND;\no := 1; AND := 1;\nSQLExecute(\"SELECT ?o.b.AND + AND?\");\n",
-			renLine:  1, renCol: 13, tailLine: 3, tailCol: 26,
+			src:     ":DECLARE o, AND;\no := 1; AND := 1;\nSQLExecute(\"SELECT ?o.b.AND + AND?\");\n",
+			renLine: 1, renCol: 13, tailLine: 3, tailCol: 26,
 			wantLine: "SQLExecute(\"SELECT ?o.b.AND + nSafe?\");",
 		},
 	} {
@@ -4265,58 +4265,58 @@ func TestDecisionPass_Round22DotGluedDigitSuffixAndParityKeywordHover(t *testing
 		wantRefs int
 	}{
 		{
-			name:     "GetObj().v2_3",
-			src:      ":DECLARE _3, x;\n_3 := 1;\nx := GetObj().v2_3 + _3;\n",
-			line:     2, col: 1,
+			name: "GetObj().v2_3",
+			src:  ":DECLARE _3, x;\n_3 := 1;\nx := GetObj().v2_3 + _3;\n",
+			line: 2, col: 1,
 			want:     ":DECLARE nNew, x;\nnNew := 1;\nx := GetObj().v2_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "GetObj().AND2_3",
-			src:      ":DECLARE _3, x;\n_3 := 1;\nx := GetObj().AND2_3 + _3;\n",
-			line:     2, col: 1,
+			name: "GetObj().AND2_3",
+			src:  ":DECLARE _3, x;\n_3 := 1;\nx := GetObj().AND2_3 + _3;\n",
+			line: 2, col: 1,
 			want:     ":DECLARE nNew, x;\nnNew := 1;\nx := GetObj().AND2_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "aRows[1].v2_3 and aRows[1].AND2_3",
-			src:      ":DECLARE aRows, _3, x;\n_3 := 1;\nx := aRows[1].v2_3 + aRows[1].AND2_3 + _3;\n",
-			line:     2, col: 1,
+			name: "aRows[1].v2_3 and aRows[1].AND2_3",
+			src:  ":DECLARE aRows, _3, x;\n_3 := 1;\nx := aRows[1].v2_3 + aRows[1].AND2_3 + _3;\n",
+			line: 2, col: 1,
 			want:     ":DECLARE aRows, nNew, x;\nnNew := 1;\nx := aRows[1].v2_3 + aRows[1].AND2_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "grouped and spaced receivers",
-			src:      ":DECLARE o, _3, x;\n_3 := 1;\nx := (o).AND2_3 + o .v2_3 + o .AND2_3 + o\n.AND2_3 + o:p .v2_3 + o.b.2_3 + o.t.2_3 + _3;\n",
-			line:     2, col: 1,
+			name: "grouped and spaced receivers",
+			src:  ":DECLARE o, _3, x;\n_3 := 1;\nx := (o).AND2_3 + o .v2_3 + o .AND2_3 + o\n.AND2_3 + o:p .v2_3 + o.b.2_3 + o.t.2_3 + _3;\n",
+			line: 2, col: 1,
 			want:     ":DECLARE o, nNew, x;\nnNew := 1;\nx := (o).AND2_3 + o .v2_3 + o .AND2_3 + o\n.AND2_3 + o:p .v2_3 + o.b.2_3 + o.t.2_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "GetObj().v2a",
-			src:      ":DECLARE a, x;\na := 1;\nx := GetObj().v2a + a;\n",
-			line:     2, col: 1,
+			name: "GetObj().v2a",
+			src:  ":DECLARE a, x;\na := 1;\nx := GetObj().v2a + a;\n",
+			line: 2, col: 1,
 			want:     ":DECLARE nNew, x;\nnNew := 1;\nx := GetObj().v2a + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "code blocks with non-ident receivers",
-			src:      ":DECLARE fn, o, aRows, _3;\n_3 := 1;\nfn := {|y| GetObj().AND2_3 + aRows[1].v2_3 + o .AND2_3 + _3 + y};\n",
-			line:     2, col: 1,
+			name: "code blocks with non-ident receivers",
+			src:  ":DECLARE fn, o, aRows, _3;\n_3 := 1;\nfn := {|y| GetObj().AND2_3 + aRows[1].v2_3 + o .AND2_3 + _3 + y};\n",
+			line: 2, col: 1,
 			want:     ":DECLARE fn, o, aRows, nNew;\nnNew := 1;\nfn := {|y| GetObj().AND2_3 + aRows[1].v2_3 + o .AND2_3 + nNew + y};\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "SQL placeholder ?GetObj().AND2_3 + _3?",
-			src:      ":DECLARE _3, a;\n_3 := 1;\na := SQLExecute(\"SELECT ?GetObj().AND2_3 + _3?\");\n",
-			line:     2, col: 1,
+			name: "SQL placeholder ?GetObj().AND2_3 + _3?",
+			src:  ":DECLARE _3, a;\n_3 := 1;\na := SQLExecute(\"SELECT ?GetObj().AND2_3 + _3?\");\n",
+			line: 2, col: 1,
 			want:     ":DECLARE nNew, a;\nnNew := 1;\na := SQLExecute(\"SELECT ?GetObj().AND2_3 + nNew?\");\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "ExecUdf GetObj().AND2_3 + _3",
-			src:      ":DECLARE _3, x;\n_3 := 1;\nx := ExecUdf(\"GetObj().AND2_3 + _3\");\n",
-			line:     2, col: 1,
+			name: "ExecUdf GetObj().AND2_3 + _3",
+			src:  ":DECLARE _3, x;\n_3 := 1;\nx := ExecUdf(\"GetObj().AND2_3 + _3\");\n",
+			line: 2, col: 1,
 			want:     ":DECLARE nNew, x;\nnNew := 1;\nx := ExecUdf(\"GetObj().AND2_3 + nNew\");\n",
 			wantRefs: 3,
 		},
@@ -4418,37 +4418,37 @@ func TestDecisionPass_Round23NumberGluedIdentShapesStmtStartAndGluedDotBool(t *t
 		wantRefs int
 	}{
 		{
-			name:     "parity-shifted non-ident receivers with .t.2_3",
-			src:      ":DECLARE o, aRows, _3, x;\n_3 := 1;\nx := GetObj().t.2_3 + aRows[1].t.2_3 + (o).t.2_3 + o .t.2_3 + o.v2.t.2_3 + GetObj().f.2_3 + _3;\n",
-			line:     2, col: 1, newName: "nNew",
+			name: "parity-shifted non-ident receivers with .t.2_3",
+			src:  ":DECLARE o, aRows, _3, x;\n_3 := 1;\nx := GetObj().t.2_3 + aRows[1].t.2_3 + (o).t.2_3 + o .t.2_3 + o.v2.t.2_3 + GetObj().f.2_3 + _3;\n",
+			line: 2, col: 1, newName: "nNew",
 			want:     ":DECLARE o, aRows, nNew, x;\nnNew := 1;\nx := GetObj().t.2_3 + aRows[1].t.2_3 + (o).t.2_3 + o .t.2_3 + o.v2.t.2_3 + GetObj().f.2_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "SQL placeholder ?GetObj().t.2_3 + _3?",
-			src:      ":DECLARE _3, a;\n_3 := 1;\na := SQLExecute(\"SELECT ?GetObj().t.2_3 + _3?\");\n",
-			line:     2, col: 1, newName: "nNew",
+			name: "SQL placeholder ?GetObj().t.2_3 + _3?",
+			src:  ":DECLARE _3, a;\n_3 := 1;\na := SQLExecute(\"SELECT ?GetObj().t.2_3 + _3?\");\n",
+			line: 2, col: 1, newName: "nNew",
 			want:     ":DECLARE nNew, a;\nnNew := 1;\na := SQLExecute(\"SELECT ?GetObj().t.2_3 + nNew?\");\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "decimal / dot-leading numeric segments o.2_3 / o.b.2.5_3",
-			src:      ":DECLARE o, aRows, _3, x;\n_3 := 1;\nx := o.2_3 + GetObj().2_3 + aRows[1].2_3 + (o).2_3 + o.b.2.5_3 + _3;\n",
-			line:     2, col: 1, newName: "nNew",
+			name: "decimal / dot-leading numeric segments o.2_3 / o.b.2.5_3",
+			src:  ":DECLARE o, aRows, _3, x;\n_3 := 1;\nx := o.2_3 + GetObj().2_3 + aRows[1].2_3 + (o).2_3 + o.b.2.5_3 + _3;\n",
+			line: 2, col: 1, newName: "nNew",
 			want:     ":DECLARE o, aRows, nNew, x;\nnNew := 1;\nx := o.2_3 + GetObj().2_3 + aRows[1].2_3 + (o).2_3 + o.b.2.5_3 + nNew;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "scientific notation 7e2 and .5e2 alongside e2",
-			src:      ":DECLARE e2, x;\ne2 := 1;\nx := 7e2 + .5e2 + e2;\n",
-			line:     2, col: 1, newName: "nExp",
+			name: "scientific notation 7e2 and .5e2 alongside e2",
+			src:  ":DECLARE e2, x;\ne2 := 1;\nx := 7e2 + .5e2 + e2;\n",
+			line: 2, col: 1, newName: "nExp",
 			want:     ":DECLARE nExp, x;\nnExp := 1;\nx := 7e2 + .5e2 + nExp;\n",
 			wantRefs: 3,
 		},
 		{
-			name:     "malformed 2_3 alongside _3",
-			src:      ":DECLARE _3, x;\n_3 := 1;\nx := 2_3 + _3;\n",
-			line:     2, col: 1, newName: "nThree",
+			name: "malformed 2_3 alongside _3",
+			src:  ":DECLARE _3, x;\n_3 := 1;\nx := 2_3 + _3;\n",
+			line: 2, col: 1, newName: "nThree",
 			want:     ":DECLARE nThree, x;\nnThree := 1;\nx := 2_3 + nThree;\n",
 			wantRefs: 3,
 		},

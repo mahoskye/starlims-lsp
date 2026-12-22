@@ -1495,11 +1495,11 @@ func TestDecisionPass_Round17CodeBlockDottedVarHoverScope(t *testing.T) {
 	// Defect B (P2): CodeBlockPosition.SymbolsIn receives cache.Tokens so `a` of `{|a| a.AND + a}` /
 	// `{|a| a.OR + a}` / `{|a| a.NOT + a}` keeps `procedures` intact and never leaks P1's declaration.
 	for _, tc := range []struct {
-		name     string
-		src      string
-		wantNil  bool
-		wantSub  string
-		forbid   string
+		name    string
+		src     string
+		wantNil bool
+		wantSub string
+		forbid  string
 	}{
 		{
 			name:    "undeclared P2 same-line a.AND",

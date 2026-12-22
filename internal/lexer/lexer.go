@@ -86,7 +86,7 @@ func (t Token) RuneLen() int {
 
 // Lexer tokenizes SSL source code.
 type Lexer struct {
-	input  []rune
+	input        []rune
 	pos          int
 	line         int
 	column       int

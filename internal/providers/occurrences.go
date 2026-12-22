@@ -62,12 +62,12 @@ type occurrence struct {
 }
 
 type occurrenceScanner struct {
-	out          []occurrence
-	nextBindings int
-	deferred     bool
-	depth        int
-	kept         bool
-	stored       bool
+	out            []occurrence
+	nextBindings   int
+	deferred       bool
+	depth          int
+	kept           bool
+	stored         bool
 	inInline       bool
 	declaredDotted map[string]bool
 	// chain is the `+` chain of the last string scanned, with its markers.
@@ -458,7 +458,7 @@ func collectMarkerBlockParamDecls(inner []lexer.Token, pos Position, depth int, 
 			}
 			collectMarkerBlockParamDecls(lexer.NewLexer(raw[bodyStart:]).Tokenize(), pos, depth+1, out)
 		case t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(inner, k) == textCode:
-			collectMarkerBlockParamDecls(lexer.NewLexer(t.Text[1 : len(t.Text)-1]).Tokenize(), pos, depth+1, out)
+			collectMarkerBlockParamDecls(lexer.NewLexer(t.Text[1:len(t.Text)-1]).Tokenize(), pos, depth+1, out)
 		case !seenChain[k] && t.Type == lexer.TokenString && strings.Contains(t.Text, "?"):
 			c := sqlChainOf(inner, k)
 			markChainLiterals(&seenChain, c)
@@ -909,7 +909,7 @@ func spanBuildsTextDepth(inner []lexer.Token, depth int) bool {
 			continue
 		}
 		if t.Type == lexer.TokenString && !t.Unterminated && len(t.Text) > 2 && textArgument(inner, k) == textCode {
-			if spanBuildsTextDepth(lexer.NewLexer(t.Text[1 : len(t.Text)-1]).Tokenize(), depth+1) {
+			if spanBuildsTextDepth(lexer.NewLexer(t.Text[1:len(t.Text)-1]).Tokenize(), depth+1) {
 				return true
 			}
 		}

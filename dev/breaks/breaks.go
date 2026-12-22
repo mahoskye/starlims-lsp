@@ -95,13 +95,13 @@ var breaks = []Break{
 		File: "internal/server/handler.go", Func: "func (s *SSLServer) handleWorkspaceSymbol(", Return: "nil, nil",
 		Pkg: server, Test: "TestHandleWorkspaceSymbol_ProceduresOnly"},
 	{Task: "open", What: "The server does not answer hover requests at all", Spec: "feature.hover",
-		File: "internal/server/server.go", Find: "\t\tTextDocumentHover:               s.handleHover,\n", Replace: "",
+		File: "internal/server/server.go", Find: "\t\tTextDocumentHover:                  s.handleHover,\n", Replace: "",
 		Pkg: server, Test: "TestEveryAdvertisedRequestIsAnswered"},
 	{Task: "open", What: "The server does not answer formatting requests at all", Spec: "feature.formatting",
-		File: "internal/server/server.go", Find: "\t\tTextDocumentFormatting:          s.handleFormatting,\n", Replace: "",
+		File: "internal/server/server.go", Find: "\t\tTextDocumentFormatting:             s.handleFormatting,\n", Replace: "",
 		Pkg: server, Test: "TestEveryAdvertisedRequestIsAnswered"},
 	{Task: "open", What: "The server does not answer rename requests at all", Spec: "feature.rename",
-		File: "internal/server/server.go", Find: "\t\tTextDocumentRename:              s.handleRename,\n", Replace: "",
+		File: "internal/server/server.go", Find: "\t\tTextDocumentRename:                 s.handleRename,\n", Replace: "",
 		Pkg: server, Test: "TestEveryAdvertisedRequestIsAnswered"},
 
 	// --- write ---
