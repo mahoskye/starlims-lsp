@@ -39,7 +39,7 @@ func GetDocumentHighlights(
 		return nil
 	}
 	if tokens == nil {
-		tokens = lexer.NewLexer(text).Tokenize()
+		tokens = lexShared(text)
 	}
 
 	lines := strings.Split(text, "\n")
@@ -48,11 +48,26 @@ func GetDocumentHighlights(
 	}
 	lineStarts := computeLineRuneStarts(lines)
 
+	if dp := dottedProcedureAt(tokens, line, column, procedures); dp != nil {
+		locs := FindReferencesWithScope(text, line, column, uri, true, procedures, variables)
+		if len(locs) == 0 {
+			return nil
+		}
+		highlights := make([]DocumentHighlight, 0, len(locs))
+		for _, loc := range locs {
+			highlights = append(highlights, DocumentHighlight{
+				Range: loc.Range,
+				Kind:  classifyHighlightKind(tokens, loc.Range, lineStarts),
+			})
+		}
+		return highlights
+	}
+
 	// Locate the exact word span under the cursor and verify its token kind
 	// before resolving references so comments, non-dispatch strings, dotted
 	// cross-file dispatch targets, keywords, operators, numbers, and member
 	// names after ':' stay silent (feature.document_highlight A5).
-	wordStart, wordLen, ok := wordSpanAtPosition(lines[line-1], column)
+	wordStart, _, ok := wordSpanAtPosition(lines[line-1], column)
 	if !ok {
 		return nil
 	}
@@ -69,11 +84,23 @@ func GetDocumentHighlights(
 			return nil
 		}
 		around = block.Tokens
-		if tokIdx = tokenIndexAtPosition(around, line, wordStart+1); tokIdx < 0 {
+		if tokIdx = tokenCovering(around, line, wordStart+1); tokIdx < 0 {
 			return nil
 		}
-		// Offsets in a block count from the piece its tokens were read from.
-		wordOffset = around[tokIdx].Offset + wordStart + 1 - around[tokIdx].Column
+	}
+	if _, rng, _, ok := dottedIdentifierAt(tokens, line, column); ok {
+		locs := FindReferencesWithScope(text, rng.Start.Line+1, rng.Start.Character+1, uri, true, procedures, variables)
+		if len(locs) == 0 {
+			return nil
+		}
+		highlights := make([]DocumentHighlight, 0, len(locs))
+		for _, loc := range locs {
+			highlights = append(highlights, DocumentHighlight{
+				Range: loc.Range,
+				Kind:  classifyHighlightKind(tokens, loc.Range, lineStarts),
+			})
+		}
+		return highlights
 	}
 	switch cursorTok := around[tokIdx]; cursorTok.Type {
 	case lexer.TokenIdentifier:
@@ -81,9 +108,11 @@ func GetDocumentHighlights(
 		if cursorOnMember(text, line, column) {
 			return nil
 		}
-	case lexer.TokenString:
-		// Only single-part DoProc/ExecFunction dispatch targets highlight.
-		if !isDispatchTargetMatch(around, tokIdx, wordOffset, wordLen) {
+	case lexer.TokenString, lexer.TokenRegionBody:
+		// The uses a string holds highlight, as references list them: a
+		// 1-part DoProc/ExecFunction target and the variable of a
+		// `?name?` placeholder. Any other word there is prose.
+		if use, _ := useInText(tokens, text, line, column); use == nil {
 			return nil
 		}
 	default:
@@ -113,15 +142,12 @@ func wordSpanAtPosition(lineText string, column int) (start, length int, ok bool
 	if column < 1 || column > len(runes)+1 {
 		return 0, 0, false
 	}
-	isWordChar := func(r rune) bool {
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
-	}
 	s := column - 1
 	e := column - 1
-	for s > 0 && isWordChar(runes[s-1]) {
+	for s > 0 && isIdentifierRune(runes[s-1]) {
 		s--
 	}
-	for e < len(runes) && isWordChar(runes[e]) {
+	for e < len(runes) && isIdentifierRune(runes[e]) {
 		e++
 	}
 	if s == e {
@@ -179,8 +205,15 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 		return DocumentHighlightRead
 	}
 
+	endTokIdx := tokIdx
+	if r.End.Line == r.Start.Line && r.End.Character > r.Start.Character {
+		if endIdx := tokenIndexAtPosition(tokens, r.End.Line+1, r.End.Character); endIdx > endTokIdx {
+			endTokIdx = endIdx
+		}
+	}
+
 	// Check immediately following operator for assignments or postfix ++/--.
-	if next := nextSignificantToken(tokens, tokIdx+1); next >= 0 {
+	if next := nextSignificantToken(tokens, endTokIdx+1); next >= 0 {
 		if tokens[next].Type == lexer.TokenOperator {
 			switch tokens[next].Text {
 			case ":=", "+=", "-=", "*=", "/=", "^=", "%=", "++", "--":
@@ -189,7 +222,7 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 		}
 	}
 	// Check immediately preceding token for prefix ++/-- or :FOR loop variable.
-	prev := prevSignificantToken(tokens, tokIdx-1)
+	prev := previousSignificantTokenIndex(tokens, tokIdx-1)
 	if prev >= 0 {
 		if tokens[prev].Type == lexer.TokenOperator && (tokens[prev].Text == "++" || tokens[prev].Text == "--") {
 			return DocumentHighlightWrite
@@ -205,7 +238,7 @@ func classifyHighlightKind(tokens []lexer.Token, r Range, lineStarts []int) Docu
 	if stmtStart >= 0 {
 		kw := strings.ToUpper(tokens[stmtStart].Text)
 		switch kw {
-		case ":PROCEDURE":
+		case ":PROCEDURE", ":CLASS":
 			if nextSignificantToken(tokens, stmtStart+1) == tokIdx {
 				return DocumentHighlightWrite
 			}

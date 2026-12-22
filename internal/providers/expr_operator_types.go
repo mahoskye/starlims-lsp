@@ -132,7 +132,6 @@ func arithmeticMismatch(tokens []lexer.Token, e *parser.Expr, op string) (Diagno
 		Severity: SeverityWarning,
 		Range:    tokenToRange(tokens[opIdx]),
 		Message:  msg,
-		Source:   "ssl-lsp",
 		Code:     CodeArithmeticTypeMismatch,
 	}, true
 }
@@ -157,7 +156,6 @@ func dollarMismatch(tokens []lexer.Token, e *parser.Expr) (Diagnostic, bool) {
 		Severity: SeverityWarning,
 		Range:    tokenToRange(tokens[opIdx]),
 		Message:  "The '$' containment operator only works on strings. Non-string operands cause error",
-		Source:   "ssl-lsp",
 		Code:     CodeDollarStringOnly,
 	}, true
 }
@@ -174,7 +172,6 @@ func codeBlockComparison(tokens []lexer.Token, e *parser.Expr, op string) (Diagn
 		Severity: SeverityWarning,
 		Range:    tokenToRange(tokens[opIdx]),
 		Message:  fmt.Sprintf("Code blocks (lambdas) cannot be compared with '%s'. This causes an error", e.Op),
-		Source:   "ssl-lsp",
 		Code:     CodeCodeBlockComparison,
 	}, true
 }
@@ -226,7 +223,6 @@ func checkEqualsEmptyString(tokens []lexer.Token, stmts []parser.StatementExprs)
 			Severity: SeverityWarning,
 			Range:    rng,
 			Message:  "'= \"\"' is always true for a string: '=' is a prefix match and every string starts with the empty string. Use Empty(x) or x == \"\" to test for an empty value",
-			Source:   "ssl-lsp",
 			Code:     CodeEqualsEmptyString,
 		})
 	})
@@ -261,7 +257,6 @@ func checkForNumericValues(tokens []lexer.Token, stmts []parser.StatementExprs) 
 			Severity: SeverityWarning,
 			Range:    rng,
 			Message:  msg,
-			Source:   "ssl-lsp",
 			Code:     CodeForNumericValues,
 		})
 	}

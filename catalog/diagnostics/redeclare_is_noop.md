@@ -32,6 +32,26 @@ history:
       A list that is missing its `;` ends where unexpected_token reports it
       broken. The rule read on to the next `;` and reported the first name
       of the next statement as declared twice, on its own line.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A name in a default is a use. `:PARAMETERS nLab := 1, nNext := nLab
+      + 1;` in a data source reported `nLab` as declared twice; the SSL
+      runner's data source builder, built from the compiler's source,
+      reads the default as the expression it is.
+      Found by an independent checker; the same in v0.35.0.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A parameter named twice in one :PARAMETERS list was said to be ignored;
+      the SSL runner binds it to the later argument ([2, 3] for `a, a, b`
+      given {1, 2, 3}). The message now says so. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A declaration list no longer ends at a `.T.`, `.F.` or NIL
+      default: a name repeated after one gets its hint. Raised by an
+      independent checker.
 issues: []
 ---
 
@@ -43,7 +63,9 @@ Flags an identifier in a `:DECLARE` or `:PARAMETERS` statement whose name
 the first declaration's line in the message. Scopes are the file's
 top-level script body plus one scope per `:PROCEDURE`...`:ENDPROC`;
 `:PARAMETERS` names count as declarations, so `:DECLARE`-ing a parameter
-again in the same procedure also fires.
+again in the same procedure also fires. A name repeated within one
+`:PARAMETERS` list is not ignored: it takes the later argument, and the
+message says so.
 
 It must NOT flag:
 
@@ -54,6 +76,9 @@ It must NOT flag:
   level (procedure scopes start empty);
 - assignments to an already-declared variable — only identifiers inside
   `:DECLARE`/`:PARAMETERS` statements are examined;
+- a name in a default or an initializer (`:PARAMETERS nLab := 1, nNext
+  := nLab + 1;` in a data source): from a `:=` to the next comma outside
+  brackets the names are uses;
 - the statement after a list that is missing its `;` (`:DECLARE nCount,
   nTotal` and then `nCount := 1;`). The list ends where a `,` or `;` was
   due, or at the next keyword; `unexpected_token` reports the missing

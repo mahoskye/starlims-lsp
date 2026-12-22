@@ -38,9 +38,6 @@ type BestPractices struct {
 // ElementMeta is the structured prose metadata for a single SSL element.
 // All fields are optional — not every page documents every section.
 type ElementMeta struct {
-	DocID         string                `json:"doc_id"`
-	DocStatus     string                `json:"doc_status"`
-	DocSource     string                `json:"doc_source"`
 	Exceptions    []DocumentedException `json:"exceptions,omitempty"`
 	Caveats       []string              `json:"caveats,omitempty"`
 	BestPractices BestPractices         `json:"best_practices,omitempty"`
@@ -50,8 +47,6 @@ type metaFileEntry struct {
 	ID            string                `json:"id"`
 	ElementType   string                `json:"element_type"`
 	Title         string                `json:"title"`
-	DocStatus     string                `json:"doc_status"`
-	SourcePath    string                `json:"source_path"`
 	Exceptions    []DocumentedException `json:"exceptions"`
 	Caveats       []string              `json:"caveats"`
 	BestPractices BestPractices         `json:"best_practices"`
@@ -107,9 +102,6 @@ func loadMetaIndex() {
 		metaByID = make(map[string]ElementMeta, len(raw.Elements))
 		for _, e := range raw.Elements {
 			m := ElementMeta{
-				DocID:         e.ID,
-				DocStatus:     e.DocStatus,
-				DocSource:     e.SourcePath,
 				Exceptions:    e.Exceptions,
 				Caveats:       e.Caveats,
 				BestPractices: e.BestPractices,

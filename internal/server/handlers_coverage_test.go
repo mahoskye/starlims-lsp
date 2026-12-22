@@ -143,10 +143,10 @@ func TestHandleInitialized_StartsIndexAndRegistersWatchers(t *testing.T) {
 	}
 	// One watcher per indexed extension, so a watched file is always one
 	// the background walk would also have indexed.
-	if len(globs) != len(sslFileExtensions) {
-		t.Errorf("watchers = %v, want one per extension %v", globs, sslFileExtensions)
+	if len(globs) != len(sslExtensionsByLength) {
+		t.Errorf("watchers = %v, want one per extension %v", globs, sslExtensionsByLength)
 	}
-	for _, ext := range sslFileExtensions {
+	for _, ext := range sslExtensionsByLength {
 		if !containsLabel(globs, "**/*"+ext) {
 			t.Errorf("no watcher for %s in %v", ext, globs)
 		}
@@ -830,11 +830,11 @@ func TestIsClassFileFromTokens(t *testing.T) {
 		{"comment only", "/* nothing here;", false},
 	}
 	for _, tc := range cases {
-		if got := isClassFileFromTokens(lexer.NewLexer(tc.src).Tokenize()); got != tc.want {
+		if got := providers.IsClassFile(lexer.NewLexer(tc.src).Tokenize()); got != tc.want {
 			t.Errorf("%s: isClassFileFromTokens = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if isClassFileFromTokens(nil) {
+	if providers.IsClassFile(nil) {
 		t.Error("a nil token stream is not a class file")
 	}
 }

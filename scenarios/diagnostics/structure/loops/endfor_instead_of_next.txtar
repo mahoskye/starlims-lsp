@@ -26,6 +26,6 @@ unexpected_token (diag.endfor_invalid, diag.unclosed_block issue #255).
 	:RETURN nTotal;
 :ENDPROC;
 -- diagnostics --
-7:2-7:9 error endfor_invalid: ':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'
+7:2-7:9 error endfor_invalid: ':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'
 -- diagnostics [--strict --info] --
-7:2-7:9 error endfor_invalid: ':ENDFOR' is not valid — FOR loops must be terminated with ':NEXT'
+7:2-7:9 error endfor_invalid: ':ENDFOR' is not SSL — a ':FOR' loop ends with ':NEXT'

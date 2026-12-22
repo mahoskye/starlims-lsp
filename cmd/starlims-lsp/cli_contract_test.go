@@ -617,8 +617,9 @@ func TestCLIContract_FirstArgument(t *testing.T) {
 
 // [spec feature.cli_contract/A18]
 func TestCLIContract_FormatNumberMustBeWhole(t *testing.T) {
+	outside := map[string][]string{"--indent-size": {"0", "9"}, "--max-line-length": {"201"}}
 	for _, flag := range []string{"--indent-size", "--max-line-length"} {
-		for _, v := range []string{"4abc", "4.9", "90px", "", " 4", "-1"} {
+		for _, v := range append([]string{"4abc", "4.9", "90px", "", " 4", "-1"}, outside[flag]...) {
 			var out, errOut bytes.Buffer
 			code := formatMain([]string{"--stdin", flag, v}, strings.NewReader("nA := 1;\n"), &out, &errOut)
 			if code != exitUsage || out.Len() != 0 || !strings.Contains(errOut.String(), flag) {
@@ -626,8 +627,8 @@ func TestCLIContract_FormatNumberMustBeWhole(t *testing.T) {
 			}
 		}
 		var out, errOut bytes.Buffer
-		if code := formatMain([]string{"--stdin", flag, "90"}, strings.NewReader("nA := 1;\n"), &out, &errOut); code != exitOK {
-			t.Errorf("%s 90: exit %d, stderr %q", flag, code, errOut.String())
+		if code := formatMain([]string{"--stdin", flag, "8"}, strings.NewReader("nA := 1;\n"), &out, &errOut); code != exitOK {
+			t.Errorf("%s 8: exit %d, stderr %q", flag, code, errOut.String())
 		}
 	}
 }

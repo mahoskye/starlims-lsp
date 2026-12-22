@@ -127,6 +127,9 @@ func TestSQLFormatting_ConcatenatedFragmentEnds(t *testing.T) {
 		"next line":       {"s := \"SELECT a\nFROM log_\"\n\t+ sYear;\n", "FROM log_\""},
 		"later statement": {"s := \"SELECT a\nFROM log_\";\ns += sYear;\n", "FROM log_\";"},
 		"author's space":  {"s := \"SELECT a\nFROM t \" + sWhere;\n", "FROM t\n\" + sWhere;"},
+		// A `--` comment hides what is joined after it; a line break
+		// would end it and run that text (the SSL runner: 4, then 0).
+		"line comment":    {"s := \"SELECT a\nFROM t -- all \" + sWhere;\n", "-- all \" + sWhere;"},
 		"whole statement": {"s := \"SELECT a\nFROM t\";\n", "FROM t\n\";"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -158,5 +161,39 @@ func TestCodeBlock_SignsStayApart(t *testing.T) {
 		if strings.Contains(out, "--") || strings.Contains(out, "++") {
 			t.Errorf("%q became %q", input, out)
 		}
+	}
+}
+
+// [spec feature.sql_in_strings] — a like-named method of an object is the
+// object's own (D10): its string argument is text, and formatting leaves
+// it as written (the SSL runner: Len of it 83 before, 107 once laid out).
+// Detection, asked for, lays out a statement wherever it is passed.
+func TestSQLFormatting_AMethodNamedLikeASQLFunction(t *testing.T) {
+	const sql = `"select name, type from sqlite_master where type = 'table' and name = 'x' order by 1"`
+	for _, call := range []string{"oLog:SQLExecute(", "Me:SQLExecute(", "o:LSearch(", "Me:RunSQL(", "o:a:GetDataSet(", "oLog : SQLExecute("} {
+		input := ":DECLARE n;\nn := " + call + sql + ");\n"
+		if out := formatOnce(t, input, DefaultFormattingOptions()); !strings.Contains(out, sql) {
+			t.Errorf("%s: the string changed:\n%s", call, out)
+		}
+	}
+	if out := formatOnce(t, ":DECLARE n;\nn := SQLExecute("+sql+");\n", DefaultFormattingOptions()); strings.Contains(out, sql) {
+		t.Errorf("the built-in's query was not laid out:\n%s", out)
+	}
+}
+
+// [spec feature.sql_in_strings] — A21 keeps a variable's string when a name
+// built from pieces may be the variable's (the SSL runner: GetByName gives
+// the text as written before, laid out after).
+func TestSQLFormatting_AVariableNamedByPieces(t *testing.T) {
+	const sql = `"select name, type from sqlite_master where type = 'table' and name = 'x' order by 1"`
+	for _, read := range []string{`GetByName("s" + "SQL")`, `ExecUdf("s" + "SQL")`, `GetByName("sS" + "QL")`} {
+		input := ":PROCEDURE Main;\n:DECLARE sSQL;\nsSQL := " + sql + ";\nSQLExecute(sSQL);\n:RETURN " + read + ";\n:ENDPROC;\n"
+		if out := formatOnce(t, input, DefaultFormattingOptions()); !strings.Contains(out, sql) {
+			t.Errorf("%s: the string changed:\n%s", read, out)
+		}
+	}
+	input := ":PROCEDURE Main;\n:DECLARE sSQL;\nsSQL := " + sql + ";\n:RETURN SQLExecute(sSQL);\n:ENDPROC;\n"
+	if out := formatOnce(t, input, DefaultFormattingOptions()); strings.Contains(out, sql) {
+		t.Errorf("a variable only queried was not laid out:\n%s", out)
 	}
 }

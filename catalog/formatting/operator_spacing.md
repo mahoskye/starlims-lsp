@@ -43,6 +43,17 @@ history:
       In a :FOR header, `:STEP`/`:TO` glued to a closing delimiter or a
       name (`Len(aRows):STEP 2`) is spaced and upper-cased as the keyword;
       it lexed as a member access and was left glued.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A `.AND.`, `.OR.` or `.NOT.` written straight after a name or a
+      number is kept as written. SSL takes the dot for part of what is
+      before it, as the SSL runner shows: `nA.AND.nB` is one undefined
+      name and `10.AND.b` reads `10.` then the name `AND.b`, so both
+      fail. Spacing them made running code of failing code, which
+      `glued_logical_operator` now reports. Issue #83's example,
+      `nCount>=10.AND.bReady`, was one of them; it now has a space
+      before the operator. Found by an independent checker.
 issues: ["#83", "#88", "#326"]
 ---
 
@@ -72,6 +83,12 @@ each side. Exceptions:
   spaces around it are removed (`oUser : firstName` → `oUser:firstName`).
 - No space is inserted before `;` or a closing delimiter, or after an
   opening delimiter.
+- A `.AND.`, `.OR.` or `.NOT.` whose leading dot touches a letter, digit
+  or `_` before it is kept as written, on both sides: SSL reads the dot as
+  part of the name or number (`nA.AND.nB` is one name, `10.` a number),
+  so there is no operator to space, and spacing it would change what the
+  line does. `glued_logical_operator` reports it. Glued only to what
+  follows (`10 .AND.bReady`), the operator is spaced.
 
 Operator characters inside string literals and comments are untouched.
 
@@ -121,14 +138,14 @@ bFlag:=.not.bFlag;
 bFlag := .NOT. bFlag;
 ```
 
-A dot operator glued to a numeric literal is recognized and spaced —
-before issue #83 the number consumed the dot and later operators on the
-line were corrupted:
+A dot operator with a space before it and glued to what follows is
+spaced on both sides. (Glued to a name or number before it, it is kept
+as written: see Behavior.)
 
 ### Before
 
 ```ssl
-:IF nCount>=10.AND.bReady;
+:IF nCount>=10 .AND.bReady;
 nCount := 0;
 :ENDIF;
 ```

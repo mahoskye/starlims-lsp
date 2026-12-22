@@ -1,6 +1,7 @@
 package constants
 
 import (
+	"sort"
 	"strings"
 )
 
@@ -18,27 +19,32 @@ import (
 
 // SSLFunctionNames contains the canonical developer-facing SSL function
 // inventory, sourced from the published ssl-element-reference.json
-// (330 functions).
-var SSLFunctionNames = GeneratedFunctionNames
+// (330 functions), sorted without regard to case.
+var SSLFunctionNames = canonicalNames(GeneratedFunctionSignatures, func(s FunctionSignature) string { return s.Name })
 
 // SSLClassNames contains the canonical developer-facing SSL class inventory,
 // sourced from the published ssl-element-reference.json (29 classes).
-var SSLClassNames = GeneratedClassNames
+var SSLClassNames = canonicalNames(GeneratedClassDetails, func(c ClassDetails) string { return c.Title })
 
-var sslFunctionLookup = buildLowercaseSet(SSLFunctionNames)
-var sslClassLookup = buildLowercaseSet(SSLClassNames)
+// ReturnsObjectNames are the objects only a built-in method returns
+// (12 objects), named as the reference names them.
+var ReturnsObjectNames = canonicalNames(GeneratedReturnsObjectDetails, func(r ReturnsObjectDetails) string { return r.Title })
+
+// canonicalNames lists the published names of a generated inventory,
+// sorted by their lowercase form.
+func canonicalNames[V any](inventory map[string]V, name func(V) string) []string {
+	names := make([]string, 0, len(inventory))
+	for _, v := range inventory {
+		names = append(names, name(v))
+	}
+	sort.Strings(names)
+	sort.SliceStable(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+	return names
+}
 
 // SSLFunctionSignatures contains the canonical function signature inventory:
 // the generated reference signatures with functionOverrides applied.
 var SSLFunctionSignatures = buildCanonicalFunctionSignatures()
-
-func buildLowercaseSet(values []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		set[strings.ToLower(value)] = struct{}{}
-	}
-	return set
-}
 
 func buildCanonicalFunctionSignatures() map[string]FunctionSignature {
 	signatures := make(map[string]FunctionSignature, len(SSLFunctionNames))
@@ -63,14 +69,27 @@ func GetFunctionSignature(name string) (FunctionSignature, bool) {
 	return sig, ok
 }
 
-// CanonicalFunctionNames returns a lowercase->canonical-PascalCase map for
-// the entire built-in function inventory. Useful for casing rewriters and
-// other tooling that needs to round-trip user-supplied identifiers back to
-// their published form.
-func CanonicalFunctionNames() map[string]string {
-	out := make(map[string]string, len(SSLFunctionNames))
-	for _, name := range SSLFunctionNames {
-		out[strings.ToLower(name)] = name
+// ConstructorTakes reports whether the reference lists a constructor of
+// a built-in class that takes n arguments: the curly form `Class{…}`
+// with n of them is one the class has.
+func ConstructorTakes(class string, n int) bool {
+	for _, k := range GeneratedClassDetails[strings.ToLower(class)].Constructors {
+		required := 0
+		for _, p := range k.Parameters {
+			if p.Required {
+				required++
+			}
+		}
+		if required <= n && n <= len(k.Parameters) {
+			return true
+		}
 	}
-	return out
+	return false
+}
+
+// CanonicalClassName returns a built-in class's name as the reference
+// writes it, whatever the case of name.
+func CanonicalClassName(name string) (string, bool) {
+	c, ok := GeneratedClassDetails[strings.ToLower(name)]
+	return c.Title, ok
 }

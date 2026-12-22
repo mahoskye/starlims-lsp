@@ -155,9 +155,9 @@ func TestInventoryTotalsAlignWithGenerated(t *testing.T) {
 	if constants.InventoryTotals.All != 460 {
 		t.Errorf("expected 460 total elements, got %d", constants.InventoryTotals.All)
 	}
-	if got := constants.InventoryTotals.Returns; got != len(constants.GeneratedReturnsObjectNames) {
-		t.Errorf("inventory total Returns=%d but GeneratedReturnsObjectNames has %d entries",
-			got, len(constants.GeneratedReturnsObjectNames))
+	if got := constants.InventoryTotals.Returns; got != len(constants.ReturnsObjectNames) {
+		t.Errorf("inventory total Returns=%d but ReturnsObjectNames has %d entries",
+			got, len(constants.ReturnsObjectNames))
 	}
 }
 

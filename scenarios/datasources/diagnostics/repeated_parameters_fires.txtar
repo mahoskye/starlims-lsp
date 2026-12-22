@@ -1,0 +1,19 @@
+datasource_repeated_parameters: of two `:PARAMETERS` statements a SQL
+data source is built from the first. The second declares nothing and is
+reported at its keyword; the placeholder only it names is undeclared.
+-- input.ds --
+:PARAMETERS sDay := "";
+:PARAMETERS nLab := 1;
+SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- format --
+:PARAMETERS sDay := "";
+:PARAMETERS nLab := 1;
+SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- diagnostics --
+2:1-2:12 error datasource_repeated_parameters: A second ':PARAMETERS' statement in a SQL data source. Only the first is read; this one declares nothing and is sent to the database as SQL. Put every parameter in the first statement.
+4:38-4:43 warning datasource_undeclared_placeholder: SQL data-source placeholder '@nLab' has no matching :PARAMETERS declaration — it is not substituted and fails when the query executes.
+-- diagnostics [--strict --info] --
+2:1-2:12 error datasource_repeated_parameters: A second ':PARAMETERS' statement in a SQL data source. Only the first is read; this one declares nothing and is sent to the database as SQL. Put every parameter in the first statement.
+4:38-4:43 warning datasource_undeclared_placeholder: SQL data-source placeholder '@nLab' has no matching :PARAMETERS declaration — it is not substituted and fails when the query executes.

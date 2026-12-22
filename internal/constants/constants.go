@@ -43,9 +43,6 @@ var BlockMiddleKeywords = []string{"ELSE", "CATCH", "FINALLY", "CASE", "OTHERWIS
 // CaseKeywords are keywords used in CASE statements.
 var CaseKeywords = []string{"CASE", "OTHERWISE"}
 
-// ProcedureLevelKeywords are keywords valid at procedure level.
-var ProcedureLevelKeywords = []string{"PARAMETERS", "DEFAULT", "PUBLIC", "DECLARE"}
-
 // DataSourceBuilderDirectives are colon-prefixed directives used in SQL data source
 // files. These are preprocessed by SqlDataSourceBuilder before SSL compilation and
 // are NOT part of the SSL grammar. They must not be flagged as unknown keywords.
@@ -78,10 +75,6 @@ var SSLOperators = []string{
 
 // SSLLogicalOperators are the logical operators.
 var SSLLogicalOperators = []string{".AND.", ".OR.", ".NOT."}
-
-// SSLCompoundOperators are compound assignment operators (operate-and-assign).
-// Note: := is the simple assignment operator and is NOT included here.
-var SSLCompoundOperators = []string{"+=", "-=", "*=", "/=", "%=", "^="}
 
 // SSLMultiCharOperators are all operators that span multiple characters.
 // Used by the lexer to correctly tokenize multi-character operators as single tokens.
@@ -137,13 +130,6 @@ func IsStatusKeyword(s string) bool {
 // Me: self-reference, Base: parent class reference, Constructor: reserved constructor name.
 var SSLClassContextForms = []string{"Me", "Base", "Constructor"}
 
-// SSLClassContextDescriptions maps class-context forms to their descriptions.
-var SSLClassContextDescriptions = map[string]string{
-	"Me":          "Self-reference to the current class instance; use Me:PropertyName or Me:MethodName(args). Only valid inside :CLASS definitions.",
-	"Base":        "Parent class reference used in colon-chained access; use Base:MethodName(args) to call overridden parent methods. Only valid inside :CLASS with :INHERIT.",
-	"Constructor": "Reserved constructor declaration name inside :CLASS. Define with :PROCEDURE Constructor;. Cannot return a value.",
-}
-
 // IsSSLClassContextForm checks if a string is a class-context form (case-insensitive).
 func IsSSLClassContextForm(s string) bool {
 	lower := strings.ToLower(s)
@@ -188,15 +174,28 @@ var ParameterizedSQLFunctions = []string{
 	"XmlExportSql",
 }
 
-// IsSQLFunction checks if a function name (uppercase) is any SQL-related function.
-func IsSQLFunction(upper string) bool {
+// NamedAtSQLFunctions are SQL-related functions that take '@name' parameter
+// markers with parallel name and value arrays (rather than SQLExecute's
+// '?var?' substitution or positional '?' markers).
+var NamedAtSQLFunctions = []string{
+	"GetSSLDataset",
+}
+
+// IsSQLFunction checks if a function name, in any case, is any SQL-related
+// function.
+func IsSQLFunction(name string) bool {
 	for _, f := range InlineSQLFunctions {
-		if strings.EqualFold(upper, f) {
+		if strings.EqualFold(name, f) {
 			return true
 		}
 	}
 	for _, f := range ParameterizedSQLFunctions {
-		if strings.EqualFold(upper, f) {
+		if strings.EqualFold(name, f) {
+			return true
+		}
+	}
+	for _, f := range NamedAtSQLFunctions {
+		if strings.EqualFold(name, f) {
 			return true
 		}
 	}
@@ -314,18 +313,6 @@ func IsSSLOperator(s string) bool {
 	return slices.Contains(SSLOperators, s)
 }
 
-// IsSSLLogicalOperator checks if a string is a logical operator.
-// API (no production caller): one of the Is* lookups over the exported operator tables.
-func IsSSLLogicalOperator(s string) bool {
-	return slices.Contains(SSLLogicalOperators, s)
-}
-
-// IsSSLCompoundOperator checks if a string is a compound operator.
-// API (no production caller): one of the Is* lookups over the exported operator tables.
-func IsSSLCompoundOperator(s string) bool {
-	return slices.Contains(SSLCompoundOperators, s)
-}
-
 // IsSSLMultiCharOperator checks if a string is a multi-character operator.
 func IsSSLMultiCharOperator(s string) bool {
 	return slices.Contains(SSLMultiCharOperators, s)
@@ -352,13 +339,13 @@ func IsSSLLiteral(s string) bool {
 
 // IsSSLFunction checks if a string is an SSL function name.
 func IsSSLFunction(s string) bool {
-	_, ok := sslFunctionLookup[strings.ToLower(s)]
+	_, ok := SSLFunctionSignatures[strings.ToLower(s)]
 	return ok
 }
 
 // IsSSLClass checks if a string is an SSL class name.
 func IsSSLClass(s string) bool {
-	_, ok := sslClassLookup[strings.ToLower(s)]
+	_, ok := CanonicalClassName(s)
 	return ok
 }
 

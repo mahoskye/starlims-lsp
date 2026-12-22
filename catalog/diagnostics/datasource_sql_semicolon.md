@@ -45,6 +45,25 @@ history:
       the document), replacing a stale advisory-warning paragraph.
       Fences carry inline :PARAMETERS defaults, which a data source
       requires.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      The `;` of a builder directive after the SQL, which the builder
+      takes out with it, is not flagged. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      In a SQL data source with no header, the `;` of a directive after
+      the SQL, which the builder takes out, is not flagged either; nor
+      is that of a directive flagged as left in the SQL. Raised by an
+      independent checker.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): the `;` of a left directive on a
+      later line (`:DSN := a b⏎;`) was reported too; it is the
+      directive's.
 issues: ["ssl-style-guide#50"]
 ---
 

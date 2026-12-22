@@ -14,6 +14,9 @@ tests:
   - internal/providers/element_reference_test.go
   - internal/server/handler_test.go
   - internal/server/hover_scope_test.go
+  - internal/server/symbol_cursor_test.go
+  - internal/providers/class_navigation_test.go
+  - internal/server/class_navigation_test.go
 history:
   - date: 2026-02-02
     ref: "814b42d / d56cbfe (v0.2.0)"
@@ -123,6 +126,103 @@ history:
       another procedure's parameter. Member hover tells like-named
       receivers in different procedures apart (A29). A code block's
       content hovers (A30); the whole block was taken for a string.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      In a SQL data source a parameter hovers on its declaration and on
+      its `@name` placeholders, whatever comments the header holds; the
+      SQL's own words do not hover as SSL (feature.references A28 has the
+      reading).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Variable hover names the column the editor shows (A31). `Declared at`
+      counted characters, so after a character outside the Basic
+      Multilingual Plane it named a column short of the one go to definition
+      lands on. In a SQL data source the `@` of a placeholder hovers as its
+      name does (A32); it answered null.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Classes hover (A33-A35). The method name in `Me:Name()`,
+      `Base:Name()` and a call on a variable whose class is settled, and
+      the class name in `:INHERIT`, `CreateUdObject("…")` and `:CLASS`,
+      answered null; a class field hovered as a property the code had
+      given the object, and its own `:DECLARE` as a `local variable`. Each
+      now says what go to definition lands on: the method with its
+      parameters, docblock and class, the class with its parent and file,
+      the field with the class that declares it.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Literals and operators answer on their tokens. `=`, `!=`, `:=` and
+      the dotted tokens got no hover (the cursor's word was read by its
+      letters alone, and `=` has none), and with a variable `t` declared,
+      hover on `.T.` showed the variable. Found by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A variable that shares a procedure's name is shown as the variable where
+      it is used or declared as one, as definition finds it; a call shows the
+      procedure. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      On a :LABEL, :REGION or :BEGININLINECODE name, the variable of that
+      spelling answered; the name is its own, as references reads it, and
+      nothing answers now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A name spelled like a keyword without its colon (`Step`) showed the
+      keyword; a keyword is written with its colon, and the name answers now.
+      Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      With the caret at the end of a name spelled like a keyword (`Step|`),
+      hover answered the keyword; it answers the name now, as one character
+      inside does. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A variable named like a keyword (`step`, `IF`) hovers as the
+      variable inside a code block too, at every place in the name (the
+      SSL runner: 25). Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A code-block parameter spelled like a keyword is the parameter in
+      its `|…|` list too, not the keyword. Raised by an independent
+      checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A one-part `ExecFunction("Name")` is a script's name, never a
+      procedure's: the SSL runner's late binding hands every
+      ExecFunction name to the script runner, so it never reaches the
+      caller's own or included procedures (a script `Total` beside an
+      included procedure `Total`: `ExecFunction("Total")` runs the
+      script). Only a one-part DoProc names a procedure of the script.
+      Raised by an independent checker.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): the name of a procedure called NIL
+      was hovered as the literal; a name is a name.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-ninth pass (C16): a label spelled like NIL hovered as
+      the literal and got no highlight or references, and one
+      spelled like a built-in (`:LABEL Len;`) hovered as the built-
+      in; the first word after :LABEL is a name.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fiftieth pass (C17): a region or inline-code name spelled NIL
+      hovered as the literal and got no highlight or reference; the
+      word after :REGION or :BEGININLINECODE is a name.
 issues: ["#252"]
 ---
 
@@ -132,6 +232,10 @@ issues: ["#252"]
   keywords, built-in functions, built-in classes, core SSL value types,
   special forms (`Me`, `Base`, `Constructor`, ...), literals (`.T.`, `.F.`,
   `NIL`), operators, user-defined procedures, and declared variables.
+  A literal or operator answers on every character of its token, a dotted
+  one's letters included (the `T` of `.T.` is no word of its own), and a
+  variable spelled like those letters is not shown there. A cursor that
+  also touches an identifier (`.NOT.bDone`) shows the identifier.
 - Built-in function hover MUST show, in this order: the call form(s) as an
   SSL code block, the description, each parameter with its type,
   optional/required status, and documented default, the return type with
@@ -162,7 +266,11 @@ issues: ["#252"]
   declaration in force at the cursor: the enclosing procedure's own local
   or parameter first, then a script-level or `:PUBLIC` one. A name that
   only another procedure declares has no hover, as it has no definition
-  (feature.definition).
+  (feature.definition). The location reads `Line n, Column m`, both
+  counted from 1 as an editor's status bar counts them, the column in
+  UTF-16 code units: the place go to definition lands on.
+- In a SQL data source the `@` of a placeholder belongs to its name: hover
+  on it is the parameter's hover (feature.references A29 has the rule).
 - The content of a code block (`{|params| body}`) hovers as other code
   does. A block parameter hovers as `code block parameter` with its
   position in the header, and hides a like-named variable or procedure
@@ -176,8 +284,9 @@ issues: ["#252"]
   targets that resolve through the workspace resolver
   (feature.cross_file_resolution) show the target procedure's
   signature/docblock with a "defined in" origin, or the target script's
-  entry-point summary for 2-part targets, while bare 1-part targets keep
-  same-file semantics (mirroring go-to-definition) and show the matching
+  entry-point summary for 2-part targets, while bare 1-part DoProc targets
+  keep same-file semantics (mirroring go-to-definition; a 1-part
+  ExecFunction name is a script's and shows nothing) and show the matching
   local procedure's hover, case-insensitively — and RunDS string targets
   that resolve to a workspace data source, which show the data-source
   summary (identity and entry parameters). An unresolvable dispatch or
@@ -202,6 +311,30 @@ issues: ["#252"]
   another procedure's `oRow`. A name with no declaration in reach belongs
   to the procedure that assigns it. Receivers with no inferred shape keep the prior word-based
   behavior unchanged.
+
+- **Classes.** Where go to definition follows into a class
+  (feature.definition, "Classes": the same sites, the same limits), hover
+  says what it lands on:
+  - on the method name of `Me:Name(…)`, `Base:Name(…)` and `oVar:Name(…)`,
+    what the procedure's own hover says (name, parameters, docblock, the
+    lines it spans in its file) under the line `Method of class
+    Category.Class`, the class that declares it; for a procedure of an
+    included script, `Procedure of Category.Script, included by class
+    Category.Class`;
+  - on the class name in `:INHERIT`, in `CreateUdObject("…")` and on
+    `:CLASS`, the class's name (`Category.Class`), `Class`, the parent it
+    inherits as written, its file's path below the workspace root, and how
+    many fields and methods it declares; a name several class files answer
+    to shows the first and the count of the others, as an ambiguous
+    `:INCLUDE` does;
+  - on a field, at `Me:name`, `Base:name`, `oVar:name` and on the field's
+    own name in its `:DECLARE`, `field of class Category.Class` and
+    `Declared at`, the line and column go to definition lands on, counted
+    as the variable hover counts them. A class file's `:DECLARE` outside
+    every procedure declares a field, not a local variable.
+  A member the workspace does not settle hovers as it did before. The
+  keywords `:CLASS` and `:INHERIT` keep their own hover, and so do `Me`
+  and `Base`.
 
 - Hovering an `:INCLUDE` statement (keyword or path) shows the resolved
   script's summary (identity, entry parameters, procedure count) when the
@@ -242,6 +375,11 @@ issues: ["#252"]
 - A28: Given `:PROCEDURE First;` with `:PARAMETERS sV;` and `:PROCEDURE Second;` with `:DECLARE sV;`, when the user hovers a use of `sV` in `Second`, then the hover names the local declared in `Second`, and in `First` the parameter; a name declared only in `First` hovers as null in `Second`, and a script-level variable hovers in both.
 - A29: Given one procedure with `:DECLARE oM;` and `oM := Email{};` and another with its own `:DECLARE oM;` and `oM := CreateUdObject({{"Subject", 1}});`, when the user hovers `Subject` in `oM:Subject`, then the first shows the `Email` property and the second the inferred object property; in a third procedure with an `:PARAMETERS oM;` nothing is known about, the member hovers as null. A `:PUBLIC` receiver assigned in one procedure is known in the others, and an object passed through `DoProc` is known by the callee's parameter.
 - A30: Given `fnA := {|nK| nK * nV + Len("nV")};` where the procedure declares `nV` and `nK`, when the user hovers inside the block, then `nK` hovers as the code block parameter, `nV` as the procedure's local, `Len` as the built-in function, and `nV` inside the string as null; in a nested block the innermost parameter of a name wins and the outer block's other parameters stay known.
+- A31: Given a use of `nLab` whose declaration is preceded on its line by a comment holding `😀` (one character, two UTF-16 code units), in a script, in a code block's parameter list and in a SQL data source's `:PARAMETERS`, with LF or CR LF line ends, when the user hovers the use, then `Declared at` names the line and column of the range go to definition answers, each plus one; a non-ASCII character inside the Basic Multilingual Plane (`ü`) moves nothing.
+- A32: Given a SQL data source `:PARAMETERS sDay := "", nLab := 1;` over `... AND L = @nLab`, when the user hovers the `@` of `@nLab`, then the hover is the one on the `n` after it; on the first `@` of `@@nLab`, on an `@` in a string, in a comment, in the header or standing alone, and on an `@` in a script, the hover is null.
+- A33: Given a class `Rules.DueRule` that inherits `Rules.BaseRule` and a script whose `oRule` is settled as `Rules.DueRule`, when the user hovers the method name in `Me:Double(…)`, `Base:Days(…)`, `Me:Days(…)`, `oRule:Check(…)` or `oRule:Days(…)`, with the class files closed or open, then the hover shows the procedure's name, `Method of class` and the class that declares it (`Rules.BaseRule` for the inherited `Days`), its parameters, its docblock description and its lines; for a procedure of a script the class includes it reads `Procedure of Lab.Helpers, included by class Lab.Tagged`.
+- A34: Given the same classes, when the user hovers the class name in `CreateUdObject("Rules.DueRule")`, in `:INHERIT Rules.BaseRule;` or on `:CLASS DueRule;`, then the hover is the class's name, `Class`, `Inherits:` with the parent as written (left out for a class with none), `File:` with the path below the workspace root, and the count of its fields and methods; on the keywords `:CLASS` and `:INHERIT` the keyword's hover stays; and a name two class files answer to shows the first and `+1 other match(es)`.
+- A35: Given `:DECLARE sName;` outside every procedure of `Rules.DueRule` and `:DECLARE nDays;` of its parent, when the user hovers `sName` in `Me:sName`, in `oRule:sName` or in the `:DECLARE` itself, or `nDays` in `Base:nDays`, `oRule:nDays` or its `:DECLARE`, then the hover reads `field of class` with the class that declares it and `Declared at` with the line and column of the range go to definition answers, each plus one, in UTF-16 code units after a `😀` on the line; a method's parameter still hovers as a parameter and a script's `:DECLARE` as a variable.
 
 ## Rationale
 
@@ -259,7 +397,9 @@ scripts, so hover follows the same file classification.
 
 ## Known gaps
 
-- Member hover covers shape-inferred UDObject receivers only. `:` access
+- Member hover covers shape-inferred UDObject receivers, typed receivers
+  and the members of a workspace class reached through a settled receiver
+  ("Classes"). `:` access
   on built-in value types (`sName:Length` — .NET passthrough) and on
   receivers shape inference cannot see (built in another file, passed
   through untracked bindings) still follows the legacy word-based path

@@ -7,14 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-22
+
+### Breaking
+- **Six new codes can fail validation** (D16):
+  - `missing_semicolon`
+    ([diag.missing_semicolon](catalog/diagnostics/missing_semicolon.md)): a
+    file whose last statement has no `;`. `:RETURN nCount` as the last line
+    got no finding and `--validate` called the file valid; the compiler
+    refuses it. The finding stands on the statement's last token. A last
+    statement that does not parse, or that runs to the end of the file for
+    another reported cause (a string, a comment, a bracket or a region with
+    no end), is left to that rule. An `:INCLUDE` or `:INHERIT` path at the
+    end of the file is such a statement, and so, in a SQL data source, is
+    a header statement with no `;` above another header statement
+    (`:PARAMETERS nLab := 1` above `:DSN := LIMS;`), which the data
+    source builder refuses. On the production corpus 1 of 6,228 files gets
+    it.
+  - `datasource_repeated_parameters`
+    ([diag.datasource_repeated_parameters](catalog/diagnostics/datasource_repeated_parameters.md)):
+    a second `:PARAMETERS` statement in a SQL data source. The data source
+    is built from the first; the second declares nothing and is sent to the
+    database as SQL. Hover, references and rename no longer take its names
+    for parameters. No corpus file has one.
+  - `unknown_method`
+    ([diag.unknown_method](catalog/diagnostics/unknown_method.md)): in a
+    class with no `:INHERIT` and no `:INCLUDE`, `Me:Name()` where the class
+    has no method `Name`. The SSL runner built from the compiler's source
+    refuses such a class, also when the call is never reached. A method
+    every object has (`IsMethod`, `AddProperty`, ...), `Constructor` and a
+    field are not reported. No corpus file gets it: 307 classes there are
+    whole by themselves, with 702 such calls.
+  - `glued_logical_operator`
+    ([diag.glued_logical_operator](catalog/diagnostics/glued_logical_operator.md)):
+    a `.AND.`, `.OR.` or `.NOT.` written straight after a name or a whole
+    number. SSL takes the dot for part of what is before it: the SSL
+    runner reads `nA.AND.nB` as one undefined name, and `nA>0.AND.nB>0`
+    as `0.` and then the name `AND.nB`, which does not compile. Both
+    validated clean. Formatting now keeps such an operator as written
+    (it spaced it, which made running code of failing code; issue #83's
+    example was such a line). No corpus file gets it, and no corpus
+    file formats differently.
+  - `duplicate_procedure`
+    ([diag.duplicate_procedure](catalog/diagnostics/duplicate_procedure.md)):
+    a procedure name defined twice in one file, in any case. The SSL
+    runner refuses such a script, class or SSL data source ("Duplicate
+    procedure a"); it validated clean. A `:BEGININLINECODE` body, which
+    is text, is not read. No corpus file gets it.
+  - `builder_directive_left_in_sql`
+    ([diag.builder_directive_left_in_sql](catalog/diagnostics/builder_directive_left_in_sql.md)):
+    in a SQL data source, a `:DSN`, `:TABLENAME` or `:NULLASBLANK` whose
+    value is not one word of letters, digits and `_` (`:NULLASBLANK :=
+    .F.;`, `:DSN := my-db;`), standing after the first `:PARAMETERS` or
+    with none. The data source builder lifts only a one-word value, so
+    the line goes to the database with the SQL, which fails (the SSL
+    runner: `near ":NULLASBLANK": syntax error`). The server said the
+    value was ignored, or nothing. No corpus file gets it.
+
+  **Downstream:** a consumer that lists the codes (a settings enum, a
+  rule table) gains eight: these six, and the warnings
+  `comment_runs_into_code` and `unknown_procedure` under Added.
+
 ### Formatting changes
 
-On the production corpus, 1,001 of 6,228 files format differently from
-v0.35.0: 35,577 lines become 23,988. All of it is SQL in a string that no SQL
-function takes, which is now left as written; with `detectSQLStrings` on,
-every file formats exactly as under v0.35.0. Code already formatted by
-v0.35.0 keeps its SQL layout, so there is nothing to reformat. In 2 files two
-continuation lines after such a string change their indentation.
+On the production corpus, 848 of 6,228 files format differently from
+v0.35.0 (649 server scripts, 199 data sources): 31,961 lines become 21,351.
+Most of it is SQL in a string that no SQL function takes, which is now left
+as written. A query held in a variable that a SQL function takes is laid
+out as before, which is why fewer files change than under the new default
+alone (1,001). With `detectSQLStrings` on, 52 files format differently from
+v0.35.0, by the other entries of this list. Code already formatted by
+v0.35.0 keeps its SQL layout. No file moves between valid and invalid by
+being formatted, and formatting the new output again changes no file.
 
 - **A string is formatted as SQL only where a SQL function takes it**
   ([feature.formatting](catalog/features/formatting.md), A17).
@@ -25,7 +89,8 @@ continuation lines after such a string change their indentation.
   lines, with `AND`, `TO` and `BY` upper-cased and `e-mail` as `e - mail`.
   `SQLExecute("...")`, `LSearch("...")`, `RunSQL("...")` and the other SQL
   functions are formatted as before. A query held in a variable
-  (`sSQL := "select ...";`) is now left as written, also when its line runs
+  (`sSQL := "select ...";`) that is used for anything else than a SQL
+  function is now left as written, also when its line runs
   past the limit; SQL already formatted is not changed back. Set
   `ssl.format.sql.detectSQLStrings: true`, or pass `--detect-sql-strings` to
   `--format`, to have such strings read for SQL as before. A client that
@@ -44,12 +109,1210 @@ continuation lines after such a string change their indentation.
   ([feature.cli_contract](catalog/features/cli_contract.md), A20). `--format`
   put two blank lines between the mark and a `:PROCEDURE` on the first line,
   so `--check` failed a formatted file. No corpus file starts with one.
+- **A comment in a code block keeps its braces**
+  ([fmt.code_block_literals](catalog/formatting/code_block_literals.md)).
+  A brace in a comment inside a block counted for the block's end:
+  `{|q| /* a } brace; q+1}` came back with the comment as `/* a} brace;`
+  and the rest of the body on a line of its own, and `{` in a comment left
+  the file as written. The block is now read to its own `}` and laid out
+  as any other. No corpus file has one: all 6,228 format as before.
+- **A query held in a variable is formatted when all it is used for is a
+  SQL function** ([feature.formatting](catalog/features/formatting.md), A21).
+  `sSQL := "select ...";` followed by `SQLExecute(sSQL)` is laid out as
+  `SQLExecute("select ...")` is, by default. The variable has to be declared
+  in the procedure, be assigned once, by one string literal, and stand
+  nowhere else than as the SQL argument of a SQL function. A variable that
+  is also shown, returned, tested, joined to more text or added to, or that
+  is a parameter or `:PUBLIC`, is left as written, as every other string is
+  (A17). Format Selection on the assignment gives the same result.
+- **With `detectSQLStrings` on, a message is no longer taken for a query**
+  ([feature.formatting](catalog/features/formatting.md), A20). A string no
+  SQL function takes must now read as a statement from its first word to
+  its last: `SELECT ... FROM`, `INSERT INTO`, `UPDATE ... SET`,
+  `DELETE FROM`, with only clauses after the tables and a comparison in
+  every condition. "Select one from the list" and "Update the sample status
+  and save the record before closing the window" stay as written, on one
+  line or over several. Queries are found as before; a string a SQL
+  function takes is not put to the test. A short message made of exactly a
+  statement's words ("Select date from calendar") can still pass.
+- **A column, alias or table spelled like a SQL word keeps its casing**
+  ([fmt.sql_in_strings](catalog/formatting/sql_in_strings.md)). With
+  `identifierCase: preserve`, which is the default, `select Count, Year,
+  Level from Summary` came back as `SELECT COUNT, YEAR, LEVEL`. A function
+  name that is not called, and one of eighteen keywords that are also
+  everyday names (KEY, DATE, LEVEL, FIRST ...), is now a name where it
+  stands as one, and follows `identifierCase`. `COUNT(*)`, `YEAR(d)`,
+  `DATEADD(DAY, 1, d)`, `CAST(x AS DATE)`, `NULLS FIRST` and `LEVEL` in a
+  `CONNECT BY` query are cased as keywords as before. `UPDATE summary SET
+  Level = 2` and `FROM Sequence s` are now taken for SQL at all; they were
+  left on one line.
+- **A `:BEGININLINECODE` body is written as it stands**, as a `:REGION`
+  body is: formatting indented its lines, gave them `;` and indented the
+  closer, which changed what `GetInlineCode` returns and what `ExecUdf` of
+  it runs. The body ends where the compiler ends it, at the first
+  `:ENDINLINECODE` with its `;`: a `/* ... */` line, a quote or a
+  `:REGION` in it no longer reads past the closer and indents the code
+  after it, a body on the header's line keeps its text, and a body line
+  `:ENDINLINECODE` without `;` stays body text.
+- **A call chain is not cut where a member is named like a keyword**
+  ([feature.formatting](catalog/features/formatting.md), A19). `nPick :=
+  oRandom` continued on the next line with `:Next(10);` came back as `nPick
+  := oRandom;` and `:NEXT (10);`, two statements where there was one, and
+  the lines after them one level out. The chain is kept where the code
+  after the member shows what it is: a `(` after a keyword that takes no
+  operand, `:=`, `,`, a closing bracket or a further `:Member`. A statement
+  that lost its `;` before a keyword line is still repaired, so `oPick` /
+  `:Next;` and `oObj` / `:Return(5);` are read as before. `--validate`
+  still reports the chain: the lexer reads the word as the keyword.
+- **After a string over several lines, the arguments of a call line up
+  under its bracket** ([fmt.indent_style](catalog/formatting/indent_style.md)).
+  The column was counted over the whole string, so `"..." + IIf(bAll,`
+  after a two-line string put the arguments some forty columns too far
+  right, and after a longer one indented them one level instead. They now
+  align with the first argument on the string's last line, as after a
+  one-line string.
+- **Format Selection indents code pasted into a block flush left**
+  ([feature.formatting](catalog/features/formatting.md), A16). The first
+  line of a range kept its place whatever it was, so a body pasted at the
+  margin stayed there. A first line indented less than its block's body is
+  now put one level in from the line that opens the block, and the rest of
+  the range follows. A first line that is indented as its block asks for,
+  or more, is laid out exactly as before. So is a line in a block whose
+  other statements are flush left too: a file written without indentation
+  is not indented one line at a time.
 
 ### Added
 - **`--format --detect-sql-strings`** turns `ssl.format.sql.detectSQLStrings`
   on from the command line, which reads no settings file.
+- **`comment_runs_into_code`: a comment with no `;` that takes the next
+  statement with it**
+  ([diag.comment_runs_into_code](catalog/diagnostics/comment_runs_into_code.md)).
+  A comment ends at the first `;`, so `/* reset the count` followed by
+  `nCount := 0;` on the next line makes the assignment comment text: the
+  file validated clean and the statement did not run. The comment's first
+  line now gets a warning that names the statement and says both ways out.
+  It reports a comment over several lines only when its text does not begin
+  with code and a later line begins with a keyword or an assignment that,
+  up to the comment's `;`, is one whole statement. Prose, headers, lists,
+  an example ended with `;` on a line of its own, and code commented out
+  under one `/*` are not reported; neither is a swallowed call
+  (`DoProc("Send");`), which is left for later. A comment closed with `*/`
+  stays `comment_swallows_code`'s. On the production corpus 8 of 6,228
+  files get it, once each; no file moves between valid and invalid.
+- **`unknown_procedure`: a call to a procedure the workspace does not
+  have** ([diag.unknown_procedure](catalog/diagnostics/unknown_procedure.md)).
+  A warning, in the editor only, for four calls that name nothing:
+  `DoProc("AddUpp")` in a script with no such procedure,
+  `ExecFunction("Orders.Helpers.Totl")` where the script `Orders.Helpers`
+  is in the workspace without the procedure, `oRule:Chek()` on an object
+  whose class is in the workspace, with every class it inherits, without
+  the method, and `Me:Chek()` in a class whose parents are all in the
+  workspace and have none. With the production corpus as the workspace it
+  gives 21 findings in 12 files, for 15 names that no file on the way
+  declares. Nothing is said where the answer could be in a file
+  the workspace does not have: a script or class that is not there, a
+  two-part target, a script that another one includes (it may call that
+  script's procedures), a field. Nor of an object in a variable that
+  another procedure assigns without declaring it, or that is `:PUBLIC`:
+  a called procedure may put another class there. A file open in the
+  editor is read as it stands in the editor, and the warnings follow an
+  edit to it before it is saved. `--validate` sees one file and does not
+  run the rule.
+- **`@ssl-disable-next-line` above `/*@private;` reaches the procedure
+  line** ([feature.code_actions](catalog/features/code_actions.md), A16).
+  An annotation directly above a `:PROCEDURE` and that line count as one
+  line for the comment above them, so a problem on the `:PROCEDURE` line
+  can be suppressed for that line without a comment between the two,
+  which would make the procedure public.
+- **Classes in go to definition, hover, references, highlight and
+  completion** ([feature.definition](catalog/features/definition.md),
+  A27-A31; [feature.hover](catalog/features/hover.md), A33-A35;
+  [feature.references](catalog/features/references.md), A32-A34;
+  [feature.document_highlight](catalog/features/document_highlight.md),
+  A12; [feature.completion](catalog/features/completion.md), A28). The
+  call graph knew what a method call reaches and nothing else did: on
+  `Me:Name()`, `Base:Name()`, `oRule:Name()`, `:INHERIT Rules.BaseRule;`
+  and `CreateUdObject("Rules.DueRule")` definition and hover answered
+  nothing, references from a method's header listed the header alone, and
+  after `oRule:` completion offered none of the class's members.
+  - A method call goes to the name on the `:PROCEDURE` it reaches: in the
+    class, in a script the class includes, or in the nearest ancestor
+    that declares it. A class name goes to the name on its `:CLASS`
+    statement. A field (`Me:sName`, `Base:nDays`, `oRule:sName`) goes to
+    its `:DECLARE`; it went to the statement that first assigned it.
+  - Hover says what definition lands on: the method with its parameters,
+    docblock and class, the class with its parent and file, the field
+    with the class that declares it. A class field's own `:DECLARE` no
+    longer hovers as a `local variable`.
+  - References from a method's header or from any of its calls list the
+    header and every call that reaches that procedure, through `Me`,
+    `Base` and objects of the class, in open files and closed ones,
+    beside the `DoProc` and `ExecFunction` targets. A class lists its
+    `:CLASS` name, its creates and its inherits; a field its `:DECLARE`
+    and its member uses. Document highlight marks the same places in the
+    file.
+  - After a variable created as one class (`oRule :=
+    CreateUdObject("Rules.DueRule");`), completion offers that class's
+    fields and methods, the inherited ones and those of included scripts
+    with them, then the properties the script gave the object.
+
+  A member is followed only where the class is certain: `Me`, `Base`, or
+  a variable that every assignment in its procedure creates as one class
+  and that is no parameter, up a chain of classes that each resolve to
+  one file. Anything else answers as before. A class name that several
+  class files answer to goes to all of them. Rename is unchanged: it
+  still refuses a method call, a class name and a field, and renaming a
+  method from its header still edits the header and the calls rename
+  already followed, not the `Me:` calls now listed as references.
+
+  **Downstream:** a client that fills the gap itself (a "go to class"
+  command, its own member list after an object) can drop it. The list of
+  references to a procedure of a class file grows by its method calls.
+
+### Changed
+- **Large-file latency and scalability hardened to linear scaling across all LSP and CLI paths.**
+  Computing `StringNamesOf` once lazily in `sqlStringsByUse`, memoizing
+  `InlineBodyAt`, `allInlineBlocks`, and `inlineFetches`, switching `findProcSpan`
+  to binary search, pre-indexing procedure spans and local dispatch targets,
+  eliminating `O(P^3)`/`O(P^2)` reachability walks in `callGraph`,
+  `splitsABinding`, and `capturesAFreeRead`, sharing read-only `LexShared`
+  tokens between `DocumentCache` and providers, and caching uncapped per-document
+  diagnostics for unchanged `codeAction` requests removed every super-linear
+  bottleneck. On a 20,741-line realistic SSL file: LSP `formatting` drops from
+  `>35 s` to `848 ms` (`>41×`), `rangeFormatting` (25 lines) from `>25 s` to
+  `187 ms` (`>133×`), CLI `--format` from `>45 s` to `894 ms` (`>50×`),
+  `documentSymbol` from `882 ms` to `37.4 ms` (`23.6×`), `semanticTokens/full`
+  from `990 ms` to `110.7 ms` (`8.9×`), cursor-move `codeAction` from `422 ms`
+  to `5.4 ms` (`78×`), and local SQL `prepareRename`/`rename` from `>25 s`
+  timeouts to `1.40 s` / `2.93 s` (strictly linear `~2.0×` from 10.6k to 20.7k
+  lines).
+- **`:BEGININLINECODE` isolation (D23) and dynamic-rename boundary (D24)**
+  ([DECISIONS.md](catalog/DECISIONS.md), [feature.rename](catalog/features/rename.md)).
+  `:BEGININLINECODE` bodies are isolated as stored template text across
+  diagnostics, workspace indexing, open-file overlays, outline, folding, call
+  graph, navigation, completion, inlay hints, signature help, and rename unless
+  fetched via `GetInlineCode`. For dynamic-scoping rename safety (D24),
+  straight-line top-level `GetInlineCode` fetches of own blocks remain allowed,
+  while nested `GetInlineCode` inside dynamic contexts (`Eval`, `ExecUdf`,
+  `SQLExecute("?...? ")`, `:REGION`, another `:BEGININLINECODE`) before
+  `:DECLARE` is conservatively refused instead of tracking brittle multi-layer
+  clobber proofs.
+- **Formatting and the outline are faster on large files.** Formatting
+  lexes each text once, where it lexed the same text up to sixteen times,
+  and a file that is already formatted takes one pass, not two. Finding
+  each procedure's name, reading which variable holds which class, and
+  finding the queries held in variables no longer grow with the square of
+  the file. On a 12,600-line script: format 1.0 s to 0.34 s (0.15 s when
+  already formatted), Format Selection 0.20 s to 0.05 s, the outline
+  0.23 s to 0.015 s. The output is the same. Checking a file no longer
+  grows with the square of its procedures when they hold code blocks
+  (2,000 procedures: 0.55 s to 0.18 s), and the outline and procedure
+  reading are linear too. Highlight, definition, references and rename
+  lex the text once, not up to eight times (at 12,600 lines: highlight
+  57 to 24 ms, definition 67 to 14 ms, rename 88 to 36 ms). A document
+  that is already formatted gets no edit from Format Document, where it
+  got the whole text back, which the editor sent again to be checked.
+  After a keystroke, the document just checked is not worked out again
+  for the other files' sake, and the call graph is built once until the
+  workspace or an open document changes (1.6 s for each request at 6,000
+  files). Checking a class file no longer grows with the square of its
+  size (20,000 lines: 1.14 s to 0.46 s). The requests at the caret
+  classify the file's identifiers once, not up to seven times (rename at
+  20,000 lines: 166 to 63 ms, highlight 98 to 40 ms). The lexer
+  allocates a quarter of what it did (37 to 20 ms at 20,000 lines). A
+  keystroke that changes nothing other open documents read from the
+  file, as most do, no longer has them worked out again, and a save of
+  unchanged text sends the last findings rather than checking again. A rename
+  lexes the text of a `?name?` marker once, where it lexed it each time
+  it asked about the file, which it does several times (renames in a
+  script that brings in SQL-heavy ones: median 30 to 15 ms). Rename
+  keeps each file's occurrences for the rest of the request, and reads a
+  string's `+` chain once: prepare-rename in a script a large one
+  includes went from 107 to 28 ms. The index records the variables each
+  script names outside its procedures, which rename asks of every script
+  an `:INCLUDE` joins: a rename in a script that includes 20 SQL-heavy
+  ones took 240 ms and takes 1 ms, and with 400, 480 ms and 3 to 14 ms. With
+  300 documents open, a rename whose runs reach many scripts took 400 ms
+  and takes 30.
+- **A format setting outside its documented range is ignored and named**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A36; [feature.cli_contract](catalog/features/cli_contract.md), A18), as
+  a negative one was: `indentSize` 1 to 8, `maxLineLength` 0 to 200,
+  `blankLinesBetweenProcs` 0 to 3, and the same for the SQL settings and
+  `inlayHints.minParameterCount` (1 to 20). `indentSize: 0` in space mode
+  flattened every block. `--indent-size` and `--max-line-length` exit 2
+  outside the same ranges. A negative `maxBlockDepth`,
+  `maxProcedureCodeLines`, `maxScriptCodeLines`, `maxScriptProcedures`,
+  `maxScriptBytes` or `format.maxConsecutiveBlankLines` is refused and
+  named too; it turned its check off without a word.
+- **Completion in the SQL of a data source offers its parameters and no
+  SSL** ([feature.completion](catalog/features/completion.md), A25, A26).
+  In the SQL of a SQL data source the full SSL list was offered: keywords,
+  functions, snippets. Now nothing is, and after `@` the parameters the
+  header's `:PARAMETERS` declares are, each written over what is typed of
+  the name. `@` is not a trigger character: the items come with Ctrl+Space
+  and while the name is typed. The header, a header statement being typed
+  above the SQL, and a data source written in SSL complete as before. No
+  SQL words, tables or columns are offered.
+- **Ctrl+Space after the colon of an unknown receiver offers nothing**
+  ([feature.completion](catalog/features/completion.md), A24). Directly
+  after `oOther:` the full list came up, with `Me:Method()` items in a
+  class method, and one letter later nothing did. Nothing in that list can
+  follow the colon, so the answer is now no items in both places; the same
+  holds for `Me:` and `Base:` when no member is known. A known receiver
+  lists its members as before.
+- **A name in brackets is a call's target, as a name in quotes is**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A30; [feature.call_graph](catalog/features/call_graph.md), A23;
+  [feature.inlay_hints](catalog/features/inlay_hints.md), A15).
+  `DoProc([AddUp], {1, 2})`, `ExecFunction([Orders.Helpers.Total])`,
+  `RunDS([Orders.GetOrders])` and `CreateUdObject([Rules.DueRule])` were
+  skipped as "not legal dispatch syntax". The three kinds of string are one
+  kind of value, and the SSL runner of the sibling project calls each of
+  them. Definition and hover now follow such a target, references list it,
+  rename edits it and keeps the brackets, the call graph draws it, its
+  procedure's parameters are hinted, and `execfunction_class_target` reports
+  it. `:INCLUDE` is read as before.
 
 ### Fixed
+- **Formatting keeps a number's exponent and a label's name as written**
+  ([feature.formatting](catalog/features/formatting.md), A3). `1e-6`
+  became `1e - 6`, which the SSL runner cannot read as a number, and the
+  `scientific_notation` error went with it; a wrapped line could be cut
+  at the sign too. `:LABEL  SKIP;` became `:LABEL SKIP;`, and a
+  `Branch("LABEL  SKIP")` that jumped to it no longer compiled: Branch()
+  matches the label text exactly.
+- **SQL markers are read as the compiler reads them**
+  ([feature.rename](catalog/features/rename.md)): over the statement's
+  whole `+` chain, quoted values passed over whole and a marker running to
+  the next `?`, trimmed and read (`? aR[nI, 1] ?` reads `aR` and `nI`).
+  Only `SQLExecute` reads them: the positional `?` of SQL that `RunSQL`
+  or `LSearch` runs are no longer renamed (`a=?,STATUS=?`). A `?` in a quoted value
+  (`'a?b'`) or a quote in a marker (`?IIf(n > 1, 'a', 'b')?`) hid a real
+  marker from references and rename, and so did a marker split across
+  joined strings (`"select ?nA" + "? as x"`). A name split across them, or
+  built from text that is not a literal, refuses the rename, and so does
+  a marker whose quotes such text may pair otherwise; `Chr(39)` joined in
+  is a quote. A `?name?` inside a quoted value is text where the SQL is the
+  call's whole argument: `named_sql_param_unsupported` no longer reports
+  it, and rename no longer edits it. Where text joined at run time may
+  pair the quotes otherwise, rename refuses such a name. SQL built from
+  two strings and passed straight to a built-in is no longer taken for a
+  string returned elsewhere.
+- **Rename follows a `:BEGININLINECODE` body fetched from another script
+  in the same run**, by ExecFunction, an object or RunDS, either way, and
+  refuses to edit it. A GetInlineCode list and every word of the body it
+  fills in are renamed together, words in strings and comments included,
+  or the rename is refused: the list was renamed without a body outside
+  the variable's scope or in another file. A new name that is a word of
+  a body fetched with the old name in its list is refused, and the list
+  is read as the runner replaces it, case kept. A script that registers
+  its own body of the name before it fetches it, with no call between,
+  fetches its own, and no longer refuses a rename in another script's
+  body.
+- **A comment in an SSL data source's last default is read as the
+  builder writes it** ([diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)):
+  `:PARAMETERS nA := /* a;b */ 3;` and the like, which fail when the data
+  source runs, are flagged; the `:DEFAULT` line is parsed whole.
+- **A SQL data source's directive whose value ends in a dotted name gets
+  `missing_semicolon` with no `;`** ([diag.missing_semicolon](catalog/diagnostics/missing_semicolon.md)):
+  `:TABLENAME := dbo.T` before the SQL was passed over, and the data
+  source failed when it ran.
+- **The methods a property handler calls are every object's**
+  ([diag.unknown_procedure](catalog/diagnostics/unknown_procedure.md)):
+  `Me:_CallBuiltinSetProperty`, `_CallBuiltinGetProperty`,
+  `_CallBuiltinIsProperty`, `Invoke` and `GetDynamicFieldNames` were
+  errors in a class that compiles.
+- **A code block's parameter is its own variable to
+  `zero_based_array_index`** ([diag.zero_based_array_index](catalog/diagnostics/zero_based_array_index.md)):
+  `{|aB| aB[0]}` is an error where the script's `aB` held a member call's
+  value.
+- **`.NOT.` on a signed number before a comparison is an error**
+  ([diag.parenthesize_negated_comparison](catalog/diagnostics/parenthesize_negated_comparison.md)),
+  as on an unsigned one: `.NOT. -1 < 2` raises.
+- **Formatting leaves a comment in an SSL data source's `:PARAMETERS`
+  list where it stands** ([feature.formatting](catalog/features/formatting.md)).
+  `Min(10, /* rows per page; 25),` with a parameter on the next line had
+  its comment moved to the end of the line, where its `;` cut the list
+  the builder reads, and the data source no longer ran. Such a comment,
+  with code after it on its line, is set off by one space.
+- **A `?...?` span in SQL whose use is not seen is a marker only where it
+  parses as an SSL expression** ([feature.rename](catalog/features/rename.md)):
+  SQL words between two positional `?` and the words of a message in a
+  `:REGION` body were taken for markers, and some renames were refused.
+  Where the use is not seen, a span that is not a plain name, element or
+  member (`(y/n)` in "Overwrite? (y/n)?") refuses the rename rather than
+  have it edited. A span SqlParamsSsl takes for a constant (`?'a' + nA?`,
+  `?NaN?`) reads no name, and `NaN` and `Infinity` are not given to a
+  name that is all of a marker, or all of it but a sign (`?-nA?`). Where
+  a marker's quotes come from is followed through the file, around loops
+  and in any order: from literals, `Chr(39)`, other variables, array
+  elements, calls whose text is not seen here, and built-ins given a
+  quote (StrTran). A marker that may stand in a quoted value refuses the
+  rename. The scripts named in a `?...?` span that is a call, which
+  SQLExecute runs, are among those a file runs.
+- **A SQL data source's last directive with an empty or unfinished value
+  and no `;` is reported** ([diag.missing_semicolon](catalog/diagnostics/missing_semicolon.md)):
+  `:TABLENAME :=` above the SQL took the SQL as its value, and nothing
+  was said; the builder sends it to the database.
+- **Fixes from the fifty-third pass**:
+  - rename follows a constructor whose class is named in more than one
+    string, held, or written in a code block or code text, as it follows
+    a script;
+  - a variable is not renamed from, or to, a name a workspace script
+    reads without declaring it, when code that sees the variable runs a
+    script by a name the file gives in a way rename does not fold
+    (`AAdd(t, "App.Lib.Get")`, SetByName, a field), or runs code that
+    calls a method or is built to run a script;
+  - the quote flow reads calls inside `?...?` spans and arrays in
+    brackets;
+  - a procedure rename counts, in its warning, calls by a held or built
+    name it leaves;
+  - LimsType's code is read for the calls it makes;
+  - a refusal names the same procedure each time;
+  - folding a held target stops at 256 characters and 64 targets (a
+    file that doubled its text took 2 GB, and 100 values by 100
+    additions 0.8 s a request).
+- **Fixes from the fifty-second pass**:
+  - on the line after a value, a keyword is read as a member where what
+    follows it can only go on from one (`x := o` then `:Default;`,
+    `:Return;` or `:Default (21);`), as the SSL runner reads it, and the
+    formatter keeps the statement whole; the formatter's own rereading
+    of such members is gone;
+  - in a `:FOR` head `:TO` and then `:STEP` are keywords wherever they
+    are due, glued or not (`:TO nMax:STEP 2` runs): step_spacing reports
+    the missing space, not a parse error;
+  - an assignment in a subscript (`a[y := 1]`) is accepted, and a member
+    of a literal or an operation in brackets (`(NIL):Name`,
+    `(1 + 2):Name`) is reported, since it does not compile;
+  - a comment between an inline-code name and its `;` is reported; a
+    label in an inline-code body is no Branch() target, and a `[...]`
+    Branch() target is reported as computed;
+  - rename refuses beside a variable that code of another script may
+    set: a dotted DoProc, a constructor, any method, ExecInternal, a code
+    string that calls, a block passed in, and those calls inside a code
+    block;
+  - a held dispatch target is followed when the file adds to it, keeps
+    it in an element, changes its case or trims it, or passes it through
+    other variables; one that begins with text from outside the file is
+    not followed;
+  - a `?` that comes from another piece, or from text the literal is
+    joined to where it runs, opens or closes a marker, so `s + "nA? as
+    x"` and IIf branches that both open one refuse the rename;
+  - an array handed back through code text (`ExecUdf("a")`) or a list's
+    element (`{a}[1]`) is followed;
+  - rename beside deeply nested calls is linear: IIf, DoProc and
+    StrTran 320 deep took 1 to 3 s and take under 20 ms;
+  - prepare-rename gives the reason rename gives;
+- **Fixes from the fifty-first pass**:
+  - rename no longer stalls on calls nested in calls: 22 IIfs took 23 s
+    and now take under a millisecond, and DoProc, ExecFunction and a
+    procedure's own calls read each argument once;
+  - rename refuses beside a variable another script may set: one
+    ExecFunction, RunDS or a CreateUdObject object's method runs, one
+    CreateLocal or CreatePublic gives text, or one the file never
+    declares or assigns;
+  - rename follows an array through IIf, Eval, DoProc and GetByName,
+    and refuses where StrTran, Replace, Left or SubStr may make a whole
+    `?name?` of a literal, or a subscript or a built-in leaves a `?` that
+    another piece closes;
+  - after a value, `:LabelText` and any `:Label...` not in capitals are
+    members on the next line too, and `o :Default` or `o :Error + 1` on
+    the value's line: formatting no longer cuts the statement, and no
+    finding is made; `o:LABELID` in capitals is reported;
+  - a region or inline-code head the compiler makes no block of is
+    reported: a name with `.`, `-`, `$` or a non-ASCII letter, a second
+    word, or an empty quoted inline-code name;
+  - an `:ENDINLINECODE` inside an inline-code body is body text: no
+    rule takes it for the block's end, and no fix or format edits it;
+  - an assignment to what is no variable, member or element is
+    reported (`1 := 2`, `Len(x) := 2`, `:IF a == 1 .AND. b := 2`);
+  - `NIL:Name` is an error, since it does not compile;
+  - `a[0.0]`, `a[00]`, `a[-0]` and `a[(0)]` are reported as index 0;
+  - a Branch() target must match its label's spacing exactly;
+  - rename reads deeply nested brackets in time near their length:
+    3,000 nested IIfs took 10 s, and `1 * (1 * (…))` doubled its time
+    with each level;
+  - a comment after a quoted inline-code name is reported where it
+    stands;
+- **Fixes from the fiftieth pass**:
+  - rename reads a SQL marker in joined strings inside brackets, a `?`
+    a built-in gives from its literal, and names Left, SubStr or
+    StrTran make, refusing where they hold the old or new name;
+  - the quote flow follows procedures an :INCLUDE brings in, `:TO` and
+    `:STEP`, DoProc or ExecFunction by a built or held name, arrays
+    given to block or procedure parameters or AAdd, LCase and LimsType
+    code, part of a literal, and decoders;
+  - an IIf whose branches pair their quotes, and Upper of a literal, no
+    longer refuse a rename, and a marker built from a variable says so;
+  - a statement that reads thousands of variables is read again once
+    (4.5 s to under 0.1 s at 3,000);
+  - in a flat layout, a call to a script no file is named for is left
+    and said, as in the canonical one;
+  - `o :Region`, `o :Procedure` and `o :Class` after a value on its line
+    are members, in any case: formatting no longer cuts the statement,
+    and no block is reported;
+  - a region or inline-code name spelled NIL is a name;
+  - a comment anywhere in an inline-code head is reported (no inline code
+    is made), and the text after it is left as written;
+- **Fixes from the forty-ninth pass**:
+  - formatting keeps a dotted name in a one-line code block whole;
+  - a directive whose `;` an earlier directive takes is reported as
+    left in the SQL;
+  - `o :Label`, a member, is no longer formatted or fixed into a label;
+  - a dotted name split in a declaration list gets no colon fix;
+  - one Fix All mends `b AND.o.p` and `b OR.o.r.s`;
+  - a label spelled like NIL or a built-in hovers and highlights as a
+    label;
+  - a comment that takes an inline-code head's `;` is reported, and the
+    text after it is no longer formatted as code;
+  - rename follows a quote given to SQL text through a call after
+    `:RETURN` or `:IF`, ExecFunction or `Me:` calling a procedure of the
+    file, a block kept in a variable, an array changed through another
+    variable, SetByName, ExecUdf, an included script's variables and text
+    read from the database, and refuses where it may stand;
+  - `-=` joins SQL text, and a marker formed across the spaces `-` drops
+    is seen;
+  - names in strings of strings of a `?...?` span are renamed, and a span
+    that builds a name refuses;
+  - a call to a script no category has is not renamed;
+  - a quote travelling back up thousands of chained statements is read
+    in linear time (3.2 s to 72 ms at 4,000).
+- **More fixes from the forty-eighth pass**:
+  - a range format keeps the line of `:ENDREGION` or `:ENDINLINECODE`
+    under a head indented past its level;
+  - no fix edits an inline-code body on its head's or closer's line;
+  - formatting keeps the space before a label's line break;
+  - `:REGION R1 /* c */ ;` is no longer given a second `;`, and the
+    comment that took the head's `;` is the finding;
+  - a procedure named NIL is hovered and renamed as a procedure;
+  - a directive left after the SQL is one finding, `: DSN` included;
+  - `.AND` before `++`, `--` or a comment gets the closing-dot message;
+  - `:CLASS A .B;` and like heads are reported.
+- **Fixes from the forty-eighth pass**:
+  - rename follows a quote given to an element or member, by a
+    `:DEFAULT`, a data source default, AAdd or a code block, or held by
+    a procedure parameter the text is passed to;
+  - rename edits a name in a SQLExecute span's string
+    (`?IIf(IsDefined('nA'), 1, 0)?`) with the variable;
+  - SQL joined with `-` is read as joined;
+  - each procedure's variables are its own in the quote flow, so a quote
+    in one no longer refuses renames in another;
+  - the quote flow re-reads only what a change reaches: a rename on 4,000
+    chained statements fell from 14 s to under 0.5 s;
+  - `?+nA?` renamed to Infinity, and `?-nA?` to NaN, are allowed, as the
+    runner reads them as the variable.
+- **Fixes from the forty-seventh pass**:
+  - a procedure named NIL is a procedure;
+  - an `:INVARIANTDATECOLUMNS` after the SQL is read for quoted names, and
+    a `?name?` on a directive's line is no marker of the SQL;
+  - `b .AND-1` gets the closing-dot message, not a colon fix that hid it;
+  - `o:q.r` gets the colon fix, so Fix All mends it in one pass;
+  - formatting keeps an empty inline-code body empty when the block's
+    name is on its own line.
+- **A member named NIL is a name** ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md)):
+  `o:NIL := 1` no longer gets "Unexpected ':'".
+- **A GetInlineCode list is renamed with this file's body only where the
+  fetch is surely of that body** ([feature.rename](catalog/features/rename.md)):
+  with a call that may run code, a property read or set (property
+  handlers run code), or a `:LABEL` in a file that calls Branch() between
+  the body and the fetch, a script it runs may register the body fetched,
+  and the rename is refused. A built-in that runs no code does not stand
+  in the way, and a call runs after its arguments
+  (`SQLExecute(GetInlineCode("B", {"nA"}))`).
+- **Highlight and references from a `?name?` marker are faster**: the
+  token under the cursor is read alone, not the whole file first (74 ms
+  to 8.5 ms on 8,000 markers).
+- **Format Selection keeps a `:LABEL` whose text goes on to the next
+  line** ([feature.formatting](catalog/features/formatting.md)), as Format
+  Document does; it wrote `:LABEL A;`, which no longer compiled.
+- **A block keyword in an inline-code body no longer hides an :INCLUDE
+  after it** ([diag.duplicate_procedure](catalog/diagnostics/duplicate_procedure.md)).
+- **`zero_based_array_index` in a code block is info on a .NET-derived
+  variable** ([diag.zero_based_array_index](catalog/diagnostics/zero_based_array_index.md)),
+  as the same access outside a block is; it was an error.
+- **`:CLASS T.Kid;` is no `dot_property_access`.**
+- **Suppress after `:ENDINLINECODE;` suppresses for the file** rather
+  than write into the inline-code body; a finding on a line that begins
+  inside a multi-line string or comment gets the file form too.
+- **`:DEFAULT` takes several pairs**
+  ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md),
+  [diag.default_on_declare_line](catalog/diagnostics/default_on_declare_line.md)).
+  `:DEFAULT nA, 1, nB, 2;` was an error, and the runner gives {1, 2}.
+  Every name in it is now checked.
+- **A code block may open with a line break or a comment before its
+  bars** ([diag.invalid_operator_sequence](catalog/diagnostics/invalid_operator_sequence.md)):
+  `AScan(a, {` with `|n| n == 1})` on the next line got two errors.
+- **`DoProc(("Helper"), a)` is reported**
+  ([diag.doproc_args_not_array_literal](catalog/diagnostics/doproc_args_not_array_literal.md))
+  as `DoProc("Helper", a)` is: parentheses change nothing.
+- **Rename follows how scripts run each other**
+  ([feature.rename](catalog/features/rename.md)): through `DoProc` and
+  `ExecFunction` of another script, `RunDS`, objects and parent classes,
+  at any depth, and within the file through two-part targets and blocks
+  passed down or returned. A method called on an object passed in is
+  followed to the classes that have it, and a `:DECLARE` that has not run
+  yet binds no read; a call that comes back into the file, and a code
+  block passed in from where the name is free, are followed too. A
+  rename that would leave a read without its
+  variable is refused, saying why. One that reaches many scripts takes
+  35 ms on 3,000 files, not 690.
+- **`.T.`, `.F.` and `NIL` are values, not keywords, to formatting and
+  the checks**: formatting no longer cuts `:RETURN ⏎ .F.;` to `:RETURN;`
+  ([feature.formatting](catalog/features/formatting.md)), a misspelled
+  `:DEFAULT` target after `.F.` is reported
+  ([diag.default_on_declare_line](catalog/diagnostics/default_on_declare_line.md)),
+  and `:DECLARE x := .T.;` has one error, not two.
+- **A statement that starts with a number, a string, `{` or a value is
+  checked** ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md),
+  [diag.comment_text_after_terminator](catalog/diagnostics/comment_text_after_terminator.md)):
+  `/* Returns the row count; 0 when the table is empty;` was silent.
+- **`execfunction_class_target` names no class reached only by a method's
+  name** ([diag.execfunction_class_target](catalog/diagnostics/execfunction_class_target.md)):
+  `ExecFunction("Lab.Util.Spin")` got the error when `Lab.Util` was
+  outside the workspace and a class had a `Spin`.
+- **A dispatch target reaches a procedure of a script the named script
+  includes** ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md)),
+  and renaming it edits the call.
+- **The built-in class fixes write only forms that compile**:
+  `CreateUdObject("SSLExpando")` becomes `CreateUdObject()`, and `Class{…}`
+  is written only with a constructor the class has; the message says
+  why CreateUdObject fails.
+- **A comment in an SSL data source's default is reported** where the
+  `:DEFAULT` line the builder writes for it no longer reads.
+- **The keyword case fix leaves a data source helper's `:parameters`**
+  where in capitals the builder would take it.
+- **Rename refuses a name a caller of a free read has of its own**: a
+  script's variable renamed to a name a procedure declares, while that
+  procedure calls one that reads the variable, would have the read find
+  the procedure's own; and the other way round, a procedure's own
+  variable renamed to a name a procedure it calls reads.
+- **References answer nothing on a word of an `:INCLUDE` path.**
+- **Rename refuses more renames that would change what a code block or
+  `?name?` string reads**: one passed to another script or returned to
+  the script's code, a script variable taking a name a script it runs
+  reads, and a new name a lookup by a built name may find.
+- **A closed file whose lines end in CR alone is read in the lines the
+  client counts.**
+- **Rename refuses a read before its :DECLARE that another script may
+  reach**, through the script or through procedures of its file, and a
+  variable taking the name of a block passed down to or returned up to
+  its procedure.
+- **New `builder_directive_left_in_sql` error**: a SQL data source's
+  `:DSN`, `:TABLENAME` or `:NULLASBLANK` whose value is not one word, a
+  directive with no `:=`, and a second directive of a name, before the
+  SQL or after it, go to the database with the SQL; a directive after
+  the SQL no longer reads the file as SSL. An SSL data source's
+  `:PARAMETERS` item that is not a name and one expression (a comma
+  missing) is flagged; `nullasblank_value` says what the
+  builder makes of a word. A code block with no closing `|` is reported;
+  a `1e2` statement after a comment is left to `scientific_notation`.
+- **A one-part `ExecFunction("Name")` names a script**, as the runtime
+  reads it, never a procedure: definition, hover, references,
+  highlighting, the call graph, inlay hints, completion and rename no
+  longer take it for the procedure `Name`, and rename leaves it as
+  written. Rename follows it to the script of that name, as a script run
+  from here, written as one string or several (`("Helper")`, `"Help" +
+  "er"`), and no longer counts such a target as a call left.
+- **Rename follows a code block or `?name?` string between scripts**
+  ([feature.rename](catalog/features/rename.md)): one returned up to the
+  script that runs this one, passed down into a script's own code, or
+  crossing `:INCLUDE` reads the variable of its name where it runs, and a
+  rename of that variable on either side is refused. Such renames were
+  accepted and broke the code (the SSL runner: 200 before, "Variable
+  [nZ] is undefined!" after).
+- **Formatting leaves a method's string as written**
+  ([fmt.sql_in_strings](catalog/formatting/sql_in_strings.md)): a string
+  passed to an object's method named like a SQL function
+  (`oLog:SQLExecute("select …")`, `o:LSearch(…)`) was laid out as a
+  query, which changed what the method was given. A variable that a name
+  built from pieces may read (`GetByName("s" + "SQL")`) keeps its string.
+- **Class rules read an inline-code body as text**: a `:PROCEDURE`, an
+  `:INHERIT` or a `:CLASS` written in one no longer counts as a method, a
+  parent or a second class, and `:PROCEDURE B.X` declares no method `B`.
+  `unknown_method` and `base_requires_inherit` now report what the SSL
+  runner refuses there, and `one_class_per_file` no longer reports a class
+  the runner builds. `Me:B.X()` calling such a method is no longer a
+  `dot_property_access` error.
+- **A member chain may continue after a comment line**
+  ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md)):
+  `oReq`, then `/* read the body;`, then `:body;` is one statement, as
+  the runner reads it.
+- **The outline and the syntax tree name a dotted procedure whole**: for
+  `:PROCEDURE A.B` the outline selected `:PR` and the tree named `A`.
+- **Rename refuses a new name a passed-in block reads**
+  ([feature.rename](catalog/features/rename.md)) when the block may come
+  from a file that reaches this one: through `:INCLUDE`, a script run, a
+  script between, or an inherited method; a code block's own parameter
+  of the new name counts too. Each rename was accepted and changed what
+  the block read (the SSL runner: 7 before, 2 after).
+- **Prepare-rename refuses what rename refuses whatever the new name**
+  ([feature.rename](catalog/features/rename.md)): a name a `?name?`
+  placeholder or a code block reads where it runs was offered for rename,
+  then refused.
+- **Rename follows text another script runs**
+  ([feature.rename](catalog/features/rename.md)): where `ExecUdf`,
+  `GetByName` or `LCase` runs text handed in by a caller, returned by a
+  script run from here, or handed to a procedure an `:INCLUDE` brings
+  in, a rename to a name that text may hold is refused. Each was
+  accepted and changed what the code did.
+- **No fix edits an inline-code body**
+  ([feature.code_actions](catalog/features/code_actions.md)): the keyword
+  fix and Fix All made a data source's inline `:parameters` upper case,
+  which the builder then took for the data source's own.
+- **A number with a unary plus is a number** to `non_logical_condition`,
+  `step_zero_literal` and `mixed_type_operator`: `:IF +2;`,
+  `:STEP +0` and `"a" + +1` are now reported, as the runner refuses or
+  loops on them.
+- **After a member written with a dot**, a bare `AND` or `OR` is reported
+  and the bracket after it is a string
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)):
+  `o.p AND [x AND y]` read the string as code, and Fix All rewrote it. A
+  dotted chain continued on the next line (`o.p` then `.q`) is fixed by
+  one Fix All, and `b .AND b` is reported as the operator missing its
+  closing dot, no longer as property access with a fix that wrote
+  `:AND`.
+- **A statement before the first `:CASE` is an error**
+  ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md)): the
+  compiler takes only a clause after `:BEGINCASE;`, comments and regions
+  aside, and the file had no finding.
+- **Rename keeps scripts joined by :INCLUDE apart correctly**: a read
+  before a late or branched `:DECLARE` in an included procedure, a
+  `:PUBLIC` read before it is declared or declared in a script run from
+  here, and a code block reaching a script through one joined to its
+  runner now stop a rename that broke the code. A block is no longer a
+  reason to refuse where no joined script has the name, or where nothing
+  that sees the variable runs a block or SQL text it is handed, the
+  script that runs this one included. A `:PUBLIC` is no longer renamed
+  alone, to or from a name, where another script run in the same run
+  names it, or may build it, and a variable no longer takes a name a
+  script it runs declares `:PUBLIC`. A block given to `ArrayCalc` or
+  `SortArray`, one an included procedure runs, or one kept in a
+  `:PUBLIC`, counts as run there; a literal given to such a built-in no
+  longer does. A rename where many scripts pass blocks walks what they
+  run once, not once for each. Each rename now works out what the
+  workspace's classes hold, and each class's ancestors, once, not once
+  for each script it asks about: one with 300 classes in chains of 100
+  took 2.6 s and takes 57 ms. A word of a `:BEGININLINECODE` body that
+  `GetInlineCode` may return as text is no longer renamed. The index
+  reads each file's strings, and which names it declares `:PUBLIC`,
+  once, so a rename no longer lexes the files around it again.
+- **SSL data sources with notes in the header are read as SSL**: a `--`
+  note, or a `/* note;` comment above a later `*/`, no longer makes the
+  file SQL and hides its mistakes. A quote inside a quoted
+  `:INVARIANTDATECOLUMNS` name is an error, as it breaks the data source.
+  A SQL data source's directive value above `:PARAMETERS`
+  (`:TABLENAME := dbo.T;`) no longer draws SSL rules: it is SQL text the
+  builder takes out.
+- **The `:ENDFOR` fix only where a `:FOR` is open**: under a `:WHILE`, or
+  with no block open, the fix to `:NEXT`, and Fix All with it, made a new
+  error; it is no longer offered there.
+- **Formatting keeps a member named like `:Default`**: `o` then
+  `:Default(21)` on the next line, or `:Include(…)`, `:Declare(…)` and
+  `:Next[1]`, is one statement, no longer cut into `o;` and a keyword.
+- **Names with a dot in them are names**: a variable declared as
+  `s.Target` or `a.b` is one name to every rule, so `ExecFunction(s.Target)`,
+  `V.W:Foo` and a comment before `o.a := 5;` no longer draw false
+  findings, and `a.b[0]` or `:STEP 0` on such a loop variable is reported.
+  The Suppress fix's own comment no longer draws an error, and
+  `invalid_limstypeex_comparison` judges only a side that is the call or
+  the literal alone. A misspelt directive before `:PARAMETERS` keeps a
+  SQL data source SQL.
+- **More mistakes the compiler refuses are reported**: a second `:ELSE`
+  in one `:IF`
+  ([diag.stray_block_keyword](catalog/diagnostics/stray_block_keyword.md));
+  a number with several signs in a condition (`:IF -+1;`); a unary plus
+  beside a string in arithmetic (`"a" - +1`); and a single-quoted
+  `:INVARIANTDATECOLUMNS` name, now an error, as it breaks the data
+  source.
+- **Fewer false findings**: a builder directive's value (`:TABLENAME :=
+  Base;`) is no longer `base_standalone` or `me_outside_class`. The
+  operator fix is no longer offered after a bare run of dots, where it
+  wrote a second one.
+- **datasource_default_required no longer says a data source fails** for
+  a `:PARAMETERS` in a `:REGION` body: it fails only when the data
+  source's own list has an inline default.
+- **Unary plus is a sign**
+  ([diag.unexpected_token](catalog/diagnostics/unexpected_token.md)), as
+  the compiler reads it: `x := +5;` is no longer an error, and a
+  variable after it is no longer taken for something else, so rename
+  from `+nK` leaves a member `o:nK` alone.
+- **A SQL string whose last line is a `--` comment keeps its closing
+  quote on that line** when more text is joined after it: a line break
+  there ended the comment and ran the joined SQL.
+- **A dotted :PROCEDURE name is read whole**, as the compiler reads it:
+  no dot_property_access on it, and an included one clashes only with
+  the same dotted name. An SSL data source default `1e2` gets only
+  scientific_notation, and a helper procedure's lower-case `:parameters`
+  is no longer the data source's.
+- **Rename of a script variable a procedure of it reads** is accepted
+  when the script declares the name before it calls the procedure, though
+  another script runs it; member calls on a class that includes the
+  procedure's script are named among the calls left.
+- **Rename edits a 1-part call in a script that includes the
+  procedure's**: `DoProc("Total")` in an includer, at any level, is
+  renamed with `Total`, and one it cannot be sure of is named in the
+  warning. Prepare rename refuses a string that names a script, and a
+  new name that is not one is refused with the reason.
+- **Directives after the SQL are read as the builder reads them**: a
+  directive in a SQL comment or string is no finding, one with no `;` or
+  not in capitals is, also in a file with no header, whose directive `;`
+  is no longer called misplaced.
+- **Rename follows code that runs where it is run**: calls in code
+  blocks, inline-code bodies, and regions or strings run with ExecUdf
+  count for every procedure; a parent's method may not take a child's
+  method name; hover reads a keyword-named variable in a code block, and
+  in its parameter list, as the variable. A call such as
+  `"Reports.Top.Limit"` whose script includes the procedure from another
+  category is renamed with it. A procedure's parameter or local, and a
+  code block's own parameter, may take a name another script uses.
+- **A region closes where the compiler closes it**: at the first
+  `:ENDREGION` that `;` follows, wherever it stands; formatting keeps a
+  region opened and closed on one line whole.
+- **Suppressing a finding in a data source's parameter list** gives the
+  form for the whole file whatever the first default is.
+- **Clause-order and :EXITCASE rules** no longer judge a clause by a
+  block left open in an earlier procedure; a dotted procedure name is
+  read whole.
+- **Two fixes keep what they should**: the bare-NOT fix keeps a comment
+  before its comparison, and the operator fix on `o.p.AND.b` gives
+  `o:p .AND. b`.
+- **Fewer untrue findings**: four methods every object has, a :RETURN
+  after a :TRY left open in another procedure, a comparison that starts
+  with an exponent number, and a :PARAMETERS after a SQL data source's
+  body.
+- **Formatting a data source leaves a helper's `:parameters` as written**
+  where in capitals the builder would take it and fail.
+- **More of an SSL data source's `:PARAMETERS` is read as the builder
+  reads it**: a quote in a comment that pairs with a string's, a comment
+  in a name, and a bracket string holding a quote.
+- **Hover answers on a `?name?` placeholder in a :REGION body.**
+- **Dispatch completion labels an included procedure with its own
+  script**, and counts only the procedures a dispatch reaches.
+- **An SSL data source's parameters are read as the builder reads them**:
+  from the file's text, with comments, quotes and :REGION bodies as the
+  builder sees them, in place of several partial readings that each
+  missed a case. A lowercase `:parameters` with no inline default is no
+  longer flagged: it runs.
+- **References leave out a header whose name is on the next line**, when
+  the declaration is not asked for.
+- **Dispatch completion offers a script's included procedures**, which a
+  target reaches, and counts them, as hover does.
+- **A dot glued to a keyword is reported and kept**: `:IF.NOT.b`,
+  `:RETURN.T.` and `:RETURN.5` fail in SSL, and formatting no longer
+  spaces them into code that runs.
+- **A declared name with a dot is a name**: `:DECLARE x.y;` and its uses
+  are not reported as property access, and the colon fix is not offered
+  where nothing has the name before the dot.
+- **Rename refuses more names a script may look up**: a name built from
+  a string and a computed part, a name a script this one runs is handed
+  in a string, and a `:PUBLIC` declared in a procedure or a name never
+  declared that a script it runs reads. A target one string a call works
+  on counts among the calls left.
+- **Many open documents no longer slow every request**: rename with 300
+  open went from 1.4 s to 0.37 s, and checking the open documents again
+  after a change lets requests in between documents.
+- **Rename answers faster**: the scripts that may run a file are picked
+  with a cheap look at each before any is resolved, and a class's
+  ancestry is worked out once a request (median 3 ms, p99 16 ms over 2,998
+  renames in a 6,000-file workspace, from 7 ms and 18 ms).
+- **A compact label's text is no expression to the rules**, a bare AND
+  after `.T.`, `NIL` or `n++` is fixed like any other, and a procedure's
+  own variable is no longer taken for the script's .NET one.
+- **Rename reads `LCase`'s code strings, refuses names text built for
+  `ExecUdf` may hold, and counts calls whose target is several strings
+  among those it leaves**; signature help stops at the end of a statement.
+- **Rename edits a variable named in a string a built-in reads it by**
+  (`IsDefined("nK")`, `ExecUdf("nK * 2")`), and follows methods called on
+  any value and targets made of several strings
+  ([feature.rename](catalog/features/rename.md)).
+- **A middle clause inside a closed inner block is reported**, and so is
+  a comma in a comment of a data source's `:PARAMETERS`; an empty `:TRY`
+  is reported once, and an empty statement no longer moves the
+  `:INHERIT` and `:INCLUDE` placement rules.
+- **A nested `:PROCEDURE` and a clause after `:OTHERWISE` are reported**
+  ([diag.stray_block_keyword](catalog/diagnostics/stray_block_keyword.md)),
+  and so is a comma in a comment that cuts a data source's last default;
+  formatting keeps a mashed label's text as written.
+- **Rename follows method calls in code blocks, `ExecInternal`, and `Me:`
+  and `Base:` through scripts classes include**
+  ([feature.rename](catalog/features/rename.md)); a name spelled like a
+  keyword without its colon is a name to hover and rename.
+- **`{ || 1}` with a blank before the pipe, and a statement starting with
+  a comma, are reported**; an empty statement no longer makes the next
+  procedure's `:PARAMETERS` an error; the fix for `NOT.b` writes `.NOT. b`.
+- **Rename follows a parent's `Me:` call to a child's override, and a
+  code block or `?name?` string kept in a variable**
+  ([feature.rename](catalog/features/rename.md)); hover and definition
+  answer nothing on a label or block name.
+- **Rename follows `:INCLUDE` in the scripts it reaches**
+  ([feature.rename](catalog/features/rename.md)), waits for the
+  workspace for every name, and refuses for a reader open and not saved;
+  a block given to `Eval` no longer stops it.
+- **Only an `:INCLUDE` outside every procedure, block and inline-code
+  body joins a script**, as the SSL runner reads it, and an SSL data
+  source's includes count for `duplicate_procedure`.
+- **A target naming a category the workspace lacks gives no error**
+  (`duplicate_procedure`, `execfunction_class_target`), and an included
+  inline-code body's `:PROCEDURE` is no duplicate.
+- **A procedure that an `:INCLUDE`d script also defines is reported**
+  ([diag.duplicate_procedure](catalog/diagnostics/duplicate_procedure.md)):
+  the joined script does not compile.
+- **A bare `NOT` before a sign is reported**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)):
+  `:IF NOT -nDelta > 0;` was silent.
+- **Formatting keeps `nil` in a label's text as written**
+  ([feature.formatting](catalog/features/formatting.md)); uppercased, the
+  `Branch()` to it no longer compiled.
+- **A keyword and its operand on the next line are one statement**
+  ([feature.syntax_tree](catalog/features/syntax_tree.md)), and a
+  statement starting with `NIL` has no keyword.
+- **A class file whose `:CLASS` follows a `:REGION` is a class**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md)):
+  `:INHERIT`, methods and `Me:` completion did not reach it.
+- **A comment that cuts a data source's `:PARAMETERS` where `RunDS`
+  fails is reported**, in SQL data sources wherever it stands, and a
+  `:PARAMETERS` in a region above the data source's own
+  ([diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)).
+- **Formatting keeps a comment before a `:REGION`'s `;` where it is**
+  ([feature.formatting](catalog/features/formatting.md)): moved, it became
+  the region's text.
+- **`aRows[0]` is an error again when another procedure's `aRows` held a
+  .NET value**, and `a[-1.5]` is reported
+  ([diag.zero_based_array_index](catalog/diagnostics/zero_based_array_index.md)).
+- **The fix for a bare `NOT` before a comparison writes `.NOT. (a == b)`**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)).
+- **No completion list on the name a header declares**
+  ([feature.completion](catalog/features/completion.md)).
+- **An open script that calls itself many times is checked in time**: 2,400
+  calls took 6 s a keystroke, now 0.15 s.
+- **A `[...]` after a bare `AND`, `OR` or `NOT` is a bracket string**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)):
+  its words were reported, and Fix All and formatting changed the string.
+- **The name of a `:LABEL`, `:REGION` or `:BEGININLINECODE` is no
+  expression** ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md)):
+  `:LABEL SKIP AND EXIT;` and `:REGION Me;` got errors, and a fix made a
+  label that does not compile.
+- **A comment inside a data source's last default is reported only where
+  the builder fails**
+  ([diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)).
+- **An inline-code block between `:CLASS` and `:INHERIT` leaves `:INHERIT`
+  in place** ([diag.inherit_position](catalog/diagnostics/inherit_position.md)).
+- **Formatting adds no second `;` to a `:BEGINCASE` whose own `;` is on
+  a later line** ([fmt.semicolon_enforcement](catalog/formatting/semicolon_enforcement.md));
+  the empty statement before the first `:CASE` did not compile.
+- **`array_index_whole_number` reads signs on literals**: `a[-4 / -2]` is
+  whole ([diag.array_index_whole_number](catalog/diagnostics/array_index_whole_number.md)).
+- **The `dot_property_access` fix takes every dot of `o.Name.Length`**
+  ([diag.dot_property_access](catalog/diagnostics/dot_property_access.md)).
+- **`trailing_skip_commas` is not reported on `Eval`**
+  ([diag.trailing_skip_commas](catalog/diagnostics/trailing_skip_commas.md)):
+  Eval passes the empty slot on to its code block, and the fix made a
+  working call fail.
+- **Formatting keeps a comment inside a `:LABEL` statement where it
+  stands** ([feature.formatting](catalog/features/formatting.md)); moved
+  to the line end it took the `;` along, and `Branch()` no longer found
+  the label.
+- **Rename refuses to split a procedure's read of a name it does not
+  declare from the caller's variable it takes**
+  ([feature.rename](catalog/features/rename.md)), started from either
+  side, in one file, in a class, across `:INCLUDE` and into scripts it
+  runs; the callee failed after the rename or read another value. A
+  `?name?` placeholder or code block outside every procedure counts as
+  read wherever it runs, and a `:DECLARE` counts from where it stands. In
+  one file only a caller that reaches the reader through its calls stops
+  the rename.
+- **A comment inside the `:CLASS` statement leaves `:INHERIT` in place**
+  ([diag.inherit_position](catalog/diagnostics/inherit_position.md)).
+- **An empty item in a data source's `:PARAMETERS` is an error**
+  ([diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)),
+  and a bare `NOT [b]` is a bare logical operator.
+- **A `:REGION` is no statement for the placement rules**
+  ([diag.default_after_parameters](catalog/diagnostics/default_after_parameters.md)),
+  and two fixes that dropped a comment or glued an operator are not
+  offered there.
+- **Rename counts a joined script's `?name?` placeholders and code
+  blocks, and refuses a variable a `:REGION` elsewhere may read**
+  ([feature.rename](catalog/features/rename.md)). An `:INCLUDE` names only
+  the script it resolves to, so a data source's parameter, or a variable
+  of a same-named script in another category, is no longer refused.
+- **`IIf` with more than three arguments is an error**
+  ([diag.builtin_excess_arguments](catalog/diagnostics/builtin_excess_arguments.md));
+  it was said to drop the surplus, which the compiler refuses.
+- **A suppression directive opens its comment**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md));
+  one in prose or an inline-code body silenced the file.
+- **A `:REGION` is no statement** for exitcase_last_in_branch and
+  class_or_script, and `c AND NOT(c)` is no call of a procedure NOT.
+- **Rename leaves a name on the line after `:INCLUDE`, `:INHERIT`,
+  `:CLASS` or `:REGION`** ([feature.rename](catalog/features/rename.md)),
+  and finds a procedure whose header comment holds its name.
+- **Go to definition on a comment in an `:INCLUDE` line answers nothing**
+  ([feature.definition](catalog/features/definition.md)).
+- **Formatting keeps the line of `:ENDREGION` and the text of a label as
+  written** ([feature.formatting](catalog/features/formatting.md)). An
+  indented `:ENDREGION` changed what GetRegion returns, and a label split
+  over lines no longer matched its Branch().
+- **A statement after a comment that starts with a keyword name is code**
+  ([diag.comment_text_after_terminator](catalog/diagnostics/comment_text_after_terminator.md)):
+  `Step++;` was an error.
+- **A bare AND before a bracket string is reported and fixed**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)).
+- **`:INCLUDE`, `:INHERIT` and `:PROCEDURE` written over two lines are
+  read as on one** ([feature.rename](catalog/features/rename.md)). A path
+  on the next line, or after a comment, was no include to rename,
+  navigation or the class rules, and a procedure named below its keyword
+  was renamed in its own file alone.
+- **A `;` inside an open bracket is an error**
+  ([diag.unclosed_delimiter](catalog/diagnostics/unclosed_delimiter.md)):
+  `Max(a; 2)` passed.
+- **No `;` after a prefix `--`/`++` at a line end**
+  ([feature.formatting](catalog/features/formatting.md)); it made code
+  that runs fail.
+- **`Empty(,)` is not reported as trailing skip commas**
+  ([diag.trailing_skip_commas](catalog/diagnostics/trailing_skip_commas.md));
+  its fix changed what the call returns.
+- **Rename refuses an included procedure the name of a method its class
+  inherits** ([feature.rename](catalog/features/rename.md), A43), and
+  answers in milliseconds where a script is included by hundreds (it took
+  up to 4.7 s and held every other request).
+- **Line wrapping keeps a glued `.AND.`/`.OR.`**
+  ([diag.glued_logical_operator](catalog/diagnostics/glued_logical_operator.md)).
+  A break before it made failing code run.
+- **Formatting keeps an empty code block parameter**
+  ([fmt.code_block_literals](catalog/formatting/code_block_literals.md)):
+  `{|a,| a}` lost its comma and ran.
+- **No Suppress comment in a SQL query that opens with a placeholder**
+  ([feature.code_actions](catalog/features/code_actions.md)).
+- **Rename reads the scripts that run together through `:INCLUDE` as one
+  set** ([feature.rename](catalog/features/rename.md), A43), a bare
+  `:INCLUDE Base;` among them. A procedure could take a name a bare
+  include had, and a `:PUBLIC` declared in a procedure or a variable never
+  declared was renamed in one file; a joined procedure's own parameter,
+  local or name no longer refuses a rename.
+- **`:INCLUDE Base.Lib;` and `:INCLUDE Me;` get no finding**
+  ([diag.base_standalone](catalog/diagnostics/base_standalone.md),
+  [diag.me_outside_class](catalog/diagnostics/me_outside_class.md)).
+- **Suppress in a data source's multi-line `:PARAMETERS`** gives the
+  form for the whole file
+  ([feature.code_actions](catalog/features/code_actions.md), A13). The
+  comment it wrote inside the list ended the list for the builder.
+- **`.5.AND.`, an empty inline default, and a code block whose list holds
+  only a comment are errors**
+  ([diag.glued_logical_operator](catalog/diagnostics/glued_logical_operator.md),
+  [diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md),
+  [diag.code_block_structure](catalog/diagnostics/code_block_structure.md)).
+  Each passed, and the SSL runner fails each.
+- **Rename checks `:INCLUDE` through every level, and only the names
+  that join** ([feature.rename](catalog/features/rename.md), A43). A
+  procedure could take the name of one two includes up, which does not
+  compile; a variable was refused the name of an included procedure's
+  parameter, which is no clash.
+- **Highlight marks dotted dispatch calls**
+  ([feature.document_highlight](catalog/features/document_highlight.md)),
+  as references lists them.
+- **A number with a second decimal point is an error**
+  ([diag.unknown_token](catalog/diagnostics/unknown_token.md)). `1.2.3`,
+  `10.0.1` and `2.5e1e1` got no finding, and SSL cannot read them.
+- **The bare `AND` fix after a whole number runs**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)).
+  `0AND` became `0.AND.`, a new error; it now becomes `0 .AND.`.
+- **A parameter named twice is not called ignored**
+  ([diag.redeclare_is_noop](catalog/diagnostics/redeclare_is_noop.md)). It
+  takes the later argument, and the message now says so.
+- **Suppression comments work in a SQL data source's header**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md)).
+- **Rename refuses the names joined scripts and parent classes hold**
+  ([feature.rename](catalog/features/rename.md), A43). A variable could
+  be renamed to a name a script it includes declares, and the two became
+  one; a script-level variable that an included script reads was renamed
+  in the includer alone; a method could take the name of its parent's
+  method, and with it that method's calls. Each changed what the code
+  does in the SSL runner. A rename from a dotted call to a name the script
+  has now says why, as from the `:PROCEDURE` line.
+- **Rename waits for the workspace to be read**
+  ([feature.rename](catalog/features/rename.md)). A rename of a procedure,
+  or of a variable declared outside every procedure, in the seconds after
+  the server started edited only the files read so far (1 of 4,001 at
+  first), with no word that the edit was partial, and let a variable that
+  an `:INCLUDE` shares go. It is refused now with the reason until the
+  workspace is read. A procedure's own variables rename as before.
+- **Formatting no longer fuses the code on either side of a comment it
+  moves** ([feature.formatting](catalog/features/formatting.md), A3).
+  A comment moves to the end of its line; where it stood it separated the
+  code as a space does, and the formatter laid it out as if nothing had.
+  `x := a - /*c;-b;` became `x := a--b;`, which does not compile, and
+  `a - /*c;--b` became `a---b`, which runs and gives another result (4
+  became 3 in the SSL runner). `-b /*c;.OR.` was glued into `-b.OR.`.
+- **A data source's plain SSL gets a script's `:DEFAULT` checks**
+  ([diag.no_default_statements_in_datasource](catalog/diagnostics/no_default_statements_in_datasource.md),
+  [diag.default_after_parameters](catalog/diagnostics/default_after_parameters.md),
+  [diag.default_on_declare_line](catalog/diagnostics/default_on_declare_line.md)).
+  A second `:PARAMETERS` defaulted by `:DEFAULT`, the fix the server asks
+  for, was reported as an error, so no form of the file passed; the SSL
+  runner's `RunDS` runs it. A helper procedure's misplaced `:DEFAULT`, or
+  one naming no parameter, got no finding; the runner refuses both.
+- **`DoProc(sName,)` in a class is reported**
+  ([diag.doproc_args_not_array_literal](catalog/diagnostics/doproc_args_not_array_literal.md)),
+  as in a script: it raises when it runs. The class exemption is for a
+  literal target, which `doproc_in_class` reports.
+- **Index 0 on an array or string written in place is reported**
+  ([diag.zero_based_array_index](catalog/diagnostics/zero_based_array_index.md)):
+  `{1, 2}[0]`, `{{1, 2}}[1][0]` and `"abc"[0]` fail when they run.
+- **A file opened with unsaved text updates the other files' problems**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A49). An editor that restores an unsaved buffer opens the file with
+  text that is not on disk; the other open files kept the problems of the
+  text on disk until the next change.
+- **Hover on a variable named like a procedure shows the variable**
+  ([feature.hover](catalog/features/hover.md)), as definition, references
+  and rename treat it; it showed the procedure.
+- **Hover and rename answer right after a comment's `;`**
+  ([feature.references](catalog/features/references.md)): with the caret
+  at the start of `nTotal` in `/* set;nTotal := 1;`, they answered
+  nothing while definition, references and highlight answered.
+- **Rename leaves a call that names another category**
+  ([feature.rename](catalog/features/rename.md), A42). Renaming `Total` in
+  `Server Scripts/Core/Helpers.srvscr` also rewrote
+  `ExecFunction("Reports.Helpers.Total")` when the workspace has no
+  `Reports/Helpers`: navigation finds a script by its name when the named
+  category has none, and rename took that guess for certain. The SSL
+  runner answers "Script not found" for such a call. It is now left, and
+  the warning about calls left names its file.
+- **With operator spacing off, a code block keeps the spaces its author
+  wrote** ([feature.formatting](catalog/features/formatting.md), A22).
+  `{|x| x .AND. a}` became `{|x| x.AND.a}`, which SSL reads as one name,
+  so the formatted block meant something else. The same operators outside
+  a block were left as written.
+- **A data source's first `:PARAMETERS` is the data source's**
+  ([diag.no_default_statements_in_datasource](catalog/diagnostics/no_default_statements_in_datasource.md),
+  [diag.inline_default_outside_datasource](catalog/diagnostics/inline_default_outside_datasource.md),
+  [diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)).
+  The data source builder rewrites the first `:PARAMETERS` of an SSL data
+  source and leaves the rest as plain SSL. A `:DEFAULT` in a helper
+  procedure, which is how plain SSL defaults a parameter, was an error;
+  an inline `:=` default on a later `:PARAMETERS`, which does not compile
+  ("Expected ;, found :="), was not reported; and a helper procedure above
+  the data source's own `:PARAMETERS` was taken for it.
+- **Every bare `AND`, `OR` and `NOT` of a condition is reported at once**
+  ([diag.bare_logical_operator](catalog/diagnostics/bare_logical_operator.md)).
+  In `bB AND NOT bC` the `NOT` was reported only once the `AND` was mended,
+  and in `o.N AND bA` the `AND` only once the dot was, so Fix All left code
+  the runner refuses. On the production corpus one data source, which had
+  24 errors already, gains five.
+- **The `expanded` SQL style puts each column on its own line**
+  ([fmt.sql_in_strings](catalog/formatting/sql_in_strings.md)), as the
+  configuration document shows: a SELECT of several columns came out with
+  them all on the SELECT line, as under `canonicalCompact`. A SELECT of one
+  column, and a subquery's own columns, stay on the SELECT line.
+- **`RunSQL` with a query is flagged when a quoted value says "into"**
+  ([diag.runsql_non_dml](catalog/diagnostics/runsql_non_dml.md)): the rule
+  read the raw text, so `WHERE NOTE = 'moved into stock'` or a comment
+  holding `into` or `update` passed for a statement that writes. It now
+  reads SQL words, as the other SQL rules do.
+- **A comment with a `;` in a data source's `:PARAMETERS` is reported**
+  ([diag.datasource_default_required](catalog/diagnostics/datasource_default_required.md)):
+  the builder cuts the list at that `;` and reads the comment as a
+  parameter with no default, so `:PARAMETERS nLab := 1, /* the lab;` then
+  `nB := 2;` fails when it runs. It got no finding.
+- **A script-level `:DEFAULT` is not an error when the data source's
+  `:PARAMETERS` stand in a helper above it**
+  ([diag.no_default_statements_in_datasource](catalog/diagnostics/no_default_statements_in_datasource.md)):
+  the script level is plain SSL then, where the inline form does not
+  compile, so either way was an error. The SSL runner runs it.
+- **Rename treats scripts joined by `:INCLUDE` as one**
+  ([feature.rename](catalog/features/rename.md) A43): a variable a script
+  includes, or that an including script reads, is refused with the
+  reason, where it was renamed in one file and the code then read an
+  undefined variable; and a procedure cannot take the name of one in a
+  script joined to its own, which would not compile ("Duplicate
+  procedure"). A rename from a dispatch target that names no procedure,
+  or more than one, says so (A44); it answered nothing.
+- **Hover answers on `.T.`, `.AND.`, `=`, `!=` and `:=`**
+  ([feature.hover](catalog/features/hover.md)): they got no hover, and with
+  a variable `t` declared, hover and definition on `.T.` answered the
+  variable.
+- **An array literal can be subscripted**
+  ([feature.lexical_tokens](catalog/features/lexical_tokens.md), A6).
+  `{"a", "b", "c"}[n]` was read as the bracket string `[n]` and reported
+  as an unexpected token; the runner runs it.
+- **A code block with a line break between its pipes is reported**
+  ([diag.code_block_structure](catalog/diagnostics/code_block_structure.md)),
+  as one with a space or a tab is.
+- **A class typed into a new file is a class before it is saved**
+  ([feature.call_graph](catalog/features/call_graph.md), A18). With the
+  file still empty on disk, a call to its method was an unresolved edge,
+  and definition, hover and completion after the object found nothing.
+- **Completion of a `DoProc` or `ExecFunction` target offers scripts
+  only, each procedure with its own script**
+  ([feature.completion](catalog/features/completion.md), A8, A9). A data
+  source was offered as a script with 0 procedures and hid the script of
+  its name, a category of data sources alone was offered, and of two
+  scripts named `Helpers` every procedure was said to be in the first.
+- **`ReturnLastSQLError()` gives its variable the type `SSLSQLError`,**
+  so completion after it lists that class's members. The return type is
+  written in backticks in the reference, and was not read.
+- **A method call written with white space or a line break at its colon
+  is the call** ([feature.call_graph](catalog/features/call_graph.md),
+  A24; [feature.completion](catalog/features/completion.md), A21).
+  `Me: Days(1)`, `Me :Days(1)` and `oRule` with `:Days(1)` on the next
+  line, which the SSL runner runs as `Me:Days(1)`, were no edge in the
+  call graph, and completion after `Me: Da` gave the general list instead
+  of the class's members.
+- **The problems of an open file follow an edit to another open file
+  before it is saved**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A49), as they followed a save: a procedure or a declaration typed into
+  a script that others call or include left them with the problems of the
+  file on disk until the next save.
+- **The `sqlds` snippet names its parameter as `@name`**
+  ([feature.snippets](catalog/features/snippets.md), A8). It wrote
+  `?sParam1?`, which `datasource_sql_question_placeholder` reports as an
+  error in a SQL data source: the template made a file the server called
+  invalid.
+- **A call whose name is built from pieces is not read as a call of its
+  first piece**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A30; [feature.call_graph](catalog/features/call_graph.md), A22). In
+  `ExecFunction("Orders.Helpers." + sName)` the leading literal was taken for
+  the whole name: the call graph drew a call to a missing target
+  `Orders.Helpers.`, and `DoProc("Add" + sSuffix)` beside a procedure `Add`
+  was followed to `Add`, listed among its references, and rewritten when
+  `Add` was renamed, which changed the procedure the call reaches. A target
+  is now one string literal alone, followed by the argument's `,` or the
+  call's `)`; any other first argument names nothing the server reads.
+- **A misspelled setting value is ignored and named**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A36). `"indentStyle": "spaces"` indented with tabs and
+  `"builtinFunctionCase": "pascalCase"` switched the casing off, both without
+  a word; sent after a good value, they replaced it. A word that is not one
+  of a setting's values is now ignored like a value of the wrong type, and
+  named on stderr with the values the setting takes: `ssl-lsp: setting
+  ignored: ssl.format.indentStyle: expected "tab" or "space", got "spaces"`.
+  This holds for `indentStyle`, `builtinFunctionCase`, `sql.style`,
+  `sql.keywordCase`, `sql.identifierCase` and the severities in
+  `ssl.diagnostics.rules`: the setting, or the rule, keeps the value it
+  had.
+- **Inlay hints follow a change of their settings at once**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md), A16). After
+  `ssl.inlayHints.enabled` or `minParameterCount` changed, the editor went on
+  showing the hints of the old value until the text changed. The server now
+  sends `workspace/inlayHint/refresh`, to a client that announced
+  `workspace.inlayHint.refreshSupport`, and only when a value changed.
+- **An open document is named as the client spelled it**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A31). A client that opened `.../Orders%20(old)/Main.ssl` got its problems
+  published under `.../Orders%20%28old%29/Main.ssl`, and locations, the keys
+  of a rename's edits, workspace symbols and call graph ids in the same
+  spelling: to that client a second file. Every answer and notification now
+  names an open document as its `didOpen` did. A file the client has not
+  open is named in the server's canonical form, as before.
+- **A folder renamed outside the editor is followed**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  A32). A client that reports the rename as the old folder deleted and the
+  new one created lost every script in it: calls into them went nowhere
+  until the server was started again. A created folder is now read as its
+  files, on the background worker and without the dot-directories.
 - **`Folder.Script` finds a script outside the canonical layout**
   ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
   A26-A28). `ExecFunction("Orders.SaveOrder")` now reaches
@@ -65,6 +1328,134 @@ continuation lines after such a string change their indentation.
   names are never renamed, so the field is now refused like one; a parameter
   or local of the same name still renames.
 
+- **A mistake inside a code block is reported**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A39). A block is one token to the lexer, and no rule looked into it:
+  `{|n| n > 1 and n < 5}`, `{|o| o.Name}`, `{|n| Helper(n, 1)}`,
+  `{|n| n === 1}`, `{|a| a[0]}` and the like got no problem, where the same
+  text in a statement is an error. The rules that can judge an expression by
+  itself now judge a block's body, with the same message and severity, and a
+  body that is not one expression (`{|n| n n}`, `{|n| n + 1, n + 2}`,
+  `{|n|}`) is an `unexpected_token`. The rules that need the file around
+  the block are listed in the catalog entry and still do not look inside
+  one. No fix edits the text of a block; a finding on an inner line of a
+  block over several lines is offered `Suppress '<code>' in this file`
+  ([feature.code_actions](catalog/features/code_actions.md), A15).
+  Of the 6,228 corpus files two gain findings, four `direct_procedure_call`
+  warnings and two `equals_vs_strict_equals` notes, all in blocks; none
+  stops validating.
+- **A code block that never closes is reported**
+  ([diag.unclosed_delimiter](catalog/diagnostics/unclosed_delimiter.md)).
+  `fn := {|q| q + 1;` reads the rest of the file as the block's body, and
+  the file validated clean whatever followed. Its `{` is now an
+  `unclosed_delimiter`, the one finding for it. This was the entry's known
+  gap. A brace in a comment inside a block is text, as one in a string is:
+  `{|q| /* a } brace; q + 1}` was reported as a stray `}` and more.
+  No corpus file has either.
+- **`:PUBLIC gCount := 1;` is reported**
+  ([diag.declare_initializer](catalog/diagnostics/declare_initializer.md)).
+  A `:=` in a `:PUBLIC` list got no problem, though the statement does not
+  compile; `:DECLARE gCount := 1;` was reported. No corpus file has the
+  shape.
+- **A SQL data source's parameter is renamed with its `@name` placeholders,
+  all or none** ([feature.rename](catalog/features/rename.md), A35;
+  [feature.references](catalog/features/references.md), A28). Rename,
+  references, hover and go to definition read the file as SSL. With a
+  `/* ... */` comment in the header, rename on `@nLab` changed the SQL and
+  left `:PARAMETERS`; with a comment in the SQL it was the other way
+  round; and a column spelled like the parameter was renamed with it. They
+  now read the header as the diagnostics do, and of the SQL the `@name`
+  placeholders alone: a column, the text of a string, a commented `@name`
+  and a `?name?` are not the parameter, and neither is the value of a
+  builder directive (`:TABLENAME := nLab;`), which was renamed too. A new
+  name that is already an `@name` of the SQL is refused with the reason;
+  from the declaration it was taken, and two names became one
+  ([feature.rename](catalog/features/rename.md), A36). Document highlight
+  marks what references list
+  ([feature.document_highlight](catalog/features/document_highlight.md),
+  A9). A word of the SQL no longer answers hover or rename as if it were
+  SSL. The name a caller passes in `RunDS("Cat.Orders", {{"nLab", 2}})` is
+  still not edited.
+- **A SQL data source's header is read as the data source builder reads
+  it** ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A42-A45). Four shapes were read as SSL, with an error on every `@name`,
+  or read wrongly:
+  - SQL on the line the header ends on (`:PARAMETERS sDay := ""; SELECT
+    ...`, also after a `/* ... */` comment, where
+    `comment_text_after_terminator` pointed at the `*/`). The header now
+    ends in front of the SQL.
+  - A `:PARAMETERS` list with no `;`. The SQL below it was read as more of
+    the list. It is now one `missing_semicolon`, and the SQL is checked as
+    SQL.
+  - A `/* ... */` comment in the list with a `;` in it and a line break
+    after that, which ended the list at the `;`.
+  - A `--` comment after SQL on its line that holds an `:=` (`FROM T --
+    was x := 1`). A `--` that reads as SSL's decrement (`n--;`,
+    `Max(a, --n)`) still marks an SSL data source.
+- **`redeclare_is_noop` no longer reports a name in a default**
+  ([diag.redeclare_is_noop](catalog/diagnostics/redeclare_is_noop.md)):
+  `:PARAMETERS nLab := 1, nNext := nLab + 1;` in a data source reported
+  `nLab` as declared twice.
+- **The rules that need the file around a code block report inside it**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A41). In a class method `{|q| nTotal := q}` wrote no field and
+  `{|q| DoProc("Helper", {q})}` was let through; `{|q| aItems:Count}`,
+  `{|q| MYUSERNAME := q}`, `{|q| Branch("SKIP")}` and, with the opt-in
+  rules on, an undeclared name, a `?name?` no variable matches and
+  `{|q| nCount := "a"}` got no word. Each now gets the finding the same
+  text gets in a statement. A block's own parameters are known: one
+  named like a field, a global or nothing declared is not reported.
+- **A byte-order mark kept in an open document no longer moves the
+  answers on its first line**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A40; [feature.rename](catalog/features/rename.md), A37). A client that
+  sends the mark as the first character of the text counts it; the server
+  did not, so problems, references and definition on the first line were
+  one place to the left and rename wrote over the character before the
+  name (`:PARAMETERS sDay, nLab;` became `:PARAMETERS sDay,zNewb;`). The
+  mark now takes the place the client counts, no edit removes it or
+  writes before it, and no jump or outline entry names the place in
+  front of it. Editors that take the mark out of the text they send
+  were not affected, and files read from disk are read without it as
+  before.
+- **More than one byte-order mark at the start is no problem.** A client
+  that keeps the mark it read and writes one of its own makes a file that
+  starts with two. The second was an unknown token, Format Document put two
+  blank lines after the marks, a SQL data source that starts so was read as
+  SSL, and a fix at the start of the file was written between the marks.
+  Every mark of the run at the start is now an encoding marker, and no edit
+  starts before the last of them (feature.diagnostics_pipeline A46). A mark
+  anywhere else is still an `unknown_token`, and the message names it:
+  `Unknown token: U+FEFF, a byte-order mark that is not at the start of the
+  file`. Any character that does not show is named by its code point.
+- **A closed file with a byte-order mark, for a client that keeps marks.**
+  Definition, references, a rename's edits and the call graph gave the
+  places on the first line of such a file one too far left for a client that
+  counts the mark. A client that has sent a document with its mark now gets
+  them one further right (feature.diagnostics_pipeline A47). Nothing changes
+  for a client that sends no mark.
+- **A line that ends with CR alone is a line.** The server counted LF only:
+  in a file of such lines every problem, reference and edit was on line 0,
+  a change typed into it was written at the wrong place, `--validate` named
+  every problem on line 1 and `--format` wrote the file out as one line with
+  a comment joined to the statement before it. Such a file is now read by
+  the lines an editor shows (feature.diagnostics_pipeline A48,
+  feature.cli_contract A21). Formatting writes LF, and leaves a CR inside a
+  string or a `:REGION` body, which is part of a value.
+- **A comment among a SQL data source's header statements no longer hides
+  `:PARAMETERS`**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md),
+  A38). With `/* ... */` between `:DSN := LIMS;` and `:PARAMETERS`, before
+  or after a header statement on its line, or inside the parameter list,
+  hover on the `RunDS` target said "No parameters" and `--validate`
+  reported a stray `;` and every `@name` as undeclared. A `--` comment
+  inside the list was read as a parameter. One corpus data source has such
+  a comment; it validates now.
+- **Positions after a comment in a SQL data source's header are exact.** A
+  comment holding a character longer than one byte (`/* Prüfgröße */`) put
+  every finding and token after it on its line too far right, and the fix
+  for a lower-case `:parameters` there wrote `:PARAMETERS` over the wrong
+  text.
 - **Completion keeps the member list while a member name is typed**
   ([feature.completion](catalog/features/completion.md), A21). Asked for
   after `Me:Coun`, the answer was the general list, whose `Me:CountsDay(...)`
@@ -76,9 +1467,29 @@ continuation lines after such a string change their indentation.
 - **The Suppress fix no longer separates `/*@private;` from its procedure**
   ([feature.code_actions](catalog/features/code_actions.md), A14). For a
   problem on the `:PROCEDURE` line it put its comment between the two, and
-  the procedure became public. There the fix is now `Suppress '<code>' in
-  this file`, which adds `/* @ssl-disable <code>;` at the top. A class file,
-  where the annotation has no effect, keeps the line form.
+  the procedure became public. It now writes
+  `/* @ssl-disable-next-line <code>;` above the annotation, or adds the
+  code to such a comment already there, and the comment covers the
+  procedure line from there (A16). The same in a class file. Only for an
+  annotation that shares its line with code is the fix `Suppress '<code>'
+  in this file`.
+- **A `:BEGINCASE` being typed is not reported at its `:EXITCASE;`**
+  ([diag.exitcase_last_in_branch](catalog/diagnostics/exitcase_last_in_branch.md)).
+  With nothing after `:EXITCASE;` but the end of the file, the end counted
+  as a statement after it: "Statement after ':EXITCASE' does not compile",
+  at the place behind the `;`, until the next line was typed.
+- **One report for an `:IF`, `:WHILE` or `:CASE` condition that is missing
+  its `;`**
+  ([diag.assignment_in_condition](catalog/diagnostics/assignment_in_condition.md)).
+  `:IF nX > 1` followed by `nY := 2;` got `unexpected_token` for the
+  missing `;` and, for the statement's `:=`, "Assignment ':=' used in IF
+  condition". The condition now ends at the token `unexpected_token`
+  reports. A `:=` that is in the condition is reported as before.
+- **`docs/ssl-reference/gotchas.md` names a region as SSL does** (gotcha
+  #22). Its examples wrote `:REGION "ReportTemplate";`, which does not
+  compile and which `--validate` reports; the name is a bare one,
+  `:REGION ReportTemplate;`. The summary table listed an info diagnostic
+  for `:REGION` that was removed in v0.8.0.
 - **Signature help does not count the comma inside a subscript**
   ([feature.signature_help](catalog/features/signature_help.md), A12). In
   `SubStr(aRows[nI, 1], 2, 3)` every argument after the first was shown one
@@ -108,6 +1519,122 @@ continuation lines after such a string change their indentation.
   file was still drawn resolved, to a node on a line that no longer had it.
   It is now unresolved, as definition answers null, and a call to the new
   name is resolved.
+- **Signature help does not answer in the SQL of a data source**
+  ([feature.signature_help](catalog/features/signature_help.md), A16).
+  `SELECT Left(NAME, 2)` got the signature of SSL's `Left`; the function
+  there is the database's. A default in the header is answered as before.
+- **Signature help finds the call inside a code block**
+  ([feature.signature_help](catalog/features/signature_help.md), A13). In
+  `AEval(aRows, {|x| SubStr(x[1, 2], 3)})` the cursor in `SubStr` got
+  `AEval`, second parameter, and in `fn := {|x| SubStr(x, 1)};` nothing.
+  The call in the block is now shown, also in a block inside a block and
+  in one over several lines.
+- **Signature help in a member call no longer shows a function of the same
+  name** ([feature.signature_help](catalog/features/signature_help.md),
+  A14). `sName:Replace("a", ` showed the built-in `Replace(sSource, ...)`.
+  A member call now gets no signature: the server knows no parameter list
+  for a member.
+- **Signature help answers inside parentheses that group an expression**
+  ([feature.signature_help](catalog/features/signature_help.md), A15). In
+  `SubStr((nA + nB), 2)` nothing was shown inside the inner parentheses.
+- **Completion answers at the very start of a file that starts with a
+  comment** ([feature.completion](catalog/features/completion.md), A22).
+  It offered nothing there, where the start of any other line has the
+  list.
+- **`oRow:` typed above `sText := "a";` no longer offers `sText` as a
+  property** ([feature.completion](catalog/features/completion.md), A23).
+  Until the line is finished the two lines read as one assignment to a
+  property, and completion listed it.
+- **Completion with the caret before a kept byte-order mark writes after
+  the mark** ([feature.completion](catalog/features/completion.md), A27).
+  The items carried no range, so a client wrote them in front of the mark.
+  A colon typed directly after the mark now offers the keywords, as at the
+  start of any line.
+- **Hover names the column the editor shows**
+  ([feature.hover](catalog/features/hover.md), A31). `Declared at` counted
+  characters, so after an emoji on the line it named a column short of the
+  one go to definition lands on. The column is now counted as every other
+  position is, in UTF-16 code units, from 1.
+- **The `@` of a data source's placeholder belongs to its name**
+  ([feature.references](catalog/features/references.md), A29). With the
+  caret on the `@` of `@nLab`, hover, definition, references, highlight and
+  rename answered nothing; they now answer as on the name. A rename still
+  edits the name alone.
+- **A word in a comment or a string is not the symbol it spells**
+  ([feature.references](catalog/features/references.md), A30, A31).
+  References asked from `Calc` in `/* Calc is called twice;` or in
+  `"Calc failed"` listed the procedure `Calc`, and a word of a `RunDS`
+  target was looked up as a name of the file. Nothing answers there now. The
+  strings that are uses still answer: a `DoProc` or `ExecFunction` target,
+  and the variable of a `?name?` placeholder, where highlight and go to
+  definition now answer too.
+- **Rename refuses wherever prepare-rename refuses**
+  ([feature.rename](catalog/features/rename.md), A39). A client that sent
+  `textDocument/rename` without asking `prepareRename` first could rename a
+  procedure in every file from a comment or a string that only spells it,
+  from `DoProc("Name")`, or from the folder or script part of a dotted
+  target. Such a request now gets no edits.
+- **The outline's range of a procedure takes in its `:ENDPROC;`**
+  ([feature.document_symbols](catalog/features/document_symbols.md), A11).
+  The range stopped at the start of the `:ENDPROC` line, and a region's at
+  the start of its `/* endregion;`, so a caret on the ending statement was
+  in no symbol. A procedure or region that is not ended yet runs to the end
+  of the text. Folding ranges are unchanged.
+- **`ssl/lexicalTokens` ends an unended comment or string where
+  `ssl/syntaxTree` does** ([feature.lexical_tokens](catalog/features/lexical_tokens.md),
+  A14). The token stopped before the line breaks at the end of the text,
+  and the tree's node after them; a `:REGION` body stopped before the line
+  break ahead of `:ENDREGION`. A token now carries the line breaks it ends
+  in. A client that colours by these ranges sees no difference on a line
+  that has text.
+- **Going to a procedure in another file lands on its name**
+  ([feature.definition](catalog/features/definition.md), A26). The answer
+  was column 0 of the header line, where references, highlight and rename
+  have nothing to answer on an indented header. It is now the name's range,
+  as in the same file, for an open file and a closed one; a
+  `workspace/symbol` result has the same range. A script's entry, an
+  `:INCLUDE` and a data source are answered at the start of their line as
+  before.
+- **A rename says which calls it left**
+  ([feature.rename](catalog/features/rename.md), A11, A40). A call that
+  could mean the renamed procedure or another of its name is not edited.
+  That was silent; the server now shows a `window/showMessage` warning with
+  the number of calls and the files they are in. Fewer calls are left:
+  outside the canonical layout, `ExecFunction("Orders.Helpers.Total")` means
+  the `Helpers` script in the folder `Orders` when another folder has a
+  `Helpers` too, in rename, definition, references and the call graph; both
+  were candidates before.
+- **A data source's parameter and its callers**
+  ([feature.rename](catalog/features/rename.md), A41). The catalog listed as
+  a gap that a rename does not edit `RunDS("Lab.Orders", {{"nLab", 2}})`.
+  It is no gap: `RunDS` passes its values by position, so no caller writes a
+  parameter's name, and the rename rightly edits the data source alone. The
+  entry is corrected and the behaviour is pinned by a test.
+- **Flat-layout `unknown_procedure`, unterminated `:BEGININLINECODE` quick fixes, and SQL-mode data-source renames**
+  ([diag.unknown_procedure](catalog/diagnostics/unknown_procedure.md),
+  [feature.code_actions](catalog/features/code_actions.md),
+  [feature.rename](catalog/features/rename.md)). Three-part
+  `ExecFunction("FlatCat.Helpers.Missing", ...)` calls now report
+  `unknown_procedure` in flat (unanchored) workspaces matching the parent folder
+  name; quick fixes and `source.fixAll` recover cleanly after an unterminated
+  `:BEGININLINECODE` header instead of swallowing the rest of the file; and
+  renaming a local variable used in `SQLExecute` now succeeds when the script
+  also calls `RunDS` targeting a SQL-mode `.ds` whose `:PARAMETERS` happens to
+  share the variable name (SSL-mode `.ds` targets remain conservatively guarded).
+- **Live workspace index sync, multi-root folders, and edge formatting/diagnostics**
+  ([feature.cross_file_resolution](catalog/features/cross_file_resolution.md),
+  [diag.execfunction_missing_quotes](catalog/diagnostics/execfunction_missing_quotes.md),
+  [feature.formatting](catalog/features/formatting.md),
+  [feature.cli_contract](catalog/features/cli_contract.md)). Eliminated async
+  `ReindexAsync` races on `didSave`, `didClose`, and `didChangeWatchedFiles`
+  with synchronous index updates and live-overlay reversion; verified dynamic
+  `workspace/didChangeWorkspaceFolders`; extended `execfunction_missing_quotes`
+  (and quick fix) to `RunDS` and `CreateUdObject` while exempting declared
+  dotted variables (`a.b`, `a.v2`); enforced `:ENDINLINECODE;` trailing
+  semicolons; fixed code-block operator formatting (`a + ++b`, `! =`,
+  `operatorSpacing: false` logical operators), `:LABEL` formatting, multi-BOM
+  and bare-CR handling, SQL `expanded` style `CASE`/`TOP`, and
+  `--export-signatures` argument handling.
 
 ## [0.35.0] - 2026-12-15
 
@@ -3772,7 +5299,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.33.0...v0.33.1

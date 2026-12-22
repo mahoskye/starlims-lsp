@@ -26,17 +26,11 @@ func TestKeywordAndOperatorSets(t *testing.T) {
 		if !IsSSLOperator(op) {
 			t.Errorf("expected logical operator %q to be in operator list", op)
 		}
-		if !IsSSLLogicalOperator(op) {
-			t.Errorf("expected %q to be a logical operator", op)
-		}
 	}
 
-	for _, op := range SSLCompoundOperators {
+	for _, op := range []string{"+=", "-=", "*=", "/=", "%=", "^="} {
 		if !IsSSLOperator(op) {
 			t.Errorf("expected compound operator %q to be in operator list", op)
-		}
-		if !IsSSLCompoundOperator(op) {
-			t.Errorf("expected %q to be a compound operator", op)
 		}
 	}
 }
@@ -187,17 +181,5 @@ func TestKeywordAndOperatorDescriptions(t *testing.T) {
 	}
 	if desc := SSLOperatorDescriptions["="]; !strings.Contains(desc, "prefix") {
 		t.Errorf("= description must mention prefix matching for strings; got: %q", desc)
-	}
-}
-
-func TestCompoundOperatorsExcludesAssignment(t *testing.T) {
-	for _, op := range SSLCompoundOperators {
-		if op == ":=" {
-			t.Fatal(":= should NOT be in SSLCompoundOperators (it is simple assignment, not compound)")
-		}
-	}
-
-	if IsSSLCompoundOperator(":=") {
-		t.Fatal("IsSSLCompoundOperator should return false for ':='")
 	}
 }

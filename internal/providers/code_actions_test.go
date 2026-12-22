@@ -809,10 +809,16 @@ func TestCodeActions_SuppressionMergeFormattingCRLFAndHybridDS(t *testing.T) {
 	sqlActions := GetCodeActions(multiSQL, nil, nil, nil, sqlAll, sqlDiag.Range, CodeActionContext{
 		Only: []string{CodeActionKindQuickFix},
 	}, false)
+	fileForm := false
 	for _, a := range sqlActions {
-		if strings.Contains(a.Title, "Suppress") {
+		if strings.Contains(a.Title, "on this line") {
 			t.Fatalf("must NOT inject @ssl-disable-next-line inside multi-line string literal, got: %+v", a)
 		}
+		fileForm = fileForm || strings.Contains(a.Title, "in this file")
+	}
+	// The diagnostic keeps a suppression: the form for the whole file (A5).
+	if !fileForm {
+		t.Fatalf("no file-wide suppression inside a multi-line string literal: %+v", sqlActions)
 	}
 
 	// 6. :REGION closer (`:endregion;`) with non-empty body (including blank lines or
@@ -836,7 +842,7 @@ func TestCodeActions_SuppressionMergeFormattingCRLFAndHybridDS(t *testing.T) {
 				t.Fatalf("%s: expected preferred :ENDREGION quickfix, got %+v", rc.name, rActs)
 			}
 			for _, a := range rActs {
-				if strings.Contains(a.Title, "Suppress") {
+				if strings.Contains(a.Title, "on this line") {
 					t.Fatalf("%s: must NOT inject suppression inside :REGION body before :endregion;, got %+v", rc.name, a)
 				}
 			}
@@ -889,6 +895,15 @@ func TestCodeActions_NegativeSafety_NeverEditsCommentsSQLStringsCodeBlocksOrRegi
 			}
 		}
 	}
+
+	// An inline-code body is text the code reads: GetInlineCode returns
+	// it, and a data source's builder takes a `:PARAMETERS` there for its
+	// own (the SSL runner: RunDS gives 1, then "Expected ;, found :=" once
+	// the body's `:parameters` is made upper case).
+	t.Run("inline_code_bodies", func(t *testing.T) {
+		assertNoPreferredFixes(t, ":DECLARE s, x;\n:BEGININLINECODE Snip;\n:if x == 1 AND x;\n:endif;\n:ENDINLINECODE;\ns := GetInlineCode(\"Snip\");\n:RETURN s;\n", opts)
+		assertNoPreferredFixes(t, ":BEGININLINECODE I;\n:parameters w := 9;\n:ENDINLINECODE;\n:PARAMETERS nA := 1;\n:RETURN nA;\n", dsOpts)
+	})
 
 	t.Run("comments_with_ssl_like_keywords_and_operators", func(t *testing.T) {
 		src := strings.Join([]string{
@@ -1059,4 +1074,83 @@ func TestCodeActions_NegativeSafety_NeverEditsCommentsSQLStringsCodeBlocksOrRegi
 			t.Fatalf("hybrid .ds source.fixAll touched SQL body!\nwant:\n%s\ngot:\n%s", want, fixed)
 		}
 	})
+}
+
+// [spec diag.bare_logical_operator] [spec feature.code_actions] — after a
+// member written with a dot, a bare AND or OR is the operator misspelt and
+// the bracket after it a string, as after any operand: one Fix All gives
+// `o:p .AND. [x AND y] == s`, the string as written (the SSL runner: .T.;
+// with the string rewritten, .F.), and `AND (b)` is no call of AND.
+func TestCodeActions_ABareOperatorAfterADottedMember(t *testing.T) {
+	opts := DefaultDiagnosticOptions()
+	for src, want := range map[string]string{
+		":DECLARE x, o, s;\ns := \"x AND y\";\nx := o.p AND [x AND y] == s;\n": "x := o:p .AND. [x AND y] == s;",
+		":DECLARE x, o, s;\nx := o.p AND [a;b] == s;\n":                        "x := o:p .AND. [a;b] == s;",
+		":DECLARE x, o, s;\nx := o.p OR [0] == s;\n":                           "x := o:p .OR. [0] == s;",
+		":DECLARE x, o, b;\nx := o.p AND (b);\n":                               "x := o:p .AND. (b);",
+	} {
+		diags := GetDiagnostics(src, opts)
+		if hasDiagCode(diags, CodeUnclosedDelimiter) || hasDiagCode(diags, CodeDirectProcedureCall) {
+			t.Errorf("%q: unclosed_delimiter %+v", src, diags)
+		}
+		actions := GetCodeActions(src, nil, nil, nil, diags, Range{}, CodeActionContext{Only: []string{CodeActionKindSourceFixAll}}, false)
+		if len(actions) != 1 {
+			t.Fatalf("%q: %+v, want one Fix All", src, actions)
+		}
+		if got := applyProviderEdits(t, src, actions[0].Edits); !strings.Contains(got, want) {
+			t.Errorf("%q: Fix All gave\n%s\nwant %q", src, got, want)
+		}
+	}
+}
+
+// [spec diag.dot_property_access] [spec diag.unexpected_token] — a dotted
+// chain continued on the next line is property access at each dot, so one
+// Fix All gives `o:p⏎:q` (the SSL runner: 5); `.AND` with no closing dot
+// before an operand is the operator misspelt, with no fix that writes
+// `:AND` ("Unexpected character '.'" in the runner either way).
+func TestCodeActions_DotsAcrossLinesAndAnUnclosedWordOperator(t *testing.T) {
+	opts := DefaultDiagnosticOptions()
+	for _, src := range []string{":DECLARE x, o;\nx := o.p\n.q;\n", ":DECLARE x, o;\nx := o.p /* c;\n.q;\n", ":DECLARE x, o;\nx := o\n.p\n.q;\n"} {
+		diags := GetDiagnostics(src, opts)
+		actions := GetCodeActions(src, nil, nil, nil, diags, Range{}, CodeActionContext{Only: []string{CodeActionKindSourceFixAll}}, false)
+		if len(actions) != 1 {
+			t.Fatalf("%q: %+v, want one Fix All", src, actions)
+		}
+		if after := GetDiagnostics(applyProviderEdits(t, src, actions[0].Edits), opts); len(after) != 0 {
+			t.Errorf("%q: after one Fix All %+v", src, after)
+		}
+	}
+	for _, src := range []string{":DECLARE x, b;\nx := b .AND b;\n", ":DECLARE x, b;\nx := b.AND .T.;\n", ":DECLARE x, o, b;\nx := o:p.AND b;\n"} {
+		diags := GetDiagnostics(src, opts)
+		if !hasDiagCode(diags, CodeUnexpectedToken) || hasDiagCode(diags, CodeDotPropertyAccess) {
+			t.Errorf("%q: %+v, want unexpected_token alone", src, diags)
+		}
+		for _, a := range GetCodeActions(src, nil, nil, nil, diags, Range{}, CodeActionContext{}, false) {
+			if a.IsPreferred || a.Kind == CodeActionKindSourceFixAll {
+				t.Errorf("%q: fix %q", src, a.Title)
+			}
+		}
+	}
+}
+
+// [spec feature.code_actions] — after `.OR.` written against `.NOT.`
+// (`o.b.OR..NOT.b`) the dots run together; a fix that writes `.NOT.`
+// leaves `..` standing, so none is offered there. `o.b.NOT.b` keeps its.
+func TestCodeActions_NoOperatorFixAfterARunOfDots(t *testing.T) {
+	fixes := func(src string) []string {
+		diags := GetDiagnostics(src, DefaultDiagnosticOptions())
+		var titles []string
+		for _, a := range GetCodeActions(src, nil, nil, nil, diags, Range{End: Position{Line: 3}}, CodeActionContext{}, false) {
+			if strings.HasPrefix(a.Title, "Replace 'NOT.'") {
+				titles = append(titles, a.Title)
+			}
+		}
+		return titles
+	}
+	if got := fixes(":DECLARE x, o, b;\nx := o.b.OR..NOT.b;\n"); len(got) != 0 {
+		t.Errorf("after '..': %v", got)
+	}
+	if got := fixes(":DECLARE x, o, b;\nx := o:b .OR. NOT.b;\n"); len(got) != 1 {
+		t.Errorf("after a spaced operator: %v, want the fix", got)
+	}
 }

@@ -1,6 +1,9 @@
-A dot operator glued to a numeric literal (`10.AND.`) is lexed as the
-operator, not as part of the number, and spaced; operators glued to a
-preceding operator (`:=.not.`, `:=-`) get exactly one space
+A dot operator glued to the number or name before it (`10.AND.`,
+`bReady.or.`) is no operator to SSL, which takes the dot for part of the
+number or the name, so it is kept as written and reported
+(diag.glued_logical_operator); issue #83 had it spaced, which made code
+that runs of code that fails. One glued only to what follows, or to a
+preceding operator (`:=.not.`, `:=-`), gets exactly one space
 (fmt.operator_spacing issues #83/#88).
 -- input.ssl --
 :PROCEDURE Glued;
@@ -15,7 +18,7 @@ nCount:=-nCount;
 :PROCEDURE Glued;
 	:PARAMETERS nCount, bReady, bFlag;
 
-	:IF nCount >= 10 .AND. bReady .OR. nCount < 2.5 .AND. .NOT. bFlag;
+	:IF nCount >= 10.AND.bReady.or.nCount < 2.5 .AND. .NOT. bFlag;
 		bFlag := .NOT. bFlag;
 		nCount := -nCount;
 	:ENDIF;
@@ -24,7 +27,11 @@ nCount:=-nCount;
 :ENDPROC;
 -- diagnostics --
 3:5-3:26 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping
+3:15-3:20 error glued_logical_operator: SSL reads no '.AND.' here: its dot joins '10' before it, so the line fails when it runs. Put a space before '.AND.'
+3:26-3:30 error glued_logical_operator: SSL reads no '.OR.' here: its dot joins 'bReady' before it, so the line fails when it runs. Put a space before '.OR.'
 3:30-3:55 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping
 -- diagnostics [--strict --info] --
 3:5-3:26 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping
+3:15-3:20 error glued_logical_operator: SSL reads no '.AND.' here: its dot joins '10' before it, so the line fails when it runs. Put a space before '.AND.'
+3:26-3:30 error glued_logical_operator: SSL reads no '.OR.' here: its dot joins 'bReady' before it, so the line fails when it runs. Put a space before '.OR.'
 3:30-3:55 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping

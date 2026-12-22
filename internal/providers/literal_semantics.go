@@ -28,7 +28,10 @@ func checkBranchLiteralTarget(tokens []lexer.Token, calls []parser.CallSite) []D
 		if arg == nil || arg.Kind == parser.ExprSkipped || arg.Kind == parser.ExprUnknown {
 			continue
 		}
-		if arg.Kind == parser.ExprLiteral && literalType(arg.Name) == typeString {
+		// A `[...]` string is no string literal to Branch: the compiler
+		// resolves only a quoted one (the SSL runner: token 90; Branch([LABEL
+		// Top]) falls through).
+		if arg.Kind == parser.ExprLiteral && literalType(arg.Name) == typeString && !strings.HasPrefix(arg.Name, "[") {
 			continue
 		}
 		r, ok := exprRange(tokens, arg)
@@ -39,7 +42,6 @@ func checkBranchLiteralTarget(tokens []lexer.Token, calls []parser.CallSite) []D
 			Severity: SeverityError,
 			Range:    r,
 			Message:  "Branch() only jumps for a string-literal target; this call always falls through. Choose among literal Branch() calls with ':IF' or ':BEGINCASE' instead",
-			Source:   "ssl-lsp",
 			Code:     CodeBranchLiteralTarget,
 		})
 	}
@@ -69,11 +71,10 @@ func nonLogicalLiteral(e *parser.Expr) string {
 			return t.String()
 		}
 	case parser.ExprUnary:
-		if e.Op == "-" && len(e.Children) == 1 {
-			if inner := stripGroups(e.Children[0]); inner != nil && inner.Kind == parser.ExprLiteral &&
-				literalType(inner.Name) == typeNumber {
-				return typeNumber.String()
-			}
+		// A signed number, any signs (the SSL runner reads `+2` as 2 and
+		// `-+1` as -1).
+		if _, ok := signedLiteralValue(e); ok {
+			return typeNumber.String()
 		}
 	case parser.ExprArrayLiteral:
 		return typeArray.String()
@@ -98,7 +99,9 @@ func article(word string) string {
 func checkNonLogicalCondition(tokens []lexer.Token, stmts []parser.StatementExprs) []Diagnostic {
 	var out []Diagnostic
 	for _, se := range stmts {
-		if se.Kind == parser.StmtCondition && len(se.Exprs) == 1 && se.Start < len(tokens) {
+		// Only a condition read whole: `:IF 1e5 > 3;` reads as `1` and a
+		// word (diag.scientific_notation), and is a comparison.
+		if se.Kind == parser.StmtCondition && se.Complete && len(se.Exprs) == 1 && se.Start < len(tokens) {
 			if t := nonLogicalLiteral(se.Exprs[0]); t != "" {
 				if r, ok := exprRange(tokens, se.Exprs[0]); ok {
 					kw := strings.ToUpper(tokens[se.Start].Text)
@@ -106,7 +109,6 @@ func checkNonLogicalCondition(tokens []lexer.Token, stmts []parser.StatementExpr
 						Severity: SeverityError,
 						Range:    r,
 						Message:  fmt.Sprintf("'%s' condition is %s %s literal - SSL has no truthy/falsy coercion, so a non-logical condition raises at run time", kw, article(t), t),
-						Source:   "ssl-lsp",
 						Code:     CodeNonLogicalCondition,
 					})
 				}
@@ -130,7 +132,6 @@ func checkNonLogicalCondition(tokens []lexer.Token, stmts []parser.StatementExpr
 						Severity: SeverityError,
 						Range:    r,
 						Message:  fmt.Sprintf("Left operand of '%s' is %s %s literal - '.AND.' and '.OR.' raise at run time on a non-logical left operand", op, article(t), t),
-						Source:   "ssl-lsp",
 						Code:     CodeNonLogicalCondition,
 					})
 				}
@@ -177,17 +178,22 @@ func checkNegatedComparison(tokens []lexer.Token, stmts []parser.StatementExprs)
 		}
 		sev := SeverityWarning
 		msg := fmt.Sprintf("'%s' binds before '%s', so this negates the left operand alone - write '%s (a %s b)' to negate the comparison", neg.Op, e.Op, neg.Op, e.Op)
+		// A signed number is a number (`.NOT. -1 < 2`; the SSL runner:
+		// ".NOT. is not implemented on type: SSLDouble").
+		t := typeUnknown
 		if operand := stripGroups(neg.Children[0]); operand != nil && operand.Kind == parser.ExprLiteral {
-			if t := literalType(operand.Name); t == typeString || t == typeNumber {
-				sev = SeverityError
-				msg = fmt.Sprintf("'%s' binds before '%s', so it applies to %s %s literal and raises at run time - write '%s (a %s b)' to negate the comparison", neg.Op, e.Op, article(t.String()), t, neg.Op, e.Op)
-			}
+			t = literalType(operand.Name)
+		} else if _, ok := signedLiteralValue(operand); ok {
+			t = typeNumber
+		}
+		if t == typeString || t == typeNumber {
+			sev = SeverityError
+			msg = fmt.Sprintf("'%s' binds before '%s', so it applies to %s %s literal and raises at run time - write '%s (a %s b)' to negate the comparison", neg.Op, e.Op, article(t.String()), t, neg.Op, e.Op)
 		}
 		out = append(out, Diagnostic{
 			Severity: sev,
 			Range:    r,
 			Message:  msg,
-			Source:   "ssl-lsp",
 			Code:     CodeParenthesizeNegatedComparison,
 		})
 	})
@@ -218,7 +224,6 @@ func checkArrayIndexWholeNumber(tokens []lexer.Token, stmts []parser.StatementEx
 				Severity: SeverityError,
 				Range:    r,
 				Message:  reason + " - a non-integer array index raises at run time; wrap a computed index in Integer()",
-				Source:   "ssl-lsp",
 				Code:     CodeArrayIndexWholeNumber,
 			})
 		}
@@ -235,9 +240,11 @@ func fractionalIndex(sub *parser.Expr) string {
 	if sub == nil {
 		return ""
 	}
-	if sub.Kind == parser.ExprLiteral && literalType(sub.Name) == typeNumber {
-		if v, ok := numericLiteralValue(sub.Name); ok && v != float64(int64(v)) {
-			return fmt.Sprintf("Index %s is not a whole number", sub.Name)
+	// A literal with any signs before it: the SSL runner refuses
+	// `a[-1.5]` ("Argument for index must be an integer").
+	if v, ok := signedLiteralValue(sub); ok {
+		if v != float64(int64(v)) {
+			return fmt.Sprintf("Index %s is not a whole number", strconv.FormatFloat(v, 'f', -1, 64))
 		}
 		return ""
 	}
@@ -269,17 +276,33 @@ func fractionalIndex(sub *parser.Expr) string {
 // evenLiteralQuotient reports whether a division of two numeric literals
 // comes out whole (`4 / 2`), which indexes fine.
 func evenLiteralQuotient(e *parser.Expr) bool {
-	l, r := stripGroups(e.Children[0]), stripGroups(e.Children[1])
-	if l == nil || r == nil || l.Kind != parser.ExprLiteral || r.Kind != parser.ExprLiteral {
-		return false
-	}
-	a, okA := numericLiteralValue(l.Name)
-	b, okB := numericLiteralValue(r.Name)
+	a, okA := signedLiteralValue(e.Children[0])
+	b, okB := signedLiteralValue(e.Children[1])
 	if !okA || !okB || b == 0 {
 		return false
 	}
 	q := a / b
 	return q == float64(int64(q))
+}
+
+// signedLiteralValue is the value of a numeric literal, in parentheses or
+// not, with any signs before it (`-4`, `(-2)`): the SSL runner indexes
+// `a[-4 / -2]` as `a[2]`.
+func signedLiteralValue(e *parser.Expr) (float64, bool) {
+	e = stripGroups(e)
+	switch {
+	case e == nil:
+		return 0, false
+	case e.Kind == parser.ExprLiteral:
+		return numericLiteralValue(e.Name)
+	case e.Kind == parser.ExprUnary && len(e.Children) == 1 && (e.Op == "-" || e.Op == "+"):
+		v, ok := signedLiteralValue(e.Children[0])
+		if e.Op == "-" {
+			v = -v
+		}
+		return v, ok
+	}
+	return 0, false
 }
 
 // numericLiteralValue parses an SSL numeric literal's text.

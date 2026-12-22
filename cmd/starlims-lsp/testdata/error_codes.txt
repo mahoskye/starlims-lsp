@@ -27,6 +27,7 @@ comment_text_after_terminator
 constructor_return_value
 createudobject_builtin_misuse
 datasource_default_required
+datasource_repeated_parameters
 datasource_sql_question_placeholder
 datasource_sql_semicolon
 declare_initializer
@@ -48,6 +49,7 @@ exitfor_outside_loop
 exitwhile_in_finally
 exitwhile_outside_loop
 finally_empty
+glued_logical_operator
 include_quoted_target
 inherit_position
 inherit_qualified_name
@@ -63,6 +65,7 @@ loop_outside_loop
 me_outside_class
 mismatched_block_end
 mismatched_delimiter
+missing_semicolon
 named_sql_param_unsupported
 no_default_statements_in_datasource
 non_logical_condition
@@ -79,8 +82,11 @@ try_structure
 unclosed_block
 unclosed_delimiter
 unexpected_token
+unknown_method
 unknown_token
 unmatched_block_end
 unmatched_delimiter
 unterminated_string
 zero_based_array_index
+duplicate_procedure
+builder_directive_left_in_sql

@@ -21,6 +21,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `branch_literal_target` | Branch() target that is not a string literal | error | authoritative | active | [diag.branch_literal_target](../../catalog/diagnostics/branch_literal_target.md) |
 | `branch_target_label` | Branch() target string without the LABEL token | error | authoritative | active | [diag.branch_target_label](../../catalog/diagnostics/branch_target_label.md) |
 | `builder_directive_case` | Data source builder directive not uppercase | error | authoritative | active | [diag.builder_directive_case](../../catalog/diagnostics/builder_directive_case.md) |
+| `builder_directive_left_in_sql` | Builder directive the data source builder leaves in the SQL | error | authoritative | active | [diag.builder_directive_left_in_sql](../../catalog/diagnostics/builder_directive_left_in_sql.md) |
 | `builder_directive_outside_datasource` | Data source builder directive outside a data source | error | authoritative | active | [diag.builder_directive_outside_datasource](../../catalog/diagnostics/builder_directive_outside_datasource.md) |
 | `builtin_excess_arguments` | Surplus builtin arguments silently dropped at compile time | warning | tool | active | [diag.builtin_excess_arguments](../../catalog/diagnostics/builtin_excess_arguments.md) |
 | `c_style_comment_closer` | C-style */ before a comment's terminating semicolon | info | style_only | active | [diag.c_style_comment_closer](../../catalog/diagnostics/c_style_comment_closer.md) |
@@ -32,6 +33,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `class_or_script` | :CLASS must be the file's first significant statement | error | authoritative | active | [diag.class_or_script](../../catalog/diagnostics/class_or_script.md) |
 | `code_block_comparison` | Code blocks compared with = or == | warning | authoritative | active | [diag.code_block_comparison](../../catalog/diagnostics/code_block_comparison.md) |
 | `code_block_structure` | Code block literal without a bound variable | error | authoritative | active | [diag.code_block_structure](../../catalog/diagnostics/code_block_structure.md) |
+| `comment_runs_into_code` | Comment with no ';' of its own runs into the statement below it | warning | tool | active | [diag.comment_runs_into_code](../../catalog/diagnostics/comment_runs_into_code.md) |
 | `comment_swallows_code` | Comment runs past its '*/' and swallows the next statement | warning | authoritative | active | [diag.comment_swallows_code](../../catalog/diagnostics/comment_swallows_code.md) |
 | `comment_termination` | Comment missing its semicolon terminator | error | authoritative | active | [diag.comment_termination](../../catalog/diagnostics/comment_termination.md) |
 | `comment_text_after_terminator` | Comment terminated earlier than its layout suggests | error | authoritative | active | [diag.comment_text_after_terminator](../../catalog/diagnostics/comment_text_after_terminator.md) |
@@ -40,10 +42,11 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `constructor_return_value` | :RETURN with a value inside a Constructor | error | authoritative | active | [diag.constructor_return_value](../../catalog/diagnostics/constructor_return_value.md) |
 | `createudobject_builtin_misuse` | CreateUdObject used to construct a built-in SSL class | error | authoritative | active | [diag.createudobject_builtin_misuse](../../catalog/diagnostics/createudobject_builtin_misuse.md) |
 | `datasource_default_required` | Data source parameter missing its inline default | error | authoritative | active | [diag.datasource_default_required](../../catalog/diagnostics/datasource_default_required.md) |
+| `datasource_repeated_parameters` | Second :PARAMETERS statement in a SQL data source | error | tool | active | [diag.datasource_repeated_parameters](../../catalog/diagnostics/datasource_repeated_parameters.md) |
 | `datasource_sql_question_placeholder` | ?name? marker in a SQL data source | error | authoritative | active | [diag.datasource_sql_question_placeholder](../../catalog/diagnostics/datasource_sql_question_placeholder.md) |
 | `datasource_sql_semicolon` | Bare statement separator in a SQL data-source body | error | authoritative | active | [diag.datasource_sql_semicolon](../../catalog/diagnostics/datasource_sql_semicolon.md) |
 | `datasource_undeclared_placeholder` | Undeclared @name placeholder in a SQL data-source body | warning | authoritative | active | [diag.datasource_undeclared_placeholder](../../catalog/diagnostics/datasource_undeclared_placeholder.md) |
-| `declare_initializer` | :DECLARE with inline initializer | error | authoritative | active | [diag.declare_initializer](../../catalog/diagnostics/declare_initializer.md) |
+| `declare_initializer` | :DECLARE or :PUBLIC with inline initializer | error | authoritative | active | [diag.declare_initializer](../../catalog/diagnostics/declare_initializer.md) |
 | `default_after_parameters` | :DEFAULT must immediately follow :PARAMETERS | error | authoritative | active | [diag.default_after_parameters](../../catalog/diagnostics/default_after_parameters.md) |
 | `default_on_declare_line` | :DEFAULT on a name that is not a parameter | error | authoritative | active | [diag.default_on_declare_line](../../catalog/diagnostics/default_on_declare_line.md) |
 | `deprecated_keyword` | Legacy keyword discouraged in new code | warning | advisory | active | [diag.deprecated_keyword](../../catalog/diagnostics/deprecated_keyword.md) |
@@ -52,6 +55,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `doproc_args_not_array_literal` | DoProc call without the argument array it needs | error | authoritative | active | [diag.doproc_args_not_array_literal](../../catalog/diagnostics/doproc_args_not_array_literal.md) |
 | `doproc_in_class` | DoProc call inside a class method | error | authoritative | active | [diag.doproc_in_class](../../catalog/diagnostics/doproc_in_class.md) |
 | `dot_property_access` | Dot notation used for property access | error | authoritative | active | [diag.dot_property_access](../../catalog/diagnostics/dot_property_access.md) |
+| `duplicate_procedure` | A procedure name defined twice in one file | error | tool | active | [diag.duplicate_procedure](../../catalog/diagnostics/duplicate_procedure.md) |
 | `empty_optional_param_array` | Trailing empty array passed for an optional parameter | info | style_only | active | [diag.empty_optional_param_array](../../catalog/diagnostics/empty_optional_param_array.md) |
 | `empty_parameters` | :PARAMETERS with no names | error | authoritative | active | [diag.empty_parameters](../../catalog/diagnostics/empty_parameters.md) |
 | `endclass_invalid` | :ENDCLASS used to close a class | error | authoritative | active | [diag.endclass_invalid](../../catalog/diagnostics/endclass_invalid.md) |
@@ -60,7 +64,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `equals_vs_strict_equals` | String comparison with = is prefix matching | info | advisory | active | [diag.equals_vs_strict_equals](../../catalog/diagnostics/equals_vs_strict_equals.md) |
 | `error_handler_structure` | Empty :ERROR handler | error | authoritative | active | [diag.error_handler_structure](../../catalog/diagnostics/error_handler_structure.md) |
 | `execfunction_class_target` | ExecFunction targets a class file | error | authoritative | active | [diag.execfunction_class_target](../../catalog/diagnostics/execfunction_class_target.md) |
-| `execfunction_missing_quotes` | Unquoted namespace path in ExecFunction/DoProc | error | tool | active | [diag.execfunction_missing_quotes](../../catalog/diagnostics/execfunction_missing_quotes.md) |
+| `execfunction_missing_quotes` | Unquoted namespace path in ExecFunction/DoProc/RunDS/CreateUdObject | error | tool | active | [diag.execfunction_missing_quotes](../../catalog/diagnostics/execfunction_missing_quotes.md) |
 | `exitcase_after_return` | Unreachable :EXITCASE after a branch-level :RETURN | hint | tool | active | [diag.exitcase_after_return](../../catalog/diagnostics/exitcase_after_return.md) |
 | `exitcase_last_in_branch` | EXITCASE not the last statement directly in its branch | error | authoritative | active | [diag.exitcase_last_in_branch](../../catalog/diagnostics/exitcase_last_in_branch.md) |
 | `exitfor_in_finally` | :EXITFOR inside a :FINALLY block | error | authoritative | active | [diag.exitfor_in_finally](../../catalog/diagnostics/exitfor_in_finally.md) |
@@ -71,6 +75,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `for_numeric_values` | :FOR loop parts must be numeric | warning | authoritative | active | [diag.for_numeric_values](../../catalog/diagnostics/for_numeric_values.md) |
 | `format_arg_not_array` | sFmt:Format called with a scalar instead of the values array | warning | authoritative | active | [diag.format_arg_not_array](../../catalog/diagnostics/format_arg_not_array.md) |
 | `global_assignment` | Assignment to a global variable | warning | tool | active | [diag.global_assignment](../../catalog/diagnostics/global_assignment.md) |
+| `glued_logical_operator` | .AND./.OR./.NOT. glued to the name or number before it | error | tool | active | [diag.glued_logical_operator](../../catalog/diagnostics/glued_logical_operator.md) |
 | `hungarian_notation` | Missing Hungarian notation prefix | warning | style_only | active | [diag.hungarian_notation](../../catalog/diagnostics/hungarian_notation.md) |
 | `hungarian_type_mismatch` | Hungarian prefix disagrees with the assigned expression's type | warning | style_only | active | [diag.hungarian_type_mismatch](../../catalog/diagnostics/hungarian_type_mismatch.md) |
 | `identifier_too_long` | Identifier exceeds style-guide length limit | info | style_only | active | [diag.identifier_too_long](../../catalog/diagnostics/identifier_too_long.md) |
@@ -101,9 +106,10 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `mismatched_block_end` | Block end keyword does not match the open block | error | tool | active | [diag.mismatched_block_end](../../catalog/diagnostics/mismatched_block_end.md) |
 | `mismatched_delimiter` | Closing delimiter does not match the open one | error | tool | active | [diag.mismatched_delimiter](../../catalog/diagnostics/mismatched_delimiter.md) |
 | `missing_otherwise` | BEGINCASE without an OTHERWISE clause | hint | advisory | active | [diag.missing_otherwise](../../catalog/diagnostics/missing_otherwise.md) |
+| `missing_semicolon` | Last statement of the file has no semicolon | error | tool | active | [diag.missing_semicolon](../../catalog/diagnostics/missing_semicolon.md) |
 | `mixed_error_handling_families` | Legacy :ERROR/:RESUME mixed with :TRY/:CATCH in one procedure | warning | style_only | active | [diag.mixed_error_handling_families](../../catalog/diagnostics/mixed_error_handling_families.md) |
 | `mixed_type_operator` | Mixed operand types in a '+' operation | warning | authoritative | active | [diag.mixed_type_operator](../../catalog/diagnostics/mixed_type_operator.md) |
-| `named_sql_param_unsupported` | Named SQL parameter used with a positional-only function | error | tool | active | [diag.named_sql_param_unsupported](../../catalog/diagnostics/named_sql_param_unsupported.md) |
+| `named_sql_param_unsupported` | Named SQL parameter used with an unsupported SQL function | error | tool | active | [diag.named_sql_param_unsupported](../../catalog/diagnostics/named_sql_param_unsupported.md) |
 | `negative_logic` | Negated IF condition with an ELSE branch | info | style_only | active | [diag.negative_logic](../../catalog/diagnostics/negative_logic.md) |
 | `nested_iif` | IIF call nested inside another IIF call | info | style_only | active | [diag.nested_iif](../../catalog/diagnostics/nested_iif.md) |
 | `nil_in_operations` | NIL literal in an arithmetic or string operation | warning | authoritative | active | [diag.nil_in_operations](../../catalog/diagnostics/nil_in_operations.md) |
@@ -157,6 +163,8 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `unicode_literal_prefix` | N'...' Unicode literal prefix in embedded SQL | info | style_only | active | [diag.unicode_literal_prefix](../../catalog/diagnostics/unicode_literal_prefix.md) |
 | `unjustified_collate` | COLLATE in embedded SQL without a justification comment | info | style_only | active | [diag.unjustified_collate](../../catalog/diagnostics/unjustified_collate.md) |
 | `unknown_keyword` | Unknown colon-prefixed keyword | warning | tool | active | [diag.unknown_keyword](../../catalog/diagnostics/unknown_keyword.md) |
+| `unknown_method` | Me or Base calls a method that is not there | error | tool | active | [diag.unknown_method](../../catalog/diagnostics/unknown_method.md) |
+| `unknown_procedure` | Call to a procedure the workspace does not have | warning | tool | active | [diag.unknown_procedure](../../catalog/diagnostics/unknown_procedure.md) |
 | `unknown_token` | Unknown token | error | tool | active | [diag.unknown_token](../../catalog/diagnostics/unknown_token.md) |
 | `unmatched_block_end` | Block-end keyword with no open block | error | tool | active | [diag.unmatched_block_end](../../catalog/diagnostics/unmatched_block_end.md) |
 | `unmatched_delimiter` | Closing delimiter with nothing open | error | tool | active | [diag.unmatched_delimiter](../../catalog/diagnostics/unmatched_delimiter.md) |

@@ -412,3 +412,22 @@ region Region
 		t.Errorf("name range = %+v, want the word region", r.NameRange)
 	}
 }
+
+// [spec feature.syntax_tree] — a keyword ending its line has its operand
+// on the next, as the compiler reads it: one statement, the procedure
+// named. A statement that starts with NIL, .T. or .F. has no keyword.
+func TestSyntaxTree_AKeywordsOperandOnTheNextLine(t *testing.T) {
+	assertShape(t, ":PROCEDURE\nTotal;\n:IF\nnA > 0;\n:RETURN\nnA;\n:ENDIF;\n:ENDPROC;\nNIL;\n.f.;\n", `
+procedure PROCEDURE Total
+  if IF
+    branch IF
+      statement RETURN
+statement
+statement
+`) // A dotted path is a name too: `:INHERIT⏎Lab.Base;` is one statement.
+	assertShape(t, ":CLASS Kid;\n:INHERIT\n\tLab.Base;\n:INCLUDE\nLab.S;\n", `
+statement CLASS
+statement INHERIT
+statement INCLUDE
+`)
+}

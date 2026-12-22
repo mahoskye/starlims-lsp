@@ -79,7 +79,20 @@ history:
       `--validate` called a correct SQL data source invalid, because the
       mark hid its `:PARAMETERS` header, and `--format` put two blank lines
       after the mark, so `--check` failed a formatted script.
-issues: []
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A file whose lines end with CR alone is read as lines (A21).
+      `--validate` named every problem on line 1, and `--format` wrote the
+      file out as one line with a comment joined to the statement before
+      it. Found by an independent checker with `--format`; no editor that
+      writes such files was seen.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      `--indent-size` takes 1 to 8 and `--max-line-length` 0 to 200, the
+      ranges CONFIGURATION.md gives the settings (A18); `--indent-size 9`
+      and `--max-line-length 201` were taken.
 ---
 
 ## Behavior
@@ -342,9 +355,10 @@ baseline whenever any of the three rules changes.
 - A15: Given `--ds` and a file argument without a data-source extension, when the file is validated, then it is classified as a data-source document exactly as a `.ds` file would be — `--ds` applies to every input in the run, not only stdin.
 - A16: Given a dash-prefixed first argument that is not a mode, `--help`/`-h`, `--version`/`-v`, `--stdio`, or `--clientProcessId[=<pid>]` (for example `--valdiate`, or `--strict` without `--validate`), when the binary starts, then it exits 2 with an error on stderr naming the argument and writes nothing to stdout — it never starts the language server; given no arguments, `--stdio`, or `--clientProcessId`, the language server starts.
 - A17: Given `--format` input that is not UTF-8 (an invalid byte sequence, or a NUL byte), from a file or stdin and in any mode, when the run completes, then that input is left untouched and nothing is written to stdout for it, an error naming it is on stderr, the other inputs are still processed, and the exit code is 1.
-- A18: Given `--indent-size` or `--max-line-length` with a value that is not entirely an integer (`4abc`, `4.9`, `90px`), when `--format` starts, then it exits 2 naming the flag.
+- A18: Given `--indent-size` or `--max-line-length` with a value that is not entirely an integer (`4abc`, `4.9`, `90px`), or is outside the setting's range (`--indent-size` 1 to 8, `--max-line-length` 0 to 200), when `--format` starts, then it exits 2 naming the flag.
 - A19: Given `--format` writing to stdout, from files or `--stdin`, when the output cannot be written (a full disk), then it reports the error on stderr and exits 1.
 - A20: Given a file that starts with a UTF-8 byte-order mark, when `--validate` runs on it, then the exit code and the diagnostics are those of the same file without the mark, for a script and for a data source in each documented order; when `--format` runs on it, then the output is the mark followed by the output for the file without it, and `--check` gives the same exit code for both.
+- A21: Given a file whose lines end with CR alone, when `--validate` runs on it, then every diagnostic has the line and column it has in the same file with LF line ends; when `--format` runs on it, then the output is that of the same file with LF line ends, and a CR inside a string or a `:REGION` body stays as written; a SQL data source of such lines passes through `--format` unchanged and validates as the same file with LF.
 
 ## Rationale
 

@@ -110,3 +110,16 @@ n := ExecFunction(Utils.Helper, {1});
 		t.Errorf("want only execfunction_missing_quotes, got %v", counts)
 	}
 }
+
+// [spec diag.code_block_structure] A line break between the pipes is white
+// space too: the SSL runner refuses `{|` then `| 1}` on the next line.
+func TestCodeBlockStructure_LineBreakBetweenPipes(t *testing.T) {
+	text := ":PROCEDURE Demo;\n:DECLARE fnGet;\nfnGet := {|\n| 42};\n:ENDPROC;\n"
+	found := false
+	for _, d := range GetDiagnostics(text, DefaultDiagnosticOptions()) {
+		found = found || d.Code == CodeCodeBlockStructure
+	}
+	if !found {
+		t.Error("expected code_block_structure for a line break between the pipes")
+	}
+}

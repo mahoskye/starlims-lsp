@@ -9,6 +9,7 @@ config: []
 tests:
   - internal/providers/lexical_tokens_test.go
   - internal/server/custom_requests_test.go
+  - internal/server/lexical_tree_agree_test.go
 history:
   - date: 2026-11-25
     ref: "issue #375"
@@ -19,6 +20,30 @@ history:
       outside its comments). The issue asked for `comment`, `string` and
       `keyword` semantic tokens; those would colour over the client's
       grammar, so the lexer answers through a request of its own (D21).
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A token with no end runs to the end of the text, final line breaks
+      included (A14, and A8 as it was written). The range was cut back
+      before the line breaks a token ends in, so an unended comment or
+      string stopped short of where `ssl/syntaxTree` ends the same node, and
+      a `:REGION` body stopped before the line break ahead of `:ENDREGION`.
+      What is typed at the end of the text belongs to the unended token; the
+      two requests now say so alike.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A bracket after an array literal's `}` is a subscript (A6):
+      `{"a", "b"}[n]`, which the SSL runner runs, was read as the bracket
+      string `[n]` and reported as an unexpected token.
+  - date: 2026-12-21
+    ref: "feature-assurance review"
+    note: >-
+      Aligned A12 with feature.semantic_tokens (commit 939e220f): a resolved
+      dispatch target inside a codeBlock literal is allowed as a function
+      semantic token, just like one inside a string. Aligned A14 with
+      lexical_tree_agree_test.go and STARLIMS GetRegion(): an ended :REGION
+      body ends at :ENDREGION, keeping leading indentation on that line.
 issues: []
 ---
 
@@ -37,7 +62,11 @@ not opened has no tokens: the result is `null`. Positions are UTF-16, like
 every position this server sends.
 
 Each token has a `kind` and a `range`. The tokens lie in document order and
-do not overlap. A range may span lines: a token is reported whole.
+do not overlap. A range may span lines: a token is reported whole, the line
+breaks it ends in included. A comment, a string or a code block with no end
+therefore ends where the text ends, after its last line break, and a
+`:REGION` body ends at its `:ENDREGION`. These are the ends
+`ssl/syntaxTree` gives the same spans (feature.syntax_tree).
 
 | Kind | What it is |
 |------|------------|
@@ -89,14 +118,15 @@ raise it: a client ignores the kinds it does not know.
 - A3: Given a comment, a statement with a string, and a comment whose text holds `*/`, when tokens are built, then each comment runs to its own `;` and the string between them is a `string`: the `*/` ends nothing.
 - A4: Given a string that ends in a backslash before its closing quote, followed by a comment, when tokens are built, then the string ends at that quote and the comment is a `comment`.
 - A5: Given a statement of two strings with a comment on a line between them, when tokens are built, then there are two `string` tokens and one `comment` token.
-- A6: Given strings in double quotes, single quotes and brackets, each holding the other kinds of quote, an empty string and a subscript `aRows[1]`, when tokens are built, then each string is one `string` token with its quotes and the subscript has none.
+- A6: Given strings in double quotes, single quotes and brackets, each holding the other kinds of quote, an empty string, a subscript `aRows[1]` and a subscripted array literal `{"a", "b"}[n]`, when tokens are built, then each string is one `string` token with its quotes and the subscripts have none.
 - A7: Given colon keywords in any case, a `:FOR` header with `:TO` and `:STEP`, a member named like a keyword, a member chain continued on a line of its own, and `NIL`, `.T.`, `.F.` and the logical operators, when tokens are built, then exactly the colon keywords are `keyword` tokens, each covering its colon and word; a colon word in keyword position that the language does not have is one too.
 - A8: Given a comment and a string that span lines, when tokens are built, then each is one token whose range spans those lines; a comment or a string that is never ended runs to the end of the document's text.
 - A9: Given a `:REGION` body holding a `/*` and a quote, and a code-block literal holding a string, when tokens are built, then the body is one `text` token, the literal one `codeBlock` token, and nothing inside either is reported.
 - A10: Given a plain SQL data source, when tokens are built, then there are none; given a `:PARAMETERS` header above an SQL body, only the header has tokens; given an SSL data source, it has them throughout; and the same text in a script is read as SSL.
 - A11: Given any SSL fixture in the repository or a fuzzed input, when tokens are built, then they lie in document order without overlap, each non-empty, inside the document and of a listed kind, and every comment and string the lexer read is reported exactly once.
-- A12: Given any SSL fixture in the repository, when lexical and semantic tokens are built for it, then no semantic token overlaps a `comment`, `keyword`, `text` or `codeBlock` token, and one that overlaps a `string` is a dispatch target lying inside it.
+- A12: Given any SSL fixture in the repository, when lexical and semantic tokens are built for it, then no semantic token overlaps a `comment`, `keyword` or `text` token, and one that overlaps a `string` or `codeBlock` is a dispatch target lying inside it.
 - A13: Given params that are not a JSON object of this shape, when the client sends `ssl/lexicalTokens`, then the request fails with an error.
+- A14: Given a comment with no `;`, a string with no closing quote (`"`, `'` or `[`), a code block with no `}` or a `:REGION` body with no `:ENDREGION`, followed by nothing, one line break or several, LF or CR LF, when tokens are built, then the token ends at the end of the text, where the syntax tree ends the node that holds it; an ended `:REGION` body ends at `:ENDREGION`; an ended comment or string ends after its `;` or its quote.
 
 ## Rationale
 

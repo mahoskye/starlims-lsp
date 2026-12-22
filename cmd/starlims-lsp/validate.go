@@ -143,11 +143,6 @@ func parseValidateArgs(args []string) (validateArgs, error) {
 	return out, nil
 }
 
-// runValidate handles the --validate CLI mode.
-func runValidate(args []string) {
-	os.Exit(validateMain(args, os.Stdin, os.Stdout, os.Stderr))
-}
-
 // validateMain runs one --validate invocation against the given streams
 // and returns the process exit code. It validates stdin content and/or
 // SSL files and writes a single JSON array of per-input results.
@@ -360,7 +355,9 @@ func validateContent(name string, content string, flags validateFlags) Diagnosti
 	// SQL .ds content gets no SSL diagnostics, and the hybrid
 	// directives-then-SQL shape keeps diagnostics on its header only —
 	// identical to the editor path in validateDocument.
-	diagnostics := providers.GetDiagnostics(content, diagnosticOptions(flags))
+	// A line that ends with CR alone is a line: its problems are named
+	// by the line an editor shows them on (feature.cli_contract A21).
+	diagnostics := providers.GetDiagnostics(providers.LineEndsAsLF(content), diagnosticOptions(flags))
 
 	// Convert to output format
 	details := make([]DiagnosticDetail, 0, len(diagnostics))

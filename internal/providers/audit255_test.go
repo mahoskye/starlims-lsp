@@ -106,8 +106,9 @@ func TestAudit255_StrayBlockKeyword(t *testing.T) {
 
 	// An :IF opened outside the procedure does not contain an :ELSE in it;
 	// one crossed by an unclosed inner block is the recovery's to report.
-	if got := codeCounts(GetDiagnostics(":IF .T.;\n:PROCEDURE A;\n:ELSE;\n:ENDPROC;\n:ENDIF;", DefaultDiagnosticOptions()))[CodeStrayBlockKeyword]; got != 1 {
-		t.Errorf("procedure boundary: want 1 stray_block_keyword, got %d", got)
+	if got := codeCounts(GetDiagnostics(":IF .T.;\n:PROCEDURE A;\n:ELSE;\n:ENDPROC;\n:ENDIF;", DefaultDiagnosticOptions()))[CodeStrayBlockKeyword]; got != 2 {
+		// The :PROCEDURE inside the :IF is one too (procedures do not nest).
+		t.Errorf("procedure boundary: want 2 stray_block_keyword, got %d", got)
 	}
 	if got := codeCounts(GetDiagnostics(":DECLARE n;\n:IF n;\n:WHILE n;\n:ELSE;\n:ENDIF;", DefaultDiagnosticOptions()))[CodeStrayBlockKeyword]; got != 0 {
 		t.Errorf("crossed block: want 0 stray_block_keyword, got %d", got)

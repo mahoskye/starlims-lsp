@@ -23,6 +23,19 @@ history:
       ?name? markers do not work there; the style guide's
       datasource_sql_at_name_placeholders rule is authoritative/error.
       Zero findings on the production corpus.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-seventh pass (C14): a `?name?` on a builder directive's
+      line after the SQL was reported as a marker of the SQL: the
+      builder lifts the directive (RunDS gave [[3]]), or leaves it,
+      which builder_directive_left_in_sql reports, the one finding.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): with no :PARAMETERS header, a
+      `?name?` in a left directive (`:DSN := ?nA?;`) was still
+      reported beside builder_directive_left_in_sql.
 issues: []
 ---
 

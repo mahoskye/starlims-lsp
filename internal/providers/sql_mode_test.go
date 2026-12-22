@@ -3,6 +3,7 @@ package providers
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A data-source document that is plain SQL produces zero diagnostics —
@@ -618,7 +619,7 @@ func TestGetDiagnostics_CommentedOutDirectiveIsNotSSLMarker(t *testing.T) {
 
 	// Mid-line `--` does not hide a genuine SSL marker on the same line.
 	ssl := ":PARAMETERS nCount;\n:DECLARE nTotal;\nnTotal := nCount - -1;\n:RETURN nTotal;\n"
-	if !hasStrongSSLMarker(ssl) {
+	if !hasStrongSSLMarker(ssl, false) {
 		t.Error("SSL body with mid-line dashes should keep its strong marker")
 	}
 }
@@ -781,5 +782,129 @@ func TestSQLModeDetection_MarkerPositionAndEdges(t *testing.T) {
 				t.Errorf("classified as %s, want %s", mode[got], mode[tc.wantSQL])
 			}
 		})
+	}
+}
+
+// A comment is taken out of a SQL data source before anything else is
+// read, so a `/* ... */` comment may stand anywhere in the header: on its
+// own lines between the statements, after a statement on its line, or
+// inside the :PARAMETERS list. The header still splits, no diagnostic
+// fires, and the parameters are the ones declared.
+// [spec feature.diagnostics_pipeline/A38]
+func TestGetDiagnostics_BlockCommentsInDataSourceHeader(t *testing.T) {
+	opts := DefaultDiagnosticOptions()
+	opts.IsDataSourceFile = true
+	opts.IncludeInfoDiagnostics = true
+
+	const params = ":PARAMETERS sDay := \"\", sLab := \"A\";"
+	const sql = "SELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n"
+	cases := map[string]struct {
+		text string
+		line int // 1-based line of :PARAMETERS
+		end  int // lines in the header, when the statement runs over lines
+	}{
+		"between the statements":    {":DSN := LIMS;\n/* the parameters */\n" + params + "\n" + sql, 3, 0},
+		"over several lines":        {":DSN := LIMS;\n/* the parameters,\n   two of them */\n" + params + "\n" + sql, 4, 0},
+		"after a directive":         {":DSN := LIMS; /* database connection */\n:NULLASBLANK := true; /* blanks */\n" + params + "\n" + sql, 3, 0},
+		"after the parameters":      {":DSN := LIMS;\n" + params + " /* the day and the lab */\n" + sql, 2, 0},
+		"inside the list":           {":DSN := LIMS;\n:PARAMETERS sDay := \"\", /* the day */ sLab := \"A\";\n" + sql, 2, 0},
+		"a directive commented out": {":DSN := LIMS;\n/* :NULLASBLANK := false; */\n" + params + "\n" + sql, 3, 0},
+		"with a semicolon in it":    {":DSN := LIMS;\n/* day; lab */\n" + params + "\n" + sql, 3, 0},
+		"written the SSL way":       {":DSN := LIMS;\n/* the parameters;\n" + params + "\n" + sql, 3, 0},
+		"after a line comment":      {":DSN := LIMS;\n-- note\n/* the parameters */\n\n" + params + "\n" + sql, 5, 0},
+		// Found by the independent checker of the mend.
+		"before the parameters on their line": {":DSN := LIMS;\n/* both */ " + params + "\n" + sql, 2, 0},
+		"closing on the parameters' line":     {":DSN := LIMS;\n/* both,\n   needed */ " + params + "\n" + sql, 3, 0},
+		"closing on a directive's line":       {":DSN := LIMS; /* the\n database */ :NULLASBLANK := true;\n" + params + "\n" + sql, 3, 0},
+		"two comments on a line":              {":DSN := LIMS;\n/* one */ /* two */\n" + params + "\n" + sql, 3, 0},
+		"a block and a line comment":          {":DSN := LIMS;\n/* one */ -- two\n" + params + "\n" + sql, 3, 0},
+		"second statement on its line":        {":DSN := LIMS; :PARAMETERS sDay := \"\", /* the day */ sLab := \"A\";\n" + sql, 1, 0},
+		"a line comment inside the list":      {":DSN := LIMS;\n:PARAMETERS sDay := \"\", -- the day\n\tsLab := \"A\";\n" + sql, 2, 3},
+		"a block over lines inside the list":  {":DSN := LIMS;\n:PARAMETERS sDay := \"\", /* the day\n   and the lab */\n\tsLab := \"A\";\n" + sql, 2, 4},
+		// Found by the second independent checker.
+		"a comment, then one over lines, then the statement": {":DSN := LIMS;\n/* one */ /* two\n   lines */ " + params + "\n" + sql, 3, 0},
+		"the same, the statement on the next line":           {":DSN := LIMS;\n/* one */ /* two\n   lines */\n" + params + "\n" + sql, 4, 0},
+		"two comments over lines, back to back":              {":DSN := LIMS;\n/* one\n   more */ /* two\n   lines */\n" + params + "\n" + sql, 5, 0},
+		"after a directive, one closed and one over lines":   {":DSN := LIMS; /* one */ /* two\n   lines */\n" + params + "\n" + sql, 3, 0},
+		"at the top, on the statement's line":                {"/* Prüfgröße */ :DSN := LIMS;\n" + params + "\n" + sql, 2, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if diags := GetDiagnostics(tc.text, opts); len(diags) != 0 {
+				t.Errorf("want no diagnostics, got %+v", diags)
+			}
+			names, line, sqlMode := DataSourceEntryParameters(tc.text)
+			if !sqlMode || line != tc.line || len(names) != 2 || names[0] != "sDay" || names[1] != "sLab" {
+				t.Errorf("parameters = %v at line %d (SQL mode %v), want [sDay sLab] at line %d", names, line, sqlMode, tc.line)
+			}
+			header, body := SplitDataSourceHeader(tc.text)
+			end := tc.end
+			if end == 0 {
+				end = tc.line
+			}
+			if len(header)+len(body) != len(tc.text) || strings.Count(header, "\n") != end {
+				t.Errorf("the header should end with the :PARAMETERS line and keep every position: %q", header)
+			}
+		})
+	}
+
+	// A placeholder that is not declared is still reported below such a
+	// header, and a stray `;` in the body too.
+	undeclared := ":DSN := LIMS;\n/* the parameters */\n:PARAMETERS sDay := \"\";\nSELECT sample_id FROM samples WHERE due = @sDay AND lab = @sLab\n"
+	if got := diagsWithCode(GetDiagnostics(undeclared, opts), CodeDatasourceUndeclaredPlaceholder); len(got) != 1 {
+		t.Errorf("want one undeclared placeholder, got %+v", got)
+	}
+
+	// Every position after a comment is kept, whatever the comment holds:
+	// a character of two bytes, of three, and one outside the basic plane.
+	// The finding is on the name, counted in characters, and the keyword
+	// fix writes the keyword where it stands.
+	for _, note := range []string{"day", "Größe", "日本", "\U0001F600"} {
+		lead := ":PARAMETERS sDay := \"\", /* " + note + " */ "
+		got := diagsWithCode(GetDiagnostics(":DSN := LIMS;\n"+lead+"sLab;\n"+sql, opts), CodeDatasourceDefaultRequired)
+		want := utf8.RuneCountInString(lead)
+		if len(got) != 1 || got[0].Range.Start.Line != 1 || got[0].Range.Start.Character != want || got[0].Range.End.Character != want+4 {
+			t.Errorf("comment %q inside the list: want the finding on sLab at character %d, got %+v", note, want, got)
+		}
+		for name, before := range map[string]string{
+			"at the top":        "/* " + note + " */ ",
+			"after a directive": ":DSN := LIMS; /* " + note + " */ ",
+		} {
+			text := before + ":parameters sDay := \"\", sLab := \"A\";\n" + sql
+			got := diagsWithCode(GetDiagnostics(text, opts), CodeKeywordUppercase)
+			want := utf8.RuneCountInString(before)
+			if len(got) != 1 || got[0].Range.Start.Character != want || got[0].Range.End.Character != want+len(":parameters") {
+				t.Errorf("comment %q %s: want the keyword at character %d, got %+v", note, name, want, got)
+			}
+		}
+	}
+	// A comment that closes on the statement's line, begun on an earlier
+	// one, is made white space of the same width.
+	for _, note := range []string{"day", "Größe", "日本", "\U0001F600", "\U0001F600\U0001F600 ö"} {
+		tail := " " + note + " */ "
+		text := ":DSN := LIMS;\n/* the\n" + tail + ":parameters sDay := \"\", sLab := \"A\";\n" + sql
+		got := diagsWithCode(GetDiagnostics(text, opts), CodeKeywordUppercase)
+		if want := utf8.RuneCountInString(tail); len(got) != 1 || got[0].Range.Start.Line != 2 || got[0].Range.Start.Character != want {
+			t.Errorf("comment closing %q before the statement: want the keyword at 2:%d, got %+v", note, want, got)
+		}
+	}
+	// Above the statement's line, a comment keeps the line's own columns
+	// whatever it holds.
+	above := ":DSN := LIMS;\n-- Prüfung \U0001F600\n/* Größe \U0001F600 */\n:parameters sDay := \"\", sLab := \"A\";\n" + sql
+	if got := diagsWithCode(GetDiagnostics(above, opts), CodeKeywordUppercase); len(got) != 1 || got[0].Range.Start.Line != 3 || got[0].Range.Start.Character != 0 {
+		t.Errorf("comments above the statement: want the keyword at 3:0, got %+v", got)
+	}
+
+	// A comment followed by SQL, not by a header statement, stays with
+	// the body.
+	_, body := SplitDataSourceHeader(":DSN := LIMS;\n/* the query */\nSELECT 1 FROM DUAL\n")
+	if !strings.HasPrefix(body, "/* the query */") {
+		t.Errorf("a comment before the SQL should stay with the body, body = %q", body)
+	}
+
+	// A `;` inside a default's string does not end the statement.
+	split := ":PARAMETERS sText := \"a;b\",\n\tsLab := \"A\";\nSELECT 1 FROM t WHERE a = @sText AND b = @sLab\n"
+	if names, _, _ := DataSourceEntryParameters(split); len(names) != 2 {
+		t.Errorf("a statement over two lines with `;` in a string: parameters = %v", names)
 	}
 }

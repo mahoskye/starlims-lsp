@@ -10,6 +10,7 @@ config:
   - ssl.format.indentSize
 tests:
   - internal/providers/formatting_test.go
+  - internal/providers/formatting_qa036_test.go
 history:
   - date: 2026-01-10
     ref: "v0.1.0 initial release"
@@ -99,6 +100,15 @@ history:
       that was never closed used to stay open past the ';', so every later
       line of the file was laid out as its continuation and pushed in
       under it.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A bracket opened on the last line of a string that spans lines
+      aligns with its first item on that line, as it does after a
+      one-line string. The item's column was counted over the whole
+      string, lines above included: a short string left the arguments
+      some forty columns too far right, and a longer one passed the
+      alignment cap, so they were indented one level instead.
 issues: ["#36", "#86", "#101", "#326"]
 ---
 
@@ -140,6 +150,15 @@ up to the item's column:
 :RETURN {sSampleNo, sMatrix, sSite,
          sRemarks};
 ```
+
+The column is the one the item has on its own line. After a string that
+spans lines the bracket stands on the string's last line, and that line
+is written as the source has it: the continuation lines take that line's
+own indentation, then spaces up to the item. Whether the bracket aligns or
+hangs is decided from that line too, so the lines of the string above it
+do not count toward the alignment cap. A bracket that hangs there, and a
+closing delimiter that leads a line, still take the indentation of the
+line the statement began on.
 
 A bracket that ends its line hangs: its items sit one level past the line
 the bracket opened on, so nested hanging brackets step in one level each.
@@ -289,6 +308,39 @@ nSum := 10;
 	:ENDIF;
 
 	:RETURN nSum;
+:ENDPROC;
+```
+
+After a string that spans lines a bracket aligns with its first item on
+the string's last line:
+
+### Before
+
+```ssl
+:PROCEDURE Build;
+:PARAMETERS bAll;
+:DECLARE sText;
+sText := "Orders
+of the week" + IIf(bAll,
+"",
+" (open ones only)");
+:RETURN sText;
+:ENDPROC;
+```
+
+### After
+
+```ssl
+:PROCEDURE Build;
+	:PARAMETERS bAll;
+	:DECLARE sText;
+
+	sText := "Orders
+of the week" + IIf(bAll,
+                   "",
+                   " (open ones only)");
+
+	:RETURN sText;
 :ENDPROC;
 ```
 

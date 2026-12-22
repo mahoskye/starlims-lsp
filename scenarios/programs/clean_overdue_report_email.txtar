@@ -149,7 +149,13 @@ aGroups := LSelect1("SELECT DISTINCT LabGroup FROM LabTests WHERE Status = ?",,
 	:DECLARE dCutoff, sSQL;
 
 	dCutoff := DateAdd(Today(), -nGraceDays, "dd");
-	sSQL := "SELECT TestId, SampleId, DueDate FROM LabTests WHERE LabGroup = ? AND Status = ? AND DueDate < ?";
+	sSQL := "
+	    SELECT TestId, SampleId, DueDate
+	    FROM LabTests
+	    WHERE LabGroup = ?
+	      AND Status = ?
+	      AND DueDate < ?
+	";
 
 	:RETURN LSelect1(sSQL,, {sGroup, "PENDING", dCutoff});
 :ENDPROC;

@@ -130,7 +130,8 @@ func TestParseExpression_UnknownDegradation(t *testing.T) {
 func TestParseExpression_StopsAtKeywordsAndAssignment(t *testing.T) {
 	// An expression parse must halt at statement keywords so statement
 	// scanners can resume there.
-	tokens := lexer.NewLexer(`i :TO 10`).Tokenize()
+	// (On the value's line, outside a :FOR head, `i :TO` is a member.)
+	tokens := lexer.NewLexer("i\n:TO 10").Tokenize()
 	e, next := ParseExpression(tokens, 0)
 	if e.String() != "i" {
 		t.Fatalf("expected bare identifier, got %s", e)

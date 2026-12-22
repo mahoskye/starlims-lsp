@@ -17,6 +17,9 @@ spec_options:
 tests:
   - internal/providers/sql_formatter_test.go
   - internal/providers/sql_formatter_preservation_test.go
+  - internal/providers/sql_detection_shape_test.go
+  - internal/providers/sql_name_casing_test.go
+  - internal/providers/formatting_sql_variable_test.go
 history:
   - date: 2025-11-19
     ref: "vs-code-ssl-formatter v1.1.0, issues #8/#28"
@@ -198,6 +201,48 @@ history:
       and of 38 short ones written over two lines, 20. The examples below
       run with `ssl.format.sql.detectSQLStrings` on, so they still pin
       what detection does when it is asked for.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Three changes. With detection on, a string no SQL function takes
+      must read as a statement from its first word to its last
+      (feature.formatting A20): of 111 everyday messages that start with a
+      SQL verb, written for the test on one line and over two, 48 of the
+      222 forms were rewritten before (4 on one line, 44 over two) and
+      none is now; 60 queries are still found in both forms, and laid out
+      as they are in a SQL function. By default
+      a query held in a variable is followed to the SQL function that
+      runs it (feature.formatting A21): `sSQL := "select ...";` then
+      `SQLExecute(sSQL)` was left on one line. And a column, alias or
+      table spelled like a SQL word is a name: `select Count, Year, Level`
+      came back as `SELECT COUNT, YEAR, LEVEL` under `identifierCase:
+      preserve`, and `update summary set Level = 2` was not taken for SQL
+      at all.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The `expanded` style puts each column of a SELECT with several on
+      its own line, one level in, as CONFIGURATION.md 4.2 shows it; it
+      laid them out on the SELECT line as `canonicalCompact` does. A
+      subquery's own columns stay on its SELECT line. Found by an
+      independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A string before `+` whose last line is a `--` comment keeps its
+      closing quote on that line, though it ends in whitespace: the line
+      break ended the comment, and the SQL joined after it, which the
+      comment hid, ran (the SSL runner: 4 before the format, 0 after).
+      Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A string passed to a like-named method of an object
+      (`oLog:SQLExecute("…")`, `o:LSearch(…)`) is the object's own
+      argument and is left as written when detection is off; it was laid
+      out as a query (the SSL runner: Len 83 before, 107 after). A
+      variable a name built from pieces may read (`GetByName("s" +
+      "SQL")`) keeps its string. Raised by an independent checker.
 issues: ["#81", "#82", "#327"]
 ---
 
@@ -213,10 +258,11 @@ authoritative S-rules; layout fixes cite that document, not this entry.
 String literals are literal text and are never reformatted — with one
 deliberate exception: a string whose content is detected as a SQL statement
 is formatted by the SQL engine when `ssl.format.sql.enabled` is on
-(default). By default only a string inside a known SQL function call
-(SQLExecute, LSearch, RunSQL, …) is considered: there the code says it is
-SQL. With `ssl.format.sql.detectSQLStrings` on, detection applies to any
-string literal, and a message with the shape of a query can then be
+(default). By default only a string the code says is SQL is considered:
+one inside a known SQL function call (SQLExecute, LSearch, RunSQL, …), and
+one held in a variable that is used for nothing else than such a call
+(below). With `ssl.format.sql.detectSQLStrings` on, detection applies to
+any string literal, and a message with the shape of a query can then be
 taken for one. Within the exception:
 
 - Single-line SQL that fits within `ssl.format.maxLineLength` on its
@@ -226,7 +272,8 @@ taken for one. Within the exception:
   containing newlines, is reflowed to the configured
   `ssl.format.sql.style` / `ssl.format.sql.keywordCase` /
   `ssl.format.sql.identifierCase` (defaults: canonicalCompact, upper,
-  preserve). A rewrite ALWAYS takes the rule-F multi-line form — a
+  preserve). Under `expanded`, each column of a top-level SELECT that
+  lists several goes on its own line, one level in. A rewrite ALWAYS takes the rule-F multi-line form — a
   changed string is never emitted as a padded single line (issue #219
   decision: the string's runtime value changes only when real relayout
   happens). The opening quote stays on the assignment line
@@ -248,8 +295,10 @@ taken for one. Within the exception:
   `-` (which trims trailing spaces), or the SQL stops inside a name (its
   last character is `_`, `.` or `@`). A line break there would become part
   of the statement and split `log_` from the year in
-  `"... FROM log_" + sYear`. A string before `+` that ends in whitespace
-  takes the normal closing line.
+  `"... FROM log_" + sYear`. So does a string before `+` whose last line
+  is a `--` comment, which hides what is joined after it: a line break
+  would end the comment and run that text. Any other string before `+`
+  that ends in whitespace takes the normal closing line.
 - Layout only adds or removes space between tokens; it never joins two or
   splits one. These are single tokens, kept as written: names holding `#`,
   `$` or `@` (`#tmp`, `@x`, `v$x`, `$to_char(`); bracketed names, interior
@@ -262,6 +311,71 @@ taken for one. Within the exception:
   can: after a `.` (`t.Key`, `doc.modify(...)`; the pseudo-columns
   `NEXTVAL` and `CURRVAL` excepted), before one, or as an alias after AS
   (`AS Level`). A type in `CAST(x AS DATE)` is still a keyword.
+- Nor does it apply to a word of the keyword or function list that is
+  used as a name. Such a word is an identifier: it follows
+  `ssl.format.sql.identifierCase`, which by default keeps the casing it
+  was written in (`SELECT Count, Year, Level`, `SET Key = ?sKey?`,
+  `GROUP BY Year`). SQL is not parsed, so the use is read from where the
+  word stands, and a word whose place does not show a name stays what the
+  list says it is:
+  - A function name is a name when it is not called, that is, when no `(`
+    follows it (`Count`, `Year`, `Max`, `Format`). The functions written
+    without brackets stay functions (`SYSDATE`, `SYSTIMESTAMP`,
+    `CURRENT_DATE`, `CURRENT_TIME`, `ROWNUM`, `ROWID`), and so do
+    `CONNECT_BY_ROOT` and the `DENSE_RANK` of `KEEP (DENSE_RANK FIRST …)`.
+    A date part stays a keyword after `INTERVAL '1'` and beside `TO`
+    (`INTERVAL '1' YEAR`, `YEAR TO MONTH`).
+  - Of the keywords, these are also everyday names: KEY, DATE, LEVEL,
+    NUMBER, FIRST, LAST, NEXT, START, ROW, ROWS, RANGE, LIMIT, OFFSET,
+    PERCENT, SEQUENCE, PARTITION, INTERVAL and PRIOR. One of them is a name
+    when it is a whole operand (it follows `,`, `(`, an operator or a
+    keyword an operand follows, such as SELECT, WHERE, AND, ON, BY, SET;
+    and what comes after it ends an operand: `,`, `)`, an operator, the
+    end, or a keyword such as FROM, AS, AND, IS, IN, ASC); when it is a
+    table (it follows FROM, JOIN, INTO or UPDATE); or when it is an alias
+    written without AS before a `,` or FROM (`MAX(lvl) Level,`), except
+    in a statement that defines types (CREATE, ALTER, DECLARE), where
+    `d DATE,` is a column and its type. Every other keyword is a keyword
+    wherever it stands: the words that carry a statement's structure
+    (SELECT, FROM, JOIN, CASE, END …) are no column's name in practice,
+    and layout depends on them.
+  - The first argument of a function that takes a date part or a type is
+    a keyword: `DATEADD(DAY, 1, d)`, `DATEDIFF(MONTH, a, b)`,
+    `CONVERT(DATE, d)`. LEVEL is the pseudo-column, and a keyword, in a
+    statement that holds CONNECT. `ROWS` and `RANGE` directly after a `(`
+    and before BETWEEN open a window frame.
+  - A word followed by `(` is never read as a name, so a table in
+    `INSERT INTO Level (…)` is still cased as the keyword. So is a column
+    in a table definition (`Key INT`), and an alias without AS that is
+    not followed by `,` or FROM.
+
+  Detection reads the same keywords as names after FROM, INTO and SET,
+  so `UPDATE summary SET Level = 2` and `FROM Sequence s` are taken for
+  SQL; they used to be left as written.
+- A query held in a variable is followed to the SQL function that runs it
+  (feature.formatting A21). The string is formatted as the function's own
+  argument is, and only when the code leaves no doubt that it is nothing
+  but that query. All of this must hold, and the string is left alone
+  when any of it does not:
+  - the variable is declared with `:DECLARE` in the procedure (outside
+    any procedure: at the top of the script), and is neither a parameter
+    nor `:PUBLIC`;
+  - it is assigned once there, by a statement that is `name := "literal";`
+    and nothing more: no `+`, no `+=`, no second assignment;
+  - every other place the name stands in the procedure is as the whole
+    SQL argument (position 0) of a SQL function called by its name:
+    `SQLExecute(sSQL)`, `GetDataSet(sSQL, "orders")`. Passing it to any
+    other function, joining it to more text, testing it, returning it or
+    passing it to a method of that name (`oDb:SQLExecute(sSQL)`) each
+    make it more than a query;
+  - no other procedure in the file names it without declaring it itself,
+    and no other string, code block or `:REGION` body in the file holds
+    the name as a word (`?sSQL?`, `{|| sSQL}`), in case the variable is
+    read there.
+
+  Format Selection reads what the variable is used for from the whole
+  document, so a range on the assignment gives what Format Document
+  gives.
 - Strings not detected as SQL are byte-preserved regardless of settings.
   Detection is structural and rejects English prose even when it contains
   SQL trigger words: a run of three or more consecutive bare words, a
@@ -272,6 +386,40 @@ taken for one. Within the exception:
   (`Delete from cart?`), a `.` followed by an operator other than `*`
   (`Select item. - first`), and `{?` (SPARQL). A T-SQL temporary
   table (`#Work`, `##Shared`) is a table name like any other.
+- A string no SQL function takes must also read as a statement from its
+  first word to its last (feature.formatting A20). The checks above ask
+  whether a string starts like a statement; a sentence that starts with a
+  SQL verb often does ("Select Sample, Test, Result from the grid and
+  click Export"). The statement is read clause by clause at its top
+  level, the text inside brackets counting as one operand:
+  - `SELECT` list `FROM` tables, `INSERT INTO` table, `UPDATE` table `SET`
+    name `=` value, `DELETE FROM` table, `MERGE INTO` table `USING`,
+    `WITH` name `AS (…)`, `CREATE` / `ALTER` / `DROP` / `TRUNCATE` with
+    the kind of object and its name, `EXEC` / `CALL` name, `GRANT` /
+    `REVOKE` … `TO` / `FROM`. A `SELECT` with no `FROM` holds values,
+    calls and variables only (`SELECT 1`, `SELECT GETDATE()`), since a
+    plain word needs a table to come from.
+  - After the tables only clauses follow: a join with its `ON`, `WHERE`,
+    `GROUP BY`, `HAVING`, `ORDER BY`, a set operator with another
+    `SELECT`, and the like. `and` cannot follow a table.
+  - Every condition of a `WHERE`, `ON` or `HAVING` holds a comparison
+    (`=`, `<`, `LIKE`, `IN (…)`, `IS NULL`, `BETWEEN`, `EXISTS (…)`) or
+    is a call or a bracketed group by itself.
+  - Two plain words side by side are a name and its alias, and nothing
+    else: a third ends the reading.
+  - No name is an article or a possessive (the, this, that, these, those,
+    your, our, their, its, my). "Select one from the list" has every
+    clause a query needs, and only `the` says it is none.
+  - A string that ends in `.` is a sentence, unless more text is joined
+    on with `+` (`"… from dbo." + sTable`).
+
+  A statement may stop anywhere after its opening clause, because strings
+  are joined into statements at run time (`"… where custid = " + nCust`).
+  What a SQL function takes is not put to this test: there the code says
+  what it is. What still passes is a short message made of exactly the
+  words of a statement and none of the words above ("Select date from
+  calendar", "Insert into rack"). Detection stays a guess from the shape
+  of the text, which is why it is asked for and never assumed.
 - Within a known SQL function call, only the SQL argument (position 0) is
   ever a candidate — friendly names, LSearch default values, and parameter
   arrays are byte-preserved even when they look like SQL (issue #82).
@@ -502,6 +650,38 @@ sSql := "
     FROM samples
     WHERE sample_status = ?status?
     ORDER BY sample_id
+";
+```
+
+A message that starts with a SQL verb is no statement, on one line or
+over several:
+
+### Idempotent
+
+```ssl
+sMsg := "Delete from the list every sample that has been reported,
+then select the next batch from the queue and update the status";
+sAsk := "Select one from the list, or insert a new one into the rack";
+```
+
+A column spelled like a SQL word keeps its casing, and the same word
+called as a function is cased as a keyword:
+
+### Before
+
+```ssl
+sSql := "select Count, Year, count(*) as Total, year(LogDate) as LogYear from Summary where Level > 1 and Year = 2026 group by Count, Year, year(LogDate)";
+```
+
+### After
+
+```ssl
+sSql := "
+    SELECT Count, Year, COUNT(*) AS Total, YEAR(LogDate) AS LogYear
+    FROM Summary
+    WHERE Level > 1
+      AND Year = 2026
+    GROUP BY Count, Year, YEAR(LogDate)
 ";
 ```
 

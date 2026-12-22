@@ -1,0 +1,16 @@
+The `:PARAMETERS` list has no `;`. The data source cannot be built from
+it, and that is the one thing said (feature.diagnostics_pipeline A43,
+diag.missing_semicolon): the SQL below is not read as more of the list
+and gets its SQL checks only.
+-- input.ds --
+:PARAMETERS sDay := "", nLab := 1
+SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- format --
+:PARAMETERS sDay := "", nLab := 1
+SELECT order_id FROM orders
+WHERE order_day = @sDay AND lab_no = @nLab
+-- diagnostics --
+1:33-1:34 error missing_semicolon: Missing ';' - the header's last statement is not ended before the SQL, and the data source builder does not read it
+-- diagnostics [--strict --info] --
+1:33-1:34 error missing_semicolon: Missing ';' - the header's last statement is not ended before the SQL, and the data source builder does not read it

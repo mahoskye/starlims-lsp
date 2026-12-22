@@ -32,6 +32,27 @@ history:
       with nothing popped (`{a, b}});`); otherwise it is a crossed pair,
       mismatched_delimiter, and the opener is popped (`(1 + 2];`). Each of
       the first two used to produce two errors.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A code block whose braces never balance is reported on its `{`.
+      It was the known gap of this entry: the lexer reads such a block to
+      the end of the file, and `fn := {|q| q + 1;` with a whole script
+      after it validated clean. The lexer now marks the block, and its
+      reader has been string-aware since issue #255. It is the one
+      finding for that cause: the openers and block keywords whose
+      closers the block holds are not reported with it. The reader
+      takes a comment in a block as text too, so a brace in one neither
+      opens nor closes anything; `{|q| /* a { brace; q + 1}` would
+      otherwise have been called unclosed, and it runs.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A `;` inside an open bracket (`Max(a; 2)`, `{a; b}`) got no finding,
+      since the closer after it matched; the SSL runner refuses it ("Expected
+      ,, found ;"). A `;` now ends the brackets open in its statement, which
+      are reported, and the closers written after it for them are taken as
+      theirs, so one mistake is one finding. Raised by an independent checker.
 issues: []
 ---
 
@@ -42,14 +63,24 @@ per unclosed opener, with the range on the opener itself (where the fix
 belongs), not at end-of-file. Two paths emit it:
 
 - **End of file**: every opener still open when the file ends.
+- **A code block that never closes**: the `{` of a code-block literal
+  whose braces do not balance before the file ends. The lexer reads the
+  rest of the file as the block's body, so this is the only finding for
+  that text; the message says so. It is the only finding for the cause
+  too: an opener or a block keyword (`:PROCEDURE`, `:IF`) that stands
+  open before the block has its closer inside it and is not reported,
+  and `code_block_structure` does not judge a parameter list that is
+  still being typed. A brace in a string or in a comment (`/* ... ;`)
+  inside a block is text and does not count; a comment with no `;` is
+  not one. A comment that runs over the block's `}` to a `;` after it
+  does leave the block open, as it does in STARLIMS.
 - **Recovery**: when a closer does not match the innermost opener but does
   match one deeper in the stack, every opener above the match is reported
   and matching resumes at the match — so `Len(aV[1);` reports the `[`
   missing its `]` once, and the `(` pairs with its `)`. This mirrors the
   block scanner's recovery (`unclosed_block`).
 
-Gated by the `CheckUnmatchedParens` option, which defaults on and has no
-user-facing configuration key; per-rule severity/off is available through
+Always runs; per-rule severity/off is available through
 `ssl.diagnostics.rules`.
 
 It must NOT flag:
@@ -60,8 +91,10 @@ It must NOT flag:
   is `mismatched_delimiter`, and the opener it consumed is popped rather
   than reported again here;
 - code-block literals (`{|x| ...}`) — the lexer consumes a balanced code
-  block as a single token, so its braces never reach the matcher. Array
-  literals (`{1, 2}`) do lex as brace punctuation and are matched.
+  block as a single token, so its braces never reach the matcher; the
+  delimiters inside its body are matched on their own
+  (feature.diagnostics_pipeline A39). Array literals (`{1, 2}`) do lex as
+  brace punctuation and are matched.
 
 ## Examples
 
@@ -76,6 +109,14 @@ nResult := Len(("hello");
 ```ssl
 :DECLARE aV, n;
 n := Len(aV[1);
+```
+
+### Flags
+
+```ssl
+:DECLARE fnNext, nCount;
+fnNext := {|n| n + 1;
+nCount := 2;
 ```
 
 ### Does not flag
@@ -109,12 +150,3 @@ finding for `Len(("hello");` — the inner pair matches, only the leftover
 opener is reported. The recovery fence (issue #255) is the same principle
 from the other side: a missing inner closer used to be reported as a
 mismatch on the outer closer plus the outer opener left unclosed.
-
-## Known gaps
-
-A code-block literal whose braces never balance (`{|x| x + 1;`) is
-consumed by the lexer to end of file and reported by nothing, so the rest
-of the file goes unchecked. Making the lexer's code-block reader
-string-aware is in flight separately (the formatter audit, issue #255);
-marking an unterminated code block and reporting its `{` here is the
-follow-up once that lands.

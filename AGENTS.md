@@ -696,3 +696,11 @@ Important restrictions:
 18. **Skipped params: adjacent commas** — write `DoProc("P", {a,,c})`, not `DoProc("P", {a, , c})` (both compile; adjacent commas are the style rule)
 19. **Scientific notation needs decimal** — `7.0e2` not `7e2`
 20. **`:FINALLY` restrictions** — No `:RETURN`, `:EXITFOR`, `:EXITWHILE`, `:LOOP` inside `:FINALLY`
+
+---
+
+## Repository QA and Feature Assurance
+
+- **Normative specs live in [`catalog/`](catalog/README.md):** every LSP feature (`catalog/features/`), formatter rule (`catalog/formatting/`), and diagnostic (`catalog/diagnostics/`) has an executable catalog entry enforced by `go test ./internal/catalog/`. `docs/features/` holds explanatory guides only — never duplicate normative contracts there.
+- **Use `.agents/skills/starlims-lsp-qa` ahead of the generic `feature-assurance` plugin layout** when auditing, hardening, or verifying features in this repository. It unifies `catalog/`, `scenarios/` (`make scenarios`), mutation breaks (`go run ./dev/breaks`), real LSP/CLI wire checks (`docs/qa/README.md`), and fresh-context independent verification.
+

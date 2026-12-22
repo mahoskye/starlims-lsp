@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// sslExtensionsByLength lists the indexable extensions longest-first so that
-// stripping "NAME.ssl.txt" yields "NAME", not "NAME.ssl".
+// sslExtensionsByLength lists the extensions the workspace indexes,
+// longest-first so that stripping "NAME.ssl.txt" yields "NAME", not
+// "NAME.ssl".
 var sslExtensionsByLength = []string{".ssl.txt", ".ds.txt", ".srvscr", ".ssl", ".ds"}
 
 // stripSSLExtension removes the longest matching SSL extension from a file

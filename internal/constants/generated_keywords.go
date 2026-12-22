@@ -5,48 +5,6 @@ package constants
 
 // Generated keyword inventory and details (38 keywords).
 
-// GeneratedKeywords lists every published SSL keyword in canonical (uppercase) form.
-var GeneratedKeywords = []string{
-	"BEGINCASE",
-	"BEGININLINECODE",
-	"CASE",
-	"CATCH",
-	"CLASS",
-	"DECLARE",
-	"DEFAULT",
-	"ELSE",
-	"ENDCASE",
-	"ENDIF",
-	"ENDINLINECODE",
-	"ENDPROC",
-	"ENDREGION",
-	"ENDTRY",
-	"ENDWHILE",
-	"ERROR",
-	"EXITCASE",
-	"EXITFOR",
-	"EXITWHILE",
-	"FINALLY",
-	"FOR",
-	"IF",
-	"INCLUDE",
-	"INHERIT",
-	"LABEL",
-	"LOOP",
-	"NEXT",
-	"OTHERWISE",
-	"PARAMETERS",
-	"PROCEDURE",
-	"PUBLIC",
-	"REGION",
-	"RESUME",
-	"RETURN",
-	"STEP",
-	"TO",
-	"TRY",
-	"WHILE",
-}
-
 // GeneratedKeywordDetails maps each keyword (uppercase, no leading colon) to its published title, summary, and syntax block.
 var GeneratedKeywordDetails = map[string]KeywordDetails{
 	"BEGINCASE": {

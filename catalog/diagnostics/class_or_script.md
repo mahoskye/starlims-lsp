@@ -22,6 +22,12 @@ history:
     note: >-
       schema_ref corrected to lints.compile_errors.rules.class_or_script; the old path stopped resolving
       when the style guide moved these lints under a rules list.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :REGION before :CLASS made a class file a script with a misplaced
+      :CLASS; the SSL runner builds the class. A region is text, no
+      statement. Raised by an independent checker.
 issues: []
 ---
 

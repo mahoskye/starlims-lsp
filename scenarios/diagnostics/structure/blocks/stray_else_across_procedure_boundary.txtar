@@ -25,6 +25,8 @@ bVerbose := .T.;
 	:ENDPROC;
 :ENDIF;
 -- diagnostics --
+4:1-4:11 error stray_block_keyword: ':PROCEDURE' stands inside ':IF', and procedures do not nest: close it first
 6:1-6:6 error stray_block_keyword: ':ELSE' is outside any ':IF' block
 -- diagnostics [--strict --info] --
+4:1-4:11 error stray_block_keyword: ':PROCEDURE' stands inside ':IF', and procedures do not nest: close it first
 6:1-6:6 error stray_block_keyword: ':ELSE' is outside any ':IF' block

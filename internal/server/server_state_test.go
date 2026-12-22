@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,13 +23,14 @@ type testClient struct {
 	w         *WrapperHandler
 	mu        sync.Mutex
 	published map[string][][]string // URI -> codes of each publish
+	messages  []string              // window/showMessage notifications
 	calls     chan string
 }
 
 func newTestClient(t *testing.T) *testClient {
 	t.Helper()
 	s := NewSSLServer()
-	c := &testClient{t: t, s: s, w: NewWrapperHandler(&s.handler, s), published: map[string][][]string{}, calls: make(chan string, 8)}
+	c := &testClient{t: t, s: s, w: NewWrapperHandler(&s.handler, s), published: map[string][][]string{}, calls: make(chan string, 32)}
 	t.Cleanup(func() { c.send("shutdown", nil) })
 	return c
 }
@@ -42,16 +44,31 @@ func (c *testClient) send(method string, params any) (any, error) {
 	r, _, _, err := c.w.Handle(&glsp.Context{
 		Method: method,
 		Params: raw,
-		Call:   func(method string, _, _ any) { c.calls <- method },
-		Notify: func(_ string, params any) {
-			p := params.(protocol.PublishDiagnosticsParams)
-			codes := []string{}
-			for _, d := range p.Diagnostics {
-				codes = append(codes, d.Code.Value.(string))
+		Call: func(method string, _, _ any) {
+			select {
+			case c.calls <- method:
+			default:
 			}
+		},
+		Notify: func(notifyMethod string, params any) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			c.published[p.URI] = append(c.published[p.URI], codes)
+			switch p := params.(type) {
+			case protocol.PublishDiagnosticsParams:
+				codes := []string{}
+				for _, d := range p.Diagnostics {
+					if d.Code != nil {
+						if s, ok := d.Code.Value.(string); ok {
+							codes = append(codes, s)
+						}
+					}
+				}
+				c.published[p.URI] = append(c.published[p.URI], codes)
+			case protocol.ShowMessageParams:
+				c.messages = append(c.messages, p.Message)
+			default:
+				_ = notifyMethod
+			}
 		},
 	})
 	return r, err
@@ -162,20 +179,72 @@ func TestSettings_OneBadValueKeepsTheRest(t *testing.T) {
 	}
 }
 
-func TestSettings_NegativeCountsAreIgnored(t *testing.T) {
-	// [spec feature.diagnostics_pipeline/A36]
+func TestSettings_CountsOutsideTheirRangeAreIgnored(t *testing.T) {
+	// [spec feature.diagnostics_pipeline/A36] — each count has the range
+	// CONFIGURATION.md gives it; an indent of 0 spaces flattened every block.
+	for _, format := range []map[string]any{
+		{"indentStyle": "space", "indentSize": -2, "blankLinesBetweenProcs": -1, "maxLineLength": -5,
+			"sql": map[string]any{"indentSize": -4, "maxLineLength": -1}},
+		{"indentStyle": "space", "indentSize": 0, "blankLinesBetweenProcs": 50, "maxLineLength": 500,
+			"sql": map[string]any{"indentSize": 9, "maxLineLength": 201}},
+	} {
+		log := captureServerLog(t)
+		s := NewSSLServer()
+		s.applySettings(map[string]any{"ssl": map[string]any{"format": format,
+			"inlayHints": map[string]any{"minParameterCount": 0}}})
+		want := DefaultSettings()
+		got := s.settings
+		if got.Formatting.IndentSize != want.Formatting.IndentSize ||
+			got.Formatting.BlankLinesBetweenProcs != want.Formatting.BlankLinesBetweenProcs ||
+			got.Formatting.MaxLineLength != want.Formatting.MaxLineLength ||
+			got.Formatting.SQL.IndentSize != want.Formatting.SQL.IndentSize ||
+			got.Formatting.SQL.MaxLineLength != want.Formatting.SQL.MaxLineLength ||
+			got.InlayHints.MinParameterCount != want.InlayHints.MinParameterCount {
+			t.Errorf("%v: values outside their range were applied: %+v", format, got.Formatting)
+		}
+		if n := strings.Count(log.String(), "setting ignored"); n != 6 {
+			t.Errorf("%v: want 6 log lines, got %d:\n%s", format, n, log)
+		}
+		if format["indentStyle"] != got.Formatting.IndentStyle {
+			t.Errorf("indentStyle beside them was dropped: %q", got.Formatting.IndentStyle)
+		}
+	}
+}
+
+// A count with no upper bound is refused when it is negative, and taken
+// when it is 0 (the check off) or more; a negative one turned the check
+// off without a word.
+func TestSettings_NegativeOpenEndedCountsAreIgnored(t *testing.T) {
+	names := []string{"maxBlockDepth", "maxProcedureCodeLines", "maxScriptCodeLines", "maxScriptProcedures", "maxScriptBytes"}
+	read := func(s *SSLServer) []int {
+		d := s.settings.Diagnostics
+		return []int{d.MaxBlockDepth, d.MaxProcedureCodeLines, d.MaxScriptCodeLines, d.MaxScriptProcedures, d.MaxScriptBytes,
+			s.settings.Formatting.MaxConsecutiveBlankLines}
+	}
+	settings := func(v int) map[string]any {
+		diag := map[string]any{}
+		for _, n := range names {
+			diag[n] = v
+		}
+		return map[string]any{"ssl": map[string]any{"diagnostics": diag,
+			"format": map[string]any{"maxConsecutiveBlankLines": v}}}
+	}
+
 	log := captureServerLog(t)
 	s := NewSSLServer()
-	s.applySettings(map[string]any{"ssl": map[string]any{"format": map[string]any{
-		"indentStyle": "space", "indentSize": -2, "blankLinesBetweenProcs": -1, "sql": map[string]any{"indentSize": -4},
-	}}})
-	want := DefaultSettings().Formatting
-	got := s.settings.Formatting
-	if got.IndentSize != want.IndentSize || got.BlankLinesBetweenProcs != want.BlankLinesBetweenProcs || got.SQL.IndentSize != want.SQL.IndentSize {
-		t.Errorf("negative values were applied: %+v", got)
+	want := read(s)
+	s.applySettings(settings(-1))
+	if got := read(s); !slices.Equal(got, want) {
+		t.Errorf("negative counts were applied: %v, want %v", got, want)
 	}
-	if n := strings.Count(log.String(), "expected 0 or more"); n != 3 {
-		t.Errorf("want 3 log lines, got %d:\n%s", n, log)
+	if n := strings.Count(log.String(), "expected 0 or more, got -1"); n != 6 {
+		t.Errorf("want 6 log lines, got %d:\n%s", n, log)
+	}
+	for _, v := range []int{0, 7} {
+		s.applySettings(settings(v))
+		if got := read(s); !slices.Equal(got, []int{v, v, v, v, v, v}) {
+			t.Errorf("%d was not taken: %v", v, got)
+		}
 	}
 }
 
@@ -209,10 +278,15 @@ func TestDiagnostics_FollowTheWorkspace(t *testing.T) {
 
 	// The document is open before the index exists.
 	release := make(chan struct{})
+	var closeOnce sync.Once
+	releaseNow := func() { closeOnce.Do(func() { close(release) }) }
 	indexFileHook = func(string) { <-release }
 	t.Cleanup(func() { indexFileHook = nil })
 
 	c := newTestClient(t)
+	// Register AFTER newTestClient(t) so LIFO t.Cleanup unblocks the
+	// background index goroutine BEFORE shutdown waits for it.
+	t.Cleanup(releaseNow)
 	params := map[string]any{"capabilities": map[string]any{}, "rootUri": pathToURI(root)}
 	c.send("initialize", params)
 	c.send("initialized", map[string]any{})
@@ -222,7 +296,7 @@ func TestDiagnostics_FollowTheWorkspace(t *testing.T) {
 		t.Fatalf("diagnostics before indexing = %q, want none", got)
 	}
 
-	close(release)
+	releaseNow()
 	c.eventually("the class target to be reported once indexed", func() bool {
 		return c.lastCodes(caller) == "execfunction_class_target"
 	})

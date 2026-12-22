@@ -2,6 +2,7 @@ package providers
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -790,9 +791,10 @@ x := "TargetProc";
 	if locations == nil {
 		t.Fatal("expected to find references")
 	}
-	// Declaration + DoProc target + ExecFunction target.
-	if len(locations) != 3 {
-		t.Errorf("expected 3 references (declaration + 2 dispatch targets), got %d", len(locations))
+	// Declaration + DoProc target: a one-part ExecFunction name is a
+	// script's (the SSL runner), not the procedure's.
+	if len(locations) != 2 {
+		t.Errorf("expected 2 references (declaration + the DoProc target), got %d", len(locations))
 	}
 	foundDoProc, foundExecFunction := false, false
 	for _, loc := range locations {
@@ -805,8 +807,8 @@ x := "TargetProc";
 			t.Errorf("non-dispatch string match on line %d must not be returned", loc.Range.Start.Line)
 		}
 	}
-	if !foundDoProc || !foundExecFunction {
-		t.Error("dispatch string targets must remain references (feature.references/A7)")
+	if !foundDoProc || foundExecFunction {
+		t.Error("the DoProc target must remain a reference and the ExecFunction one must not (feature.references/A7)")
 	}
 }
 
@@ -1790,7 +1792,6 @@ result := Len(("hello");
 :ENDPROC;`
 
 	opts := DefaultDiagnosticOptions()
-	opts.CheckUnmatchedParens = true
 
 	diagnostics := GetDiagnostics(text, opts)
 
@@ -1813,7 +1814,6 @@ x := 2;
 :ENDPROC;`
 
 	opts := DefaultDiagnosticOptions()
-	opts.CheckUnclosedBlocks = true
 
 	diagnostics := GetDiagnostics(text, opts)
 
@@ -2601,12 +2601,6 @@ x := 1;`
 func TestDefaultDiagnosticOptions(t *testing.T) {
 	opts := DefaultDiagnosticOptions()
 
-	if !opts.CheckUnclosedBlocks {
-		t.Error("expected CheckUnclosedBlocks to be true by default")
-	}
-	if !opts.CheckUnmatchedParens {
-		t.Error("expected CheckUnmatchedParens to be true by default")
-	}
 	if opts.MaxBlockDepth != 4 {
 		t.Errorf("expected MaxBlockDepth to be 4, got %d", opts.MaxBlockDepth)
 	}
@@ -3876,13 +3870,11 @@ result := ExecFunction("Calculate", {10, 20});
 		{Name: "Calculate", StartLine: 5, EndLine: 8},
 	}
 
-	// Cursor on "Calculate" inside the ExecFunction string
-	location := FindDefinition(text, 2, 28, "file:///test.ssl", procedures, nil)
-	if location == nil {
-		t.Fatal("expected to find definition for ExecFunction target")
-	}
-	if location.Range.Start.Line != 4 { // 0-based, so line 5 = index 4
-		t.Errorf("expected definition on line 4 (Calculate procedure), got %d", location.Range.Start.Line)
+	// Cursor on "Calculate" inside the ExecFunction string: a one-part
+	// ExecFunction name is a script's, so the procedure is not its target
+	// (the SSL runner runs the script `Calculate`).
+	if location := FindDefinition(text, 2, 28, "file:///test.ssl", procedures, nil); location != nil {
+		t.Errorf("a one-part ExecFunction target answered %+v, want nothing", location)
 	}
 }
 
@@ -4828,7 +4820,7 @@ func TestGetDiagnostics_CreateUdObjectBuiltinClassMisuse(t *testing.T) {
 
 			found := false
 			for _, d := range diagnostics {
-				if strings.Contains(d.Message, "must use curly-brace construction") {
+				if d.Code == CodeCreateUdObjectBuiltinMisuse && strings.Contains(d.Message, "curly braces") {
 					found = true
 					if d.Severity != SeverityError {
 						t.Errorf("expected SeverityError, got %d", d.Severity)
@@ -6586,13 +6578,16 @@ func TestGetDiagnostics_VisibilityAnnotationNotBeforeProcedure(t *testing.T) {
 // ==================== NIL Method Call Tests ====================
 
 func TestGetDiagnostics_NilMethodCall_Literal(t *testing.T) {
-	// NIL:Method() is always an error
-	code := `x := NIL:ToString();`
+	// NIL:Method() does not compile, even in a branch that never runs
+	// (the SSL runner), so it is an error.
+	code := `:IF .F.;
+	x := NIL:ToString();
+:ENDIF;`
 
 	diagnostics := GetDiagnostics(code, DefaultDiagnosticOptions())
 
 	for _, d := range diagnostics {
-		if strings.Contains(d.Message, "Calling a method on NIL raises an error") {
+		if d.Code == CodeNilMethodCall && d.Severity == SeverityError && strings.Contains(d.Message, "NIL has no members") {
 			return
 		}
 	}
@@ -7827,7 +7822,7 @@ func TestGetDiagnostics_CreateUdObjectBuiltinClass_Error(t *testing.T) {
 
 	found := false
 	for _, d := range diagnostics {
-		if strings.Contains(d.Message, "curly-brace") && strings.Contains(d.Message, "Email") {
+		if strings.Contains(d.Message, "curly braces") && strings.Contains(d.Message, "Email") {
 			found = true
 		}
 	}
@@ -8750,8 +8745,6 @@ y := 1;
 :ENDPROC;`
 
 	opts := DefaultDiagnosticOptions()
-	opts.CheckUnmatchedParens = true
-	opts.CheckUnclosedBlocks = true
 	opts.CheckHungarianNotation = true
 	opts.HungarianPrefixes = []string{"s", "n", "b", "d", "a", "o", "fn", "v"}
 	diagnostics := GetDiagnostics(code, opts)
@@ -9549,6 +9542,28 @@ select 1", "CONN");
 	}
 }
 
+// The write guards read SQL words: INTO or UPDATE in a character literal
+// or a comment does not make a query write.
+func TestGetDiagnostics_RunSQLNonDMLWordsInTextAreNotKeywords(t *testing.T) {
+	code := `:PROCEDURE Main;
+RunSQL("SELECT ID FROM SAMPLES WHERE NOTE = 'moved into stock'", "CONN");
+RunSQL("-- copy into archive later
+SELECT ID FROM SAMPLES", "CONN");
+RunSQL("WITH r AS (SELECT ID FROM SAMPLES WHERE NOTE = 'update due') SELECT * FROM r", "CONN");
+RunSQL("/*+ FIRST_ROWS */ SELECT ID FROM SAMPLES", "CONN");
+:ENDPROC;`
+
+	var lines []int
+	for _, d := range GetDiagnostics(code, DefaultDiagnosticOptions()) {
+		if d.Code == CodeRunSQLNonDML {
+			lines = append(lines, d.Range.Start.Line)
+		}
+	}
+	if !slices.Equal(lines, []int{1, 2, 4, 5}) {
+		t.Fatalf("expected runsql_non_dml on lines 1, 2, 4 and 5 (0-indexed), got %v", lines)
+	}
+}
+
 func TestGetDiagnostics_RunSQLNonDMLNotFlagged(t *testing.T) {
 	// DML, SELECT INTO, WITH-wrapped DML, non-literal SQL, and SELECT via
 	// the result-returning APIs are all out of scope.
@@ -10219,29 +10234,18 @@ func TestGetDiagnostics_ProcedureDeclarationSyntax_OneFinding(t *testing.T) {
 	}
 }
 
-func TestGetDiagnostics_UnexpectedToken_GluedStepHint(t *testing.T) {
-	// `:TO nMax:STEP 2` parses as member access on the limit; the parse
-	// failure is unexpected_token's, with a pointer at the missing space.
-	// step_spacing only sees a numeric limit, where :STEP still lexes as
-	// the keyword.
-	code := `:PROCEDURE Demo;
-:DECLARE i, nMax;
-nMax := 10;
-:FOR i := 1 :TO nMax:STEP 2;
-:NEXT;
-:ENDPROC;`
-
-	diags := GetDiagnostics(code, DefaultDiagnosticOptions())
-	found := false
-	for _, d := range diags {
-		if d.Code == CodeUnexpectedToken && strings.Contains(d.Message, "missing space before ':STEP'") {
-			found = true
+// A glued `:STEP` after a name, a call or a subscript is the head's
+// keyword, as after a number (the SSL runner runs `:TO nMax:STEP 2`):
+// step_spacing's, and no parse error.
+func TestGetDiagnostics_GluedStepAfterANameIsTheKeyword(t *testing.T) {
+	for _, limit := range []string{"nMax", "Len(a)", "a[1]", "10"} {
+		code := ":PROCEDURE Demo;\n:DECLARE i, nMax, a;\nnMax := 10;\na := {10};\n:FOR i := 1 :TO " + limit + ":STEP 2;\n:NEXT;\n:ENDPROC;"
+		diags := GetDiagnostics(code, DefaultDiagnosticOptions())
+		if got := codeCount(diags, CodeStepSpacing); got != 1 {
+			t.Errorf("%s: step_spacing %d, want 1: %+v", limit, got, diags)
 		}
-	}
-	if !found {
-		t.Errorf("expected unexpected_token with the ':STEP' spacing hint, got %+v", diags)
-	}
-	if got := codeCount(diags, CodeStepSpacing); got != 0 {
-		t.Errorf("step_spacing must not also fire, got %d", got)
+		if got := codeCount(diags, CodeUnexpectedToken); got != 0 {
+			t.Errorf("%s: unexpected_token %d, want 0", limit, got)
+		}
 	}
 }

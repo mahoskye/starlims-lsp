@@ -49,6 +49,19 @@ history:
       dotted name at a digit or an underscore, so `:INCLUDE
       Lib.Round2Me;` ended in an identifier token `Me` and was reported
       as `Me` outside a class.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The first word of an :INCLUDE path (`:INCLUDE Base.Lib;`,
+      `:INCLUDE Me;`) was reported; it names a category or a script, and the
+      SSL runner runs it. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      The value of a data source builder directive (`:TABLENAME := Me;`,
+      `:DSN Me;`, any case) is a word of the header, not `Me`: it was an
+      error, and the SSL runner's RunDS runs the data source. Raised by an
+      independent checker.
 issues: []
 ---
 

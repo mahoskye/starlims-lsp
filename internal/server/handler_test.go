@@ -106,7 +106,9 @@ DoProc("");
 	}
 }
 
-func TestHandleCompletion_InExecFunctionString_OffersProcedureNames(t *testing.T) {
+// A one-part ExecFunction name is a script's, never a procedure's (the
+// SSL runner): the file's procedures are not offered there.
+func TestHandleCompletion_InExecFunctionString_OffersNoProcedureNames(t *testing.T) {
 	s := newTestServerWithDocument(`:PROCEDURE Greet;
 :ENDPROC;
 
@@ -127,8 +129,8 @@ ExecFunction("");
 	if !ok {
 		t.Fatalf("expected completion items, got %T", result)
 	}
-	if !containsCompletionLabel(items, "Greet") {
-		t.Errorf("expected 'Greet' in ExecFunction string completion list, got %d items", len(items))
+	if containsCompletionLabel(items, "Greet") {
+		t.Error("'Greet' offered in an ExecFunction string")
 	}
 }
 
@@ -676,6 +678,26 @@ func TestHandleFormatting(t *testing.T) {
 	}
 	if !strings.Contains(edits[0].NewText, "\n") {
 		t.Errorf("expected formatted output to contain newline")
+	}
+}
+
+// A document already formatted gets no edit, with and without a byte
+// order mark: a whole-document edit of the same text made the client send
+// the document again and the server check it again (feature.formatting).
+func TestHandleFormatting_FormattedDocumentGetsNoEdit(t *testing.T) {
+	for _, mark := range []string{"", "\uFEFF"} {
+		s := newTestServerWithDocument(mark + `:PROCEDURE Test;:ENDPROC;`)
+		params := &protocol.DocumentFormattingParams{TextDocument: protocol.TextDocumentIdentifier{URI: testURI}}
+		edits, err := s.handleFormatting(nil, params)
+		if err != nil || len(edits) != 1 {
+			t.Fatalf("mark %q: first format gave %d edits, %v", mark, len(edits), err)
+		}
+		s.documents.SetDocument(testURI, mark+edits[0].NewText, 2)
+		s.documentVersion[testURI] = 2
+		again, err := s.handleFormatting(nil, params)
+		if err != nil || again == nil || len(again) != 0 {
+			t.Errorf("mark %q: formatted text gave %v (%v), want an empty list", mark, again, err)
+		}
 	}
 }
 
@@ -1487,6 +1509,44 @@ func TestHandleSignatureHelp_NonASCIIStringArgument(t *testing.T) {
 	}
 }
 
+// [spec feature.signature_help/A13] [spec feature.signature_help/A14] —
+// over LSP: a call in the body of a code block is the innermost call,
+// with CR LF line ends and a character of two UTF-16 units before it, and
+// a member call there has no signature.
+func TestHandleSignatureHelp_InsideACodeBlock(t *testing.T) {
+	for _, tc := range []struct {
+		line, after string
+		want        string
+		active      uint32
+	}{
+		{"AEval(aRows, {|x| \"😀, \" + SubStr(x, 1)});", "SubStr(x, ", "SubStr(", 1},
+		{"AEval(aRows, {|x| \"😀, \" + SubStr(x, 1)});", "SubStr(x, 1)", "AEval(", 1},
+		{"AEval(aRows, {|x, y| \"😀\" + x});", "{|x, ", "AEval(", 1},
+		{"fn := {|x| \"😀\" + x:Left(1, 2)};", "Left(1, ", "", 0},
+	} {
+		text := ":PROCEDURE Main;\r\n\t:DECLARE aRows, fn;\r\n\t" + tc.line + "\r\n:ENDPROC;\r\n"
+		s := newTestServerWithDocument(text)
+		help, err := s.handleSignatureHelp(nil, &protocol.SignatureHelpParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+				Position:     positionAt(text, strings.Index(text, tc.after)+len(tc.after)),
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.line, err)
+		}
+		if tc.want == "" {
+			if help != nil {
+				t.Errorf("after %q: want no signature, got %s", tc.after, help.Signatures[0].Label)
+			}
+			continue
+		}
+		if help == nil || !strings.HasPrefix(help.Signatures[0].Label, tc.want) || help.ActiveParameter == nil || *help.ActiveParameter != tc.active {
+			t.Errorf("after %q: want %s with parameter %d, got %+v", tc.after, tc.want, tc.active, help)
+		}
+	}
+}
+
 // [spec feature.hover/A26] — issue #379 over LSP: every character of
 // `?sId?` hovers, and its neighbours do not, whatever stands before it in
 // the string.
@@ -1606,6 +1666,23 @@ func TestHandleCompletion_MemberAfterNonASCIIString(t *testing.T) {
 		got := labelsFor(str)
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s: members after oMail: differ from the ASCII baseline\n got: %v\nwant: %v", str, got, want)
+		}
+	}
+}
+
+// [spec feature.completion] — the name a :PROCEDURE or :CLASS header is
+// writing is new: no list, where its own `DoProc("Show")` item, accepted,
+// made the header a call.
+func TestCompletion_NothingForANameBeingDeclared(t *testing.T) {
+	for _, marked := range []string{":PROCEDURE Sho§\n:RETURN 1;\n:ENDPROC;\n", ":PROCEDURE §\n", ":CLASS Spe§\n:PROCEDURE Speak;\n:ENDPROC;\n"} {
+		s := NewSSLServer()
+		at := strings.Index(marked, "§")
+		text := marked[:at] + marked[at+len("§"):]
+		uri := "file:///w/name.srvscr"
+		openDocument(s, uri, text)
+		got := s.completionItems(uri, &protocol.CompletionParams{TextDocumentPositionParams: placeOf(uri, text, at)})
+		if len(got) != 0 {
+			t.Errorf("%q: %d items, want none", marked, len(got))
 		}
 	}
 }

@@ -34,15 +34,14 @@ issues: []
 
 ## Behavior
 
-Part of the delimiter-pairing scanner (`CheckUnmatchedParens`, on by
-default). Flags a closing `)`, `]`, or `}` punctuation token whose most
-recently opened delimiter is of a different kind (e.g. a `)` closing a
-`{`), when the closer is standing in for that opener's own closer: no
-opener of the closer's kind is open anywhere, and the next significant
-token is not the innermost opener's closer. The diagnostic is an error
-ranged on the closing token, with a message naming the expected closer.
-The wrong opener is popped from the stack so one mistake does not
-cascade.
+Part of the delimiter-pairing scanner, which always runs. Flags a closing
+`)`, `]`, or `}` punctuation token whose most recently opened delimiter is
+of a different kind (e.g. a `)` closing a `{`), when the closer is
+standing in for that opener's own closer: no opener of the closer's kind
+is open anywhere, and the next significant token is not the innermost
+opener's closer. The diagnostic is an error ranged on the closing token,
+with a message naming the expected closer. The wrong opener is popped from
+the stack so one mistake does not cascade.
 
 It must NOT fire when:
 

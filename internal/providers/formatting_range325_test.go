@@ -35,6 +35,8 @@ func TestFormatDocumentRange_LineOfMultiLineStatement(t *testing.T) {
 		"\t\tnTotal := nFirstAmount\n" +
 		"\t\t\t+ nSecondAmount;\n" +
 		"\t:ENDIF;\n" +
+		":ENDPROC;\n" +
+		"\n" +
 		":PROCEDURE Other;\n" +
 		"\t:PARAMETERS sAlpha, sBravo,\n" +
 		"\t            sCharlie;\n" +
@@ -44,7 +46,7 @@ func TestFormatDocumentRange_LineOfMultiLineStatement(t *testing.T) {
 		":ENDPROC;\n"
 	opts := DefaultFormattingOptions()
 	for line := 1; line < strings.Count(doc, "\n"); line++ {
-		edits := FormatDocumentRange(doc, line, 0, line, 3, opts)
+		edits := FormatDocumentRange(doc, line, line, 3, opts)
 		if got := applyRangeEdit(doc, edits); got != doc {
 			t.Errorf("range-formatting line %d changed formatted code:\n%s", line+1, got)
 		}
@@ -70,7 +72,7 @@ func TestFormatDocumentRange_MultiLineTokenInteriorsVerbatim(t *testing.T) {
 		":ENDPROC;\n"
 	opts := DefaultFormattingOptions()
 	for line := 1; line < strings.Count(doc, "\n"); line++ {
-		edits := FormatDocumentRange(doc, line, 0, line, 3, opts)
+		edits := FormatDocumentRange(doc, line, line, 3, opts)
 		if got := applyRangeEdit(doc, edits); got != doc {
 			t.Errorf("range-formatting line %d changed literal text:\n%s", line+1, got)
 		}
@@ -85,7 +87,7 @@ func TestFormatDocumentRange_DeclinesWithoutFixedPoint(t *testing.T) {
 	if full := FormatDocument(doc, DefaultFormattingOptions()); len(full) != 0 {
 		t.Fatalf("precondition: the full formatter should decline, got %q", full[0].NewText)
 	}
-	if edits := FormatDocumentRange(doc, 1, 0, 1, 5, DefaultFormattingOptions()); len(edits) != 0 {
+	if edits := FormatDocumentRange(doc, 1, 1, 5, DefaultFormattingOptions()); len(edits) != 0 {
 		t.Errorf("range formatting should decline too, got %q", edits[0].NewText)
 	}
 }
@@ -94,7 +96,7 @@ func TestFormatDocumentRange_DeclinesWithoutFixedPoint(t *testing.T) {
 // unformatted statement in context.
 func TestFormatDocumentRange_FormatsWidenedStatement(t *testing.T) {
 	doc := ":PROCEDURE Demo;\n\tnTotal:=nFirst\n+nSecond;\n\tnNext := 1;\n:ENDPROC;\n"
-	edits := FormatDocumentRange(doc, 2, 0, 2, 3, DefaultFormattingOptions())
+	edits := FormatDocumentRange(doc, 2, 2, 3, DefaultFormattingOptions())
 	want := ":PROCEDURE Demo;\n\tnTotal := nFirst\n\t\t+ nSecond;\n\tnNext := 1;\n:ENDPROC;\n"
 	if got := applyRangeEdit(doc, edits); got != want {
 		t.Errorf("got:\n%q\nwant:\n%q", got, want)

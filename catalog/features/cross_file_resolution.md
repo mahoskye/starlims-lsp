@@ -13,6 +13,10 @@ tests:
   - internal/server/workspace_index_test.go
   - internal/server/uri_test.go
   - internal/server/uri_server_test.go
+  - internal/providers/crossfile_test.go
+  - internal/server/literal_targets_test.go
+  - internal/server/client_spelling_test.go
+  - internal/server/folder_events_test.go
 history:
   - date: 2026-07-02
     ref: "cross-file milestone plan"
@@ -115,6 +119,77 @@ history:
       `:PARAMETERS` (A29). The file was read as SSL statements, where a `/*
       ... */` comment runs on to the next `;` and a directive ends the
       search, so hover said "No parameters" and definition landed on line 0.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      What a call names is one string literal alone, of any of the three
+      kinds of string (A30). The first piece of a concatenation was read as
+      the whole name: `DoProc("Add" + sSuffix)` was followed to a procedure
+      `Add`, listed among its references, and rewritten when `Add` was
+      renamed, which changed the procedure the call reaches. A bracket
+      string was called "not legal dispatch syntax" and skipped, though no
+      source said so: the SSL runner of the sibling project (built from
+      compiler source; not STARLIMS itself) calls `DoProc([AddUp])`,
+      `ExecFunction([Cat.Script.Proc])`, `RunDS([Cat.Ds])` and
+      `CreateUdObject([Cat.Class])` as it calls the quoted forms. It
+      refuses `:INCLUDE [Cat.Script];` and `:INCLUDE "Cat.Script";` alike
+      ("Expected IDENT"), so the reading of `:INCLUDE` is as it was.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      An answer names an open document as the client spelled it when it
+      opened it (A31). Every answer used the canonical spelling, which is
+      VS Code's: a client that writes `(` or lower-case escapes got its
+      problems published under an address it had not opened, and edits
+      keyed by one. A21 already said "the client's own spelling", and the
+      tests for it spelled as the server does.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A watched-file Created event that names a folder is read as that
+      folder's files (A32). A folder renamed outside the editor and
+      reported as the old folder deleted and the new one created lost its
+      files from the index: the deletion was read as its files', the
+      creation as nothing.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A 3-part target outside the canonical layout is told apart by its
+      folder (A33): of `Orders/Helpers.ssl` and `Lab/Helpers.ssl`,
+      `Orders.Helpers.Total` means the first, as the 2-part
+      `Orders.Helpers` already did (A26). Both were candidates, so a
+      rename left every such call as one that could mean either
+      (feature.rename A40).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A class file whose :CLASS follows a :REGION (which the SSL runner runs)
+      was no class to the index: :INHERIT and method targets reached nothing,
+      `Me:` completion missed the parent's methods, and workspace symbols
+      named its methods as functions. A :REGION before :CLASS is skipped now;
+      inline code there is not (the SSL runner: "Unsupported directive
+      :CLASS"). Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A dispatch target naming a script and a procedure of a script it brings
+      in with :INCLUDE found nothing, and renaming that procedure left the
+      call; the SSL runner reaches it. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An :INCLUDE in a procedure, a block, a region or an inline-code body
+      joins nothing (the SSL runner: "Invalid method" for a procedure it would
+      bring in) and is no longer read as joining one, for every feature that
+      follows includes.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Added dynamic `workspace/didChangeWorkspaceFolders` support (A34),
+      advertising `workspace.workspaceFolders` (`supported: true`,
+      `changeNotifications: true`), thread-safe root add/remove with lazy
+      index/watcher initialization and nested-root preservation. Codified
+      the read-only basename fallback vs write-safe A42 rationale.
 issues: []
 ---
 
@@ -137,6 +212,21 @@ Windows-style `/C:/...` paths):
   extension (longest suffix first, so `NAME.ssl.txt` → `NAME`),
   unanchored — the flat-layout fallback.
 
+**Call targets.** What a call names is read from one string literal
+alone: the first argument of `DoProc`, `ExecFunction`, `RunDS` or
+`CreateUdObject`, written as a string of any of the three kinds (`"…"`,
+`'…'`, `[…]`), closed, on one line, not empty, and followed by the
+argument's `,` or the call's `)`. The three kinds are one kind of value,
+and the name in brackets is called as the name in quotes is. A first
+argument that is anything else names nothing the server can read: a
+variable, and a concatenation (`"Orders.Helpers." + sName`), whose leading
+literal is a piece of the name and can be the whole name of another
+procedure. Every reader takes this one reading (`targetLiteral`):
+definition, hover, references, rename, document highlight, the call graph,
+inlay hints, semantic tokens and `diag.execfunction_class_target`. The
+path after `:INCLUDE` is not such an argument and is read as it was: bare
+(`:INCLUDE Category.Script;`) or in quotes, and not in brackets.
+
 **Dispatch resolution** (`DoProc`/`ExecFunction` string targets):
 
 - 1-part targets are same-script by language semantics and never resolve
@@ -149,7 +239,17 @@ Windows-style `/C:/...` paths):
   sets are returned.
 - 3+-part `…Cat.Script.Proc`: category chain first (all leading segments
   joined form the category); when the chain finds no script, degrade to
-  script-basename match on the second-to-last segment.
+  script-basename match on the second-to-last segment. Of several scripts
+  of that name, those outside the canonical layout whose parent folder is
+  named as the segment before it are the candidates, and the others are
+  not: the folder stands in for the category, as in the parent-folder
+  reading of a 2-part target. When no such script exists, every script of
+  the name is a candidate as before.
+- A script's procedures include those of the scripts it brings in with
+  `:INCLUDE`, at every level, which compile into it: a target naming the
+  script and such a procedure resolves to it there (the SSL runner runs
+  `ExecFunction("T.B.LP")` with `LP` in a script `B` includes). The
+  script's own procedure of the name comes first.
 - Final fallback for either shape: the last segment as a
   **workspace-unique** procedure name — applied only when no rule found
   the named script and exactly one candidate exists. Two or more
@@ -185,7 +285,10 @@ when present, else the first line).
 `:INHERIT`): dotted `Category.Class` uses the category chain, degrading to
 a basename match; bare `Class` is a basename match. Only `:CLASS` files
 are candidates, so a script or a data source of the same name is never
-one. Targets resolve to the file (line 0).
+one. Targets resolve to the file (line 0). The call graph, go to
+definition, hover, references and completion after an object all resolve
+a class this way (feature.definition A29); `diag.unknown_procedure` does
+not take a match by name alone for the class a target names.
 
 **Script/data-source partition**: dispatch and include resolution consider
 only non-data-source files; data-source resolution considers only
@@ -235,7 +338,22 @@ one VS Code sends: unreserved characters and `/` literal, every other
 byte percent-encoded (`Server%20Scripts`), and on Windows a lower-case,
 escaped drive letter (`file:///c%3A/...`). Converting back to a path
 strips the slash before a Windows drive letter and maps a URI authority
-to a UNC path. URIs in responses use the canonical form.
+to a UNC path.
+
+**The client's spelling.** A client need not spell an address as the
+server does: it may leave `(` unescaped, write its escapes in lower case
+(`%c3%a9`), or keep a Windows drive letter in upper case with its colon.
+It still names the same file (the paragraph above), and it knows its open
+documents by its own spelling. So for a document the client has open,
+every answer and notification names it as the `didOpen` did: the address
+problems are published under, also when they follow a change elsewhere
+and when the document closes; locations; the keys of a `WorkspaceEdit`;
+workspace symbols; the `uri` of the custom requests' results; and the call
+graph's ids, which are built from the address. The spelling is applied
+where a message leaves the server, to a string that is, in whole, such an
+address (or a call graph id built from one), and never to the text of an
+edit. A file the client has not open (never opened, or closed since) is
+named in the canonical form.
 
 **Index maintenance**: the startup walk and every later re-index (a
 watched-file Created or Changed event, a document being saved or closing) parse on a
@@ -243,6 +361,24 @@ bounded background worker, never on the request goroutine. A file whose
 parse panics is logged to stderr and skipped. A Delete event, or a newer
 re-index of the same file, supersedes any parse of it still in flight,
 so a stale parse cannot re-add a deleted file.
+
+A watched-file event may name a folder where another client names each
+file. A Deleted event for a folder removes every file the index holds
+below it. A Created event for a folder indexes the SSL files below it as
+the startup walk would: on the background worker, dot-directories left
+out, and only for a workspace root or a folder below one that is in no
+dot-directory itself. A file among them that is open is left as the index
+has it, as for a Created event of its own. A Changed event for a folder is
+not read.
+
+**Dynamic workspace folders**: the server advertises
+`workspace.workspaceFolders` (`supported: true`, `changeNotifications: true`)
+and handles `workspace/didChangeWorkspaceFolders`. Adding a folder adds its
+root (lazily initializing the workspace index if the server started with no
+roots) and indexes SSL files beneath it on the background worker; removing a
+folder removes its root and purges indexed or in-flight files beneath it
+that are not indexable under any remaining root, then refreshes open-document
+diagnostics (A34).
 
 ## Acceptance
 
@@ -274,7 +410,12 @@ so a stale parse cannot re-add a deleted file.
 - A26: Given an unanchored script `src/Orders/SaveOrder.ssl`, when the 2-part target `Orders.SaveOrder` (any casing) resolves, then the result is that script's entry point (the `:PARAMETERS` line, line 0 when it has none), for definition and the call graph alike; a data source of the same name in the folder and a script of the same name in another folder are no candidates; and a folder further up (`src.SaveOrder`) or a 3-part `src.Orders.SaveOrder` does not match this way.
 - A27: Given two unanchored scripts `SaveOrder`, each in a folder named `Orders`, when `Orders.SaveOrder` resolves, then nothing is returned; given also a canonical `Server Scripts/Orders/SaveOrder.srvscr`, then that script alone is returned.
 - A28: Given a script A26 would return, when the target also names a procedure `SaveOrder` in a script `Orders`, or a workspace-unique procedure `SaveOrder` in any script, then only that procedure is returned; when a script `Orders` exists without such a procedure, then nothing is returned (A7).
-- A29: Given a SQL-mode data source in the documented order — a `/* ... */` comment (on one line or several) or `--` comments at the top, then builder directives (`:DSN := ...;`, `:NULLASBLANK := true;`, each with or without an SSL comment, `/* ...;`, after it on its line), then its `:PARAMETERS` statement, any of the first two left out — when its target resolves, then the entry line is the `:PARAMETERS` line and the entry parameters are the names it declares, a default with a comma in its value (`sDay := Max(1, 2)`) counting as one; the same holds when the data source is open in the editor, and with a parameter renamed there and not saved, hover names the parameters the buffer declares.
+- A29: Given a SQL-mode data source in the documented order — a `/* ... */` comment (on one line or several) or `--` comments at the top, then builder directives (`:DSN := ...;`, `:NULLASBLANK := true;`, each with or without an SSL comment, `/* ...;`, after it on its line), then its `:PARAMETERS` statement, any of the first two left out — when its target resolves, then the entry line is the `:PARAMETERS` line and the entry parameters are the names it declares, a default with a comma in its value (`sDay := Max(1, 2)`) counting as one; the same holds when the data source is open in the editor, and with a parameter renamed there and not saved, hover names the parameters the buffer declares. A `/* ... */` comment between the header statements or after one on its line changes nothing of this (feature.diagnostics_pipeline A38).
+- A30: Given `DoProc([LocalUp])`, `ExecFunction([Cat.Script.Proc])` and `RunDS([Cat.Ds])`, when a call's target is read, then each is the target its quoted form is, located at the name with the brackets excluded: definition follows it from any place in the name, references list it and rename edits it with the brackets kept, in the same file and from another; given `DoProc("Add" + sSuffix)`, `ExecFunction("Cat.Script." + sName)`, a literal followed by anything but the argument's `,` or the call's `)`, an empty string, one never closed or one that runs over a line, then no target is read: definition answers nothing there, the call is in no procedure's references, and renaming a procedure `Add` leaves the text as it was.
+- A31: Given a document opened under a spelling of its address that is not the canonical one (`(` unescaped, escapes in lower case, a drive letter as `C:`), when the server answers or notifies, then that document is named as the client spelled it: `publishDiagnostics` on open, after a change in another file and on close; definition, references and workspace symbol locations; the keys of rename's and a quick fix's `WorkspaceEdit`; the `uri` of `ssl/lexicalTokens` and `ssl/syntaxTree`; and the ids, containers, ends and locations of `ssl/callGraph` (`uri`, `uri#procedure`, `unresolved:uri#procedure`). A file the client has not open, and a document after it is closed, are named in the canonical form; text that holds an address (the code of an edit, a label) is not changed.
+- A32: Given a folder of scripts renamed outside the editor and reported as a Deleted event for the old folder and a Created event for the new one, when the events are handled, then the index holds the files under the new folder (those in its subfolders too) and none under the old, and a target that resolved into the old folder resolves into the new; a Created event for a dot-directory, a folder below one, a folder outside the workspace, a folder that is not there or a file that is no script adds nothing; and a file below a created folder that is open in the editor is left to its buffer.
+- A33: Given unanchored scripts `Orders/Helpers.ssl` and `Lab/Helpers.ssl` that both define `Total`, when `Orders.Helpers.Total` resolves, then the one candidate is the procedure in `Orders/Helpers.ssl`, and a rename of that procedure edits the call; `Helpers.Total`, which names no folder, has both as candidates and is left; and a target is still left when two folders named `Orders` each hold a `Helpers`, when it names a folder no `Helpers` is in or one further up the path, and when a script of the name stands in the canonical layout under that category, which is then the one meant.
+- A34: Given a running server, when `workspace/didChangeWorkspaceFolders` adds a folder (including on a server started with no initial roots), then SSL files beneath that folder are indexed asynchronously and become resolvable for navigation, workspace symbols, and diagnostics; when a folder is removed, then files beneath it that are not covered by any remaining root are purged from the index and no longer resolve (while files still under a remaining root stay indexed).
 
 ## Rationale
 
@@ -283,7 +424,13 @@ this entry gives it the identity layer that dispatch strings and
 `:INCLUDE` targets actually name. The degradation chain exists because
 the maintainer's real workspaces are frequently flat checkouts, not
 canonical STARLIMS export trees — the canonical anchors are authoritative
-when present, but resolution must not depend on them. The uniqueness gates
+when present, but resolution must not depend on them. Read-only
+navigation intentionally keeps basename degradation (A6, A11, A24) so
+partial or renamed-category checkouts still jump and hover (with hover
+naming the resolved category/script so any mismatch is immediately
+visible), whereas write operations (feature.rename A42) and missing-target
+diagnostics (`diag.unknown_procedure`) stay strict and never act on a
+cross-category guess. The uniqueness gates
 on the procedure-name fallback and the parent-folder reading, the
 truthful-null rule, and the candidate cap all guard the same value:
 navigation must never guess loudly. The parent-folder reading gives way to

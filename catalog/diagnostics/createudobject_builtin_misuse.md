@@ -28,6 +28,14 @@ history:
       rule in enforced_by, so the guide is not silent. A member method
       that shares the name (`oFactory:CreateUdObject("Email")`) no
       longer flags (D10, issue #258).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      CreateUdObject("SSLExpando") is told that CreateUdObject() makes
+      one, and the fix writes that, where it wrote `SSLExpando{}`, which
+      does not compile; the fix writes `Class{…}` only with a
+      constructor the reference lists for that many arguments. Raised by
+      an independent checker.
 issues: []
 ---
 
@@ -36,8 +44,18 @@ issues: []
 Flags `CreateUdObject("Name", ...)` (case-insensitive function match) when
 the first argument is a single string literal whose trimmed content matches
 (case-insensitively) a built-in SSL class name (e.g. `Email`, `SSLDataset`).
-Built-in classes must be constructed with curly braces (`Email{}`). The
-range covers the string argument.
+`CreateUdObject` makes an instance of a script's `:CLASS`: given a
+built-in class's name it looks for a script of that name and fails when it
+runs (the SSL runner: "There is no script with name"). The message says
+what makes one instead: `CreateUdObject()` with no argument for an
+`SSLExpando`, otherwise the curly-brace form (`Email{}`). The range covers
+the string argument.
+
+Its fix writes only a form that compiles: `CreateUdObject()` for an
+`SSLExpando` (`SSLExpando{}` is "Invalid built-in class"), and `Class{…}`
+only where the reference lists a constructor that takes that many
+arguments (`SSLRegex{}` is "invalid arguments for constructor"); for any
+other class it offers none.
 
 It must NOT flag:
 

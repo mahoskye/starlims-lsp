@@ -70,8 +70,8 @@ func TestUnexpectedToken_MessagesAndAnchors(t *testing.T) {
 			1, 8, "Unexpected end of file - expected an expression"},
 		{"statement cannot start here", ":DECLARE x;\n*x;\n",
 			1, 0, "Unexpected operator '*' - expected a statement"},
-		{"unary plus does not exist", ":DECLARE x;\nx := +5;\n",
-			1, 5, "Unexpected operator '+' - expected an expression"},
+		{"a sign with no operand", ":DECLARE x;\nx := + ;\n",
+			1, 7, "Unexpected ';' - expected an expression"},
 		{"malformed exponent is nobody else's", ":DECLARE nX, nVar;\nnX := 2.0E+nVar;\n",
 			1, 9, "Unexpected identifier 'E' - expected an operator or ';'"},
 	}
@@ -245,8 +245,9 @@ func TestUnexpectedToken_ProcedureHeader(t *testing.T) {
 			"Unexpected ';' - expected a procedure name after ':PROCEDURE'"},
 		{"number for a name", ":PROCEDURE 123;\n:ENDPROC;\n", 11,
 			"Unexpected number '123' - expected a procedure name after ':PROCEDURE'"},
-		{"literal word for a name", ":PROCEDURE NIL;\n:ENDPROC;\n", 11,
-			"Unexpected keyword 'NIL' - expected a procedure name after ':PROCEDURE'"},
+		// NIL is a name there (the SSL runner runs `:PROCEDURE NIL;`).
+		{"literal for a name", ":PROCEDURE .T.;\n:ENDPROC;\n", 11,
+			"Unexpected keyword '.T.' - expected a procedure name after ':PROCEDURE'"},
 		{"string for a name", ":PROCEDURE \"Run\";\n:ENDPROC;\n", 11,
 			"Unexpected string \"Run\" - expected a procedure name after ':PROCEDURE'"},
 		{"two names", ":PROCEDURE Run Extra;\n:ENDPROC;\n", 15,
@@ -421,5 +422,57 @@ func TestUnexpectedToken_NameHeaders(t *testing.T) {
 				t.Errorf("want no unexpected_token, got %+v", got)
 			}
 		})
+	}
+}
+
+// [spec diag.unexpected_token] — a whole-line comment between a receiver
+// and the `:` that continues its member chain is passed over (the SSL
+// runner: "x"); a colon after a comment that follows a `;` still starts
+// nothing.
+func TestUnexpectedToken_AMemberChainAfterAComment(t *testing.T) {
+	for _, src := range []string{
+		":DECLARE oReq, sBody;\noReq := CreateUdObject();\nsBody := oReq\n\t/* read the body;\n\t:body;\n",
+		":DECLARE oReq, sBody;\noReq := CreateUdObject();\nsBody := oReq\n\t/* read the body;\n\n\t:body;\n",
+		":DECLARE oReq, sBody;\noReq := CreateUdObject();\nsBody := oReq\n/* one;\n/* two;\n:p + 1;\n",
+	} {
+		if got := unexpectedTokens(t, src); len(got) != 0 {
+			t.Errorf("%q: %v, want none", src, got)
+		}
+	}
+	for _, src := range []string{":DECLARE x;\nx := 1;\n/* c;\n: IF x;\n:ENDIF;\n", "/* c;\n:;\n"} {
+		if got := unexpectedTokens(t, src); len(got) == 0 {
+			t.Errorf("%q: no finding, want the colon", src)
+		}
+	}
+}
+
+// [spec diag.unexpected_token] — between `:BEGINCASE;` and its first
+// clause the compiler takes nothing but comments and regions (the SSL
+// runner: "Expected :, found x"; a region, stripped first, runs).
+func TestUnexpectedToken_AStatementBeforeTheFirstCase(t *testing.T) {
+	wrap := func(body string) string {
+		return ":DECLARE x;\nx := 0;\n:BEGINCASE;\n" + body + ":CASE x == 0;\nx := 2;\n:ENDCASE;\n:RETURN x;\n"
+	}
+	count := func(src string) int {
+		n := 0
+		for _, d := range GetDiagnostics(src, DefaultDiagnosticOptions()) {
+			if d.Code == CodeUnexpectedToken && strings.Contains(d.Message, "after ':BEGINCASE'") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, body := range []string{"x := 1;\n", ";\n", ":DECLARE y;\n", ":IF .T.;\n:ENDIF;\n", ":REGION R;\nq\n:ENDREGION;\nx := 1;\n", ":BEGININLINECODE I;\nq := 1;\n:ENDINLINECODE;\n"} {
+		if n := count(wrap(body)); n != 1 {
+			t.Errorf("%q: %d findings, want one", body, n)
+		}
+	}
+	for _, body := range []string{"", "/* note;\n", "\n\n", ":REGION R;\nq\n:ENDREGION;\n", ":OTHERWISE;\nx := 1;\n", ":EXITCASE;\n"} {
+		if n := count(wrap(body)); n != 0 {
+			t.Errorf("%q: %d findings, want none", body, n)
+		}
+	}
+	if n := count(":DECLARE x;\n:begincase;\n:case .T.;\nx := 1;\n:endcase;\n"); n != 0 {
+		t.Errorf("lower case: %d findings", n)
 	}
 }

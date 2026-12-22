@@ -37,6 +37,12 @@ history:
       enforced_by, so the guide is not silent. The 'lints-only
       schema_ref' explanation is removed; schema_ref set to
       keywords.case.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      In an SSL data source the fix is withheld for a lowercase
+      `:parameters` that in capitals the builder would take and refuse.
+      Raised by an independent checker.
 issues: []
 ---
 
@@ -60,6 +66,14 @@ Deliberate hand-offs — these forms must NOT produce this code:
 
 It must NOT flag correctly-cased keywords, or keyword names appearing
 without the leading colon (identifiers).
+
+In an SSL data source the data source builder takes the first
+`:PARAMETERS` in capitals as the data source's own. The fix is withheld
+for a lowercase `:parameters` that, in capitals, would give the builder
+more to refuse: a helper's before the data source's own, or one with no
+inline defaults (the SSL runner's RunDS: 2 before, "No default value for
+one or more parameters" after). The finding stays, and its message says
+so in place of asking for capitals.
 
 ## Examples
 

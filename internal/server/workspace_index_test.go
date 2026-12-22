@@ -458,8 +458,12 @@ func TestWorkspaceIndex_DispatchResolvesToClassOnly(t *testing.T) {
 		{"test.GetName", false},
 		// no candidates at all
 		{"nosuch.Thing", false},
-		// unique-procedure fallback into the class file
-		{"Cat.Sub.GetField", true},
+		// unique-procedure fallback into the class file: Cat.Sub may be a
+		// script outside the workspace (the SSL runner runs it there)
+		{"Cat.Sub.GetField", false},
+		// the same fallback from two parts that name no class: Other may be
+		// a script outside the workspace
+		{"Other.GetField", false},
 		// unique-procedure fallback into the ordinary script
 		{"Cat.Sub.GetName", false},
 	}
@@ -517,5 +521,44 @@ func TestWorkspaceIndex_SkipsHiddenDirectories(t *testing.T) {
 	}
 	if got := wi.FileCount(); got != 1 {
 		t.Fatalf("watcher event for a hidden copy must not index it, got %d files", got)
+	}
+}
+
+// [spec feature.workspace_symbols/A5] — the request answers a query
+// matching nothing with an empty list, not null.
+func TestHandleWorkspaceSymbol_NoMatchIsAnEmptyList(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	writeAndIndex(t, wi, dir, "Server Scripts/Core/A.srvscr", ":PROCEDURE Find;\n:ENDPROC;\n")
+	got, err := s.handleWorkspaceSymbol(nopContext, &protocol.WorkspaceSymbolParams{Query: "zzzz"})
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("got %v, %v; want an empty list", got, err)
+	}
+}
+
+// prefixAgrees, which builds no string, answers as the joined form did,
+// for every short pair over a, b and '.'.
+func TestPrefixAgrees_AsTheJoinedForm(t *testing.T) {
+	var all []string
+	var grow func(s string)
+	grow = func(s string) {
+		all = append(all, s)
+		if len(s) < 4 {
+			for _, c := range "ab." {
+				grow(s + string(c))
+			}
+		}
+	}
+	grow("")
+	joined := func(p, name string) bool {
+		return len(p) <= len(name)+1 && (name + ".")[:len(p)] == p || len(p) > len(name) && p[:len(name)+1] == name+"."
+	}
+	for _, p := range all {
+		for _, name := range all {
+			if got, want := prefixAgrees(p, name), joined(p, name); got != want {
+				t.Fatalf("prefixAgrees(%q, %q) = %v, want %v", p, name, got, want)
+			}
+		}
 	}
 }

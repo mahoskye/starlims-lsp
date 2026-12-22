@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strings"
 
-	"starlims-lsp/internal/constants"
 	"starlims-lsp/internal/lexer"
 )
 
@@ -40,7 +39,7 @@ var mssqlDialectMarkers = map[string]bool{
 
 // checkSQLAdvisories runs the info-tier SQL advisory pass over the first
 // string argument of every recognized embedded-SQL call.
-func checkSQLAdvisories(tokens []lexer.Token, opts DiagnosticOptions) []Diagnostic {
+func checkSQLAdvisories(tokens []lexer.Token, pieces []sqlArgPiece, opts DiagnosticOptions) []Diagnostic {
 	if !opts.IncludeInfoDiagnostics {
 		promoted := false
 		for _, code := range sqlAdvisoryCodes {
@@ -60,13 +59,12 @@ func checkSQLAdvisories(tokens []lexer.Token, opts DiagnosticOptions) []Diagnost
 			Severity: SeverityInfo,
 			Range:    tokenToRange(tok),
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     code,
 		})
 	}
 
 	spliceFlaggedCall := -1
-	sqlCallFirstArgPieces(tokens, func(p sqlArgPiece) {
+	for _, p := range pieces {
 		tok := tokens[p.strIdx]
 
 		// A piece that opens or closes inside a '…' character literal is a
@@ -83,12 +81,12 @@ func checkSQLAdvisories(tokens []lexer.Token, opts DiagnosticOptions) []Diagnost
 				add(tok, CodeSQLLiteralSplice,
 					"SQL character literal spliced across string concatenation - prefer a ?param? placeholder: splices are fragile to format, invisible to the parameter APIs, and the classic injection surface")
 			}
-			return
+			continue
 		}
 
 		sqlToks := significantSQLTokens(p.toks)
 		if len(sqlToks) == 0 {
-			return
+			continue
 		}
 
 		checkCommaJoin(tok, sqlToks, add)
@@ -97,7 +95,7 @@ func checkSQLAdvisories(tokens []lexer.Token, opts DiagnosticOptions) []Diagnost
 		checkDialectMix(tok, sqlToks, add)
 		checkSelectStar(tok, sqlToks, add)
 		checkSuspectPlaceholder(tok, sqlToks, add)
-	})
+	}
 
 	return diagnostics
 }
@@ -123,15 +121,17 @@ type sqlArgPiece struct {
 	concatenated bool
 }
 
-// sqlCallFirstArgPieces yields every string piece of the first argument of
-// each recognized embedded-SQL call (SQLExecute plus the positional
+// sqlCallFirstArgPieces returns every string piece of the first argument
+// of each recognized embedded-SQL call (SQLExecute plus the positional
 // family), in source order, lexed as SQL. Every rule that reads SQL text
-// inside a call argument goes through here, so SQL comments, character
+// inside a call argument reads these, so SQL comments, character
 // literals, and ?…? placeholders can never false-trigger a keyword match.
-func sqlCallFirstArgPieces(tokens []lexer.Token, yield func(p sqlArgPiece)) {
+// They are read once for a document and shared by those rules.
+func sqlCallFirstArgPieces(tokens []lexer.Token) []sqlArgPiece {
+	var pieces []sqlArgPiece
 	lastCall := -1
 	inLiteral := false
-	sqlCallFirstArgStrings(tokens, constants.IsSQLFunction, func(callIdx, strIdx int) {
+	sqlCallFirstArgStrings(tokens, func(callIdx, strIdx int) {
 		if callIdx != lastCall {
 			lastCall = callIdx
 			inLiteral = false
@@ -150,8 +150,9 @@ func sqlCallFirstArgPieces(tokens []lexer.Token, yield func(p sqlArgPiece)) {
 			concatenated:    isConcatenationOperand(tokens, strIdx),
 		}
 		inLiteral = p.endsInLiteral
-		yield(p)
+		pieces = append(pieces, p)
 	})
+	return pieces
 }
 
 // sqlEndsInsideLiteral reports whether a lexed SQL fragment ends inside an

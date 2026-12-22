@@ -1,7 +1,8 @@
 := at the top level of an :IF, :WHILE or :CASE condition is almost
 always a mistyped comparison (diag.assignment_in_condition, warning, on
 the := token; the message names the keyword). Two in one condition give
-two findings.
+two findings, and the second of `nMode := 1 .OR. nOut := 2` assigns to
+`1 .OR. nOut`, which does not compile (unexpected_token).
 -- input.ssl --
 :PROCEDURE Drain;
 	:PARAMETERS nLevel, nMode;
@@ -52,6 +53,7 @@ two findings.
 11:14-11:16 warning assignment_in_condition: Assignment ':=' used in CASE condition - did you mean '=' or '=='?
 11:17-11:18 error non_logical_condition: Left operand of '.OR.' is a number literal - '.AND.' and '.OR.' raise at run time on a non-logical left operand
 11:29-11:31 warning assignment_in_condition: Assignment ':=' used in CASE condition - did you mean '=' or '=='?
+11:29-11:31 error unexpected_token: Unexpected ':=' - what it assigns to is no variable, member or element, which the compiler takes no other
 -- diagnostics [--strict --info] --
 4:13-4:15 warning assignment_in_condition: Assignment ':=' used in IF condition - did you mean '=' or '=='?
 7:16-7:18 warning assignment_in_condition: Assignment ':=' used in WHILE condition - did you mean '=' or '=='?
@@ -59,3 +61,4 @@ two findings.
 11:17-11:18 error non_logical_condition: Left operand of '.OR.' is a number literal - '.AND.' and '.OR.' raise at run time on a non-logical left operand
 11:17-11:33 info one_assignment_per_statement: Assignment ':=' is used inside a larger expression - give it a statement of its own
 11:29-11:31 warning assignment_in_condition: Assignment ':=' used in CASE condition - did you mean '=' or '=='?
+11:29-11:31 error unexpected_token: Unexpected ':=' - what it assigns to is no variable, member or element, which the compiler takes no other

@@ -42,6 +42,36 @@ history:
       inside an unterminated :DECLARE list is now flagged on the
       :DEFAULT keyword; it does not compile (verified on STARLIMS 12:
       the compiler expects `;` before `:DEFAULT`).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      In an SSL data source, the plain SSL that the builder leaves alone (every
+      :PARAMETERS but the first, and the procedures that do not hold it) is
+      checked as in a script. A :DEFAULT that no_default_statements_in_datasource
+      already reports gets no second finding. A SQL data source's header is not
+      checked. Raised by an independent checker: the SSL runner refused a
+      helper's misplaced :DEFAULT where the server said nothing.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :DEFAULT with several name and value pairs (`:DEFAULT nA, 1, nB, 2;`)
+      is read whole, and every name of it is checked. The SSL runner gives
+      {1, 2}; the second pair was reported as unexpected_token and its name
+      was not checked. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A misspelled target after a value .F., .T. or NIL (`:DEFAULT bUrgent,
+      .F., nTrys, 3;`) was not reported: the scan stopped at the value as at a
+      keyword. The SSL runner: "Symbol: nTrys is not defined". Raised by an
+      independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A `.T.`, `.F.` or NIL default is a value, not the end of the
+      :PARAMETERS list: the names after it are parameters, and a
+      :DEFAULT of one is not called a non-parameter (the SSL runner:
+      RunDS gives 2). Raised by an independent checker.
 issues: []
 ---
 
@@ -54,8 +84,10 @@ parameter (reference keywords/DEFAULT: the name must already be in the
 current `:PARAMETERS` list), so defaulting a `:DECLARE`d local, a
 misspelled parameter, or a name from another procedure is a defect. The
 range covers the target name; names compare case-insensitively. The
-check runs in non-data-source files; data source files route to their
-own `:DEFAULT` rules.
+check runs in scripts, and on the plain SSL of an SSL data source (every
+`:PARAMETERS` but the first, and the procedures that do not hold it); a
+`:DEFAULT` that `no_default_statements_in_datasource` reports gets no
+second finding, and a SQL data source's header is not checked.
 
 The slug predates the re-scope. The rule used to flag only a `:DECLARE`
 and a `:DEFAULT` sharing one line, which co-fired with
@@ -78,7 +110,8 @@ It must NOT flag:
 - a `:DEFAULT` on a name in the scope's `:PARAMETERS` list, whatever else
   shares its line;
 - a script-level `:DEFAULT` on a script-level parameter;
-- data source files, where this check does not run.
+- a `:DEFAULT` in a data source that `no_default_statements_in_datasource`
+  reports, or one in a SQL data source's header.
 
 ## Examples
 

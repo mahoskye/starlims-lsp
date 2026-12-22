@@ -16,6 +16,26 @@ history:
       New custom request for editors that draw a document's structure
       (SSL Studio's blocks view), which must agree with this server's
       parse instead of parsing SSL themselves (D19).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A keyword ending its line was a statement apart from its operand on the
+      next line (`:IF⏎nA > 0;`, `:PROCEDURE⏎Total;`), where the compiler reads
+      one statement; the parser reads one now, a naming keyword when the next
+      line starts with a bare name. A statement starting with NIL, .T. or .F.
+      gave that value as its keyword. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A naming keyword ending its line (`:INHERIT`, `:INCLUDE`) with a dotted
+      path on the next was a statement apart; the path is a name, and one
+      statement now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A byte-order mark the client keeps lies outside the pieces, as
+      whitespace does: it is an encoding mark, not code. Raised by an
+      independent checker.
 issues: []
 ---
 
@@ -101,7 +121,7 @@ Rules:
 
 ## Acceptance
 
-- A1: Given any SSL fixture in the repository (the idempotence corpus, every scenario input, every SSL example fence of this catalog) or a fuzzed input, when the tree is built, then its pieces (leaves, headers, closers) lie in document order without overlap, only whitespace lies outside them, every whitespace-only line lies in a piece, every node lies inside its parent, a header starts its node and a closer ends it.
+- A1: Given any SSL fixture in the repository (the idempotence corpus, every scenario input, every SSL example fence of this catalog) or a fuzzed input, when the tree is built, then its pieces (leaves, headers, closers) lie in document order without overlap, only whitespace (and a byte-order mark the client keeps at the start, an encoding mark and no code) lies outside them, every whitespace-only line lies in a piece, every node lies inside its parent, a header starts its node and a closer ends it.
 - A2: Given `:PROCEDURE Calc;` with `:PARAMETERS`, `:DEFAULT` and `:RETURN` and an `:ENDPROC;`, when the tree is built, then one `procedure` node named `Calc` (name range on the identifier) has header and closer ranges, a range ending after the closer's `;`, and the children `parameters`, `default`, `statement`.
 - A3: Given a first comment followed by a blank line and a procedure with a comment and an annotation above it, when the tree is built, then the first comment is a `banner`, the comment above the procedure a `docBlock`, and the annotation a `comment`; a first comment directly above a procedure is its `docBlock`.
 - A4: Given nested comment regions Outer and Inner in one list, when the tree is built, then Inner is a `region` child of the `region` Outer, with its name range; a region opened outside a procedure and closed inside it leaves a `regionStart` and a `regionEnd` leaf, and an orphan closer is a `regionEnd` leaf.

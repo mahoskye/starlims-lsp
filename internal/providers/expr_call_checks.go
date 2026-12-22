@@ -100,8 +100,7 @@ func checkFormatArgNotArray(tokens []lexer.Token, calls []parser.CallSite) []Dia
 			Range:    rng,
 			Message: fmt.Sprintf("%s takes ONE array holding every replacement value - wrap the values in braces: %s(template, {...})",
 				subject, subject),
-			Source: "ssl-lsp",
-			Code:   CodeFormatArgNotArray,
+			Code: CodeFormatArgNotArray,
 		})
 	}
 
@@ -126,7 +125,8 @@ func checkFormatArgNotArray(tokens []lexer.Token, calls []parser.CallSite) []Dia
 // A dotted literal name is left alone: how it is bound depends on how the
 // server compiles, and these shapes were not run for it (D17). Inside a
 // class a one-part literal target is already doproc_in_class, and the
-// other forms were not run there.
+// other forms were not run there; a name in a variable is resolved at run
+// time there too, and `DoProc(sName,)` raises as in a script.
 func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSite) []Diagnostic {
 	var diagnostics []Diagnostic
 
@@ -143,7 +143,6 @@ func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSit
 			Severity: SeverityError,
 			Range:    rng,
 			Message:  message,
-			Source:   "ssl-lsp",
 			Code:     CodeDoProcArgsNotArrayLiteral,
 		})
 	}
@@ -155,10 +154,12 @@ func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSit
 		if call.Call == nil || call.Call.Start < 0 || call.Call.Start >= len(tokens) {
 			continue
 		}
-		if classLine > 0 && tokens[call.Call.Start].Line >= classLine {
+		if IsDotGluedName(tokens, call.Call.Start) {
 			continue
 		}
-		target, args := call.Args[0], call.Args[1]
+		// Parentheses change nothing on the target either: the SSL runner
+		// refuses `DoProc(("Helper"), a)` as it does `DoProc("Helper", a)`.
+		target, args := stripGroups(call.Args[0]), call.Args[1]
 
 		isString := target.Kind == parser.ExprLiteral && target.Start == target.End &&
 			target.Start >= 0 && target.Start < len(tokens) && tokens[target.Start].Type == lexer.TokenString
@@ -174,7 +175,7 @@ func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSit
 			continue
 		}
 		name := tokens[target.Start]
-		if strings.Contains(name.Text, ".") {
+		if strings.Contains(name.Text, ".") || classLine > 0 && tokens[call.Call.Start].Line >= classLine {
 			continue
 		}
 
@@ -195,7 +196,7 @@ func checkDoProcArgsNotArrayLiteral(tokens []lexer.Token, calls []parser.CallSit
 
 		// Parentheses change nothing: `({1, 2})` is still an array literal,
 		// `(aArgs)` is still a variable.
-		switch unwrapGroup(args).Kind {
+		switch stripGroups(args).Kind {
 		case parser.ExprArrayLiteral, parser.ExprUnknown, parser.ExprGroup:
 			continue
 		}
@@ -248,59 +249,33 @@ func receiverDisplayName(e *parser.Expr) string {
 }
 
 // builtinMaxArity maps lowercase builtin names to the maximum argument
-// count their published signature accepts. Functions whose signature is
-// variadic ("..."), unparseable, or absent are NOT in the map — unknown
-// arity must never flag. Built once from both signature fields: the
-// published signature string (counts optional [x] parameters) and the
-// parameter rows (or the longest call form), taking the larger of the two.
+// count their published signature accepts: the parameter rows, or the
+// longest call form. Functions that are variadic, or whose signature is
+// cut short, are NOT in the map — unknown arity must never flag.
 var builtinMaxArity = buildBuiltinMaxArity()
 
 func buildBuiltinMaxArity() map[string]int {
-	arity := make(map[string]int, len(constants.GeneratedFunctionSummaries))
-	for lower, meta := range constants.GeneratedFunctionSummaries {
-		sig := meta.Signature
-		open := strings.IndexByte(sig, '(')
-		close := strings.LastIndexByte(sig, ')')
-		if open < 0 || close <= open {
+	arity := make(map[string]int, len(constants.SSLFunctionSignatures))
+	for lower, sig := range constants.SSLFunctionSignatures {
+		if sig.Variadic || sig.ArityUnknown {
 			continue
 		}
-		inner := strings.TrimSpace(sig[open+1 : close])
-		if strings.Contains(inner, "...") {
-			continue
-		}
-		count := 0
-		if inner != "" {
-			depth := 0
-			count = 1
-			for _, r := range inner {
-				switch r {
-				case '(', '[', '{':
-					depth++
-				case ')', ']', '}':
-					depth--
-				case ',':
-					if depth == 0 {
-						count++
-					}
-				}
+		// A function with alternative call forms accepts at most its
+		// longest form, not the union of every form's parameters.
+		n := len(sig.Parameters)
+		if len(sig.Forms) > 0 {
+			n = 0
+			for _, f := range sig.Forms {
+				n = max(n, len(f.Parameters))
 			}
 		}
-		if sig, ok := constants.SSLFunctionSignatures[lower]; ok {
-			// A function with alternative call forms accepts at most its
-			// longest form, not the union of every form's parameters.
-			n := len(sig.Parameters)
-			if len(sig.Forms) > 0 {
-				n = 0
-				for _, f := range sig.Forms {
-					n = max(n, len(f.Parameters))
-				}
-			}
-			count = max(count, n)
-		}
-		arity[lower] = count
+		arity[lower] = n
 	}
 	return arity
 }
+
+// exactArity are the builtins whose argument count the compiler checks.
+var exactArity = map[string]int{"iif": 3}
 
 // checkBuiltinExcessArguments flags builtin calls that pass more arguments
 // than the builtin's published signature accepts
@@ -318,12 +293,33 @@ func checkBuiltinExcessArguments(tokens []lexer.Token, calls []parser.CallSite) 
 		if call.Qualified() {
 			continue
 		}
+		if call.Call != nil && IsDotGluedName(tokens, call.Call.Start) {
+			continue
+		}
 		lower := strings.ToLower(call.Name)
 		maxArgs, known := builtinMaxArity[lower]
 		if !known {
 			continue
 		}
 		args := call.EffectiveArgs()
+		if want := exactArity[lower]; want > 0 {
+			// The compiler counts IIf's arguments, skipped slots too, and
+			// refuses any other count ("Invalid number of arguments for
+			// function IIF." in the SSL runner): nothing is dropped.
+			if all := call.Args; len(all) > want {
+				args = all
+				if anchor, ok := exprRange(tokens, call.Call.Children[0]); ok {
+					diagnostics = append(diagnostics, Diagnostic{
+						Severity: SeverityError,
+						Range:    anchor,
+						Message: fmt.Sprintf("'%s' takes exactly %d arguments and is given %d - the compiler refuses the call",
+							constants.SSLFunctionSignatures[lower].Name, want, len(args)),
+						Code: CodeBuiltinExcessArguments,
+					})
+				}
+			}
+			continue
+		}
 		// Trailing skipped slots pass nothing: `DoProc("P", {1},,)` is
 		// exactly `DoProc("P", {1})` and trailing_skip_commas reports it,
 		// so only real surplus arguments count (issue #328).
@@ -352,9 +348,8 @@ func checkBuiltinExcessArguments(tokens []lexer.Token, calls []parser.CallSite) 
 			Severity: SeverityWarning,
 			Range:    anchor,
 			Message: fmt.Sprintf("'%s' accepts at most %d argument(s) - the compiler silently drops the surplus %d argument%s (never evaluated)",
-				constants.GeneratedFunctionSummaries[lower].Title, maxArgs, len(surplus), plural),
-			Source: "ssl-lsp",
-			Code:   CodeBuiltinExcessArguments,
+				constants.SSLFunctionSignatures[lower].Name, maxArgs, len(surplus), plural),
+			Code: CodeBuiltinExcessArguments,
 		})
 	}
 

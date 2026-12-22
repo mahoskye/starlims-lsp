@@ -26,6 +26,12 @@ history:
     note: >-
       schema_ref corrected to lints.compile_errors.rules.one_class_per_file; the old path stopped resolving
       when the style guide moved these lints under a rules list.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A :CLASS in an inline-code body is text, not a second class: it was
+      an error, and the SSL runner builds the class (1). Raised by an
+      independent checker.
 issues: []
 ---
 

@@ -3,7 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
+	"slices"
 	"sort"
 
 	"starlims-lsp/internal/constants"
@@ -78,8 +79,24 @@ type ExportedData struct {
 	Keywords  []string           `json:"keywords"`
 }
 
-// runExportSignatures handles the --export-signatures CLI mode.
-func runExportSignatures() {
+// exportSignaturesMain handles the --export-signatures CLI mode.
+func exportSignaturesMain(args []string, stdout, stderr io.Writer) int {
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		fmt.Fprint(stdout, `starlims-lsp --export-signatures - Export SSL built-in signatures as JSON
+
+Usage:
+  starlims-lsp --export-signatures
+
+Exports built-in SSL function signatures, classes, operators, and keywords
+as a formatted JSON object on stdout. Takes no additional flags or arguments.
+`)
+		return exitOK
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "Error: unexpected argument %q for --export-signatures\nRun 'starlims-lsp --export-signatures --help' for usage.\n", args[0])
+		return exitUsage
+	}
+
 	data := ExportedData{
 		Version:   version,
 		Functions: make([]ExportedFunction, 0, len(constants.SSLFunctionSignatures)),
@@ -181,12 +198,13 @@ func runExportSignatures() {
 		data.Operators = append(data.Operators, entry)
 	}
 
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(data); err != nil {
-		fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+		return exitFinding
 	}
+	return exitOK
 }
 
 func toLower(s string) string {

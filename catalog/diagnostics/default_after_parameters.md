@@ -26,6 +26,22 @@ history:
       "ended" at the first comment and the following :DEFAULT flagged.
       Comment transparency now means comments never touch statement
       tracking — only `;` ends a statement.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      In an SSL data source, the plain SSL that the builder leaves alone (every
+      :PARAMETERS but the first, and the procedures that do not hold it) is
+      checked as in a script. A :DEFAULT that no_default_statements_in_datasource
+      already reports gets no second finding. A SQL data source's header is not
+      checked. Raised by an independent checker: the SSL runner refused a
+      helper's misplaced :DEFAULT where the server said nothing.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :REGION between :PARAMETERS and :DEFAULT made the :DEFAULT misplaced,
+      and one before :PARAMETERS or :INHERIT did the same for parameters_first
+      and inherit_position; the SSL runner runs the first (3). A region is
+      text, no statement. Raised by an independent checker.
 issues: []
 ---
 
@@ -35,10 +51,11 @@ Fires an error on each statement-initial `:DEFAULT` whose immediately
 preceding statement is neither a `:PARAMETERS` statement nor another
 `:DEFAULT`. Comments are structurally transparent — they do not break the
 `:PARAMETERS` -> `:DEFAULT` sequence. The check is purely sequential over
-the token stream (no per-procedure scoping) and does not run for data
-source files, where `:DEFAULT` usage is governed by the datasource rules
-(`no_default_statements_in_datasource` / `datasource_default_required`)
-instead.
+the token stream (no per-procedure scoping). In an SSL data source it
+runs on the plain SSL there too: the builder rewrites only the first
+`:PARAMETERS`, and the rest of the file is a script's code. A `:DEFAULT`
+that `no_default_statements_in_datasource` reports gets no second
+finding, and a SQL data source's header is not checked.
 
 It must NOT flag:
 

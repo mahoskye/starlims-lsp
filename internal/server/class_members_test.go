@@ -138,6 +138,13 @@ func TestHandleCompletion_TypedMemberNameKeepsTheMemberList(t *testing.T) {
 		s := newTestServerWithDocument(strings.Replace(counterClass("Counter"), "\tMe:\n", typed, 1))
 		wantLabels(t, typed, completeAfter(t, s, testURI, ":Bu", false), "nCount", "Bump", "Current")
 	}
+	// So may the name stand a space or a line away from the colon: the
+	// SSL runner reads `Me: Bump(1)` as `Me:Bump(1)` (feature.call_graph
+	// A24).
+	for _, typed := range []string{"\tMe: Bu\n", "\tnCount := Me:\n\t\tBu\n", "\tMe : Bu\n"} {
+		s := newTestServerWithDocument(strings.Replace(counterClass("Counter"), "\tMe:\n", typed, 1))
+		wantLabels(t, typed, completeAfter(t, s, testURI, strings.TrimSpace(typed), false), "nCount", "Bump", "Current")
+	}
 
 	script := func(line string) *SSLServer {
 		return newTestServerWithDocument(":PROCEDURE Send;\n:PARAMETERS oOther, aRows;\n:DECLARE oMail, sText;\noMail := Email{};\n" + line + "\n:ENDPROC;\n")

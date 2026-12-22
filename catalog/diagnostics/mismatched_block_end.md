@@ -34,12 +34,12 @@ issues: []
 
 ## Behavior
 
-Part of the block-pairing scanner (`CheckUnclosedBlocks`, on by default).
-Flags a block-end keyword (`:ENDIF`, `:ENDWHILE`, `:NEXT`, `:ENDCASE`,
-`:ENDTRY`, `:ENDPROC`, `:ENDREGION`, `:ENDINLINECODE`) that closes a
-different construct than the innermost open block, when no matching opener
-exists anywhere below it on the block stack. The diagnostic is an error
-ranged on the end keyword; the mismatched opener stays on the stack (and is
+Part of the block-pairing scanner, which always runs. Flags a block-end
+keyword (`:ENDIF`, `:ENDWHILE`, `:NEXT`, `:ENDCASE`, `:ENDTRY`,
+`:ENDPROC`, `:ENDREGION`, `:ENDINLINECODE`) that closes a different
+construct than the innermost open block, when no matching opener exists
+anywhere below it on the block stack. The diagnostic is an error ranged on
+the end keyword; the mismatched opener stays on the stack (and is
 typically also reported as `unclosed_block` at end of file).
 
 This code is reserved for the truly-crossed case. It must NOT fire when:

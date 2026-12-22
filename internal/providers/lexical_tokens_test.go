@@ -83,12 +83,15 @@ func TestLexicalTokensQuoteStyles(t *testing.T) {
 		"sB := 'say \"hi\"';\n" +
 		"sC := [WHERE NAME = 'x'];\n" +
 		"sD := aRows[1];\n" +
-		"sE := \"\";\n"
+		"sE := \"\";\n" +
+		"sF := {\"a\", \"b\"}[n];\n"
 	wantTokens(t, lexicalDesc(src, false),
 		`string 1:7-1:13 "it's"`,
 		`string 2:7-2:17 'say "hi"'`,
 		`string 3:7-3:25 [WHERE NAME = 'x']`,
 		`string 5:7-5:9 ""`,
+		`string 6:8-6:11 "a"`,
+		`string 6:13-6:16 "b"`,
 	)
 }
 
@@ -132,11 +135,14 @@ func TestLexicalTokensMultiLineAndUnterminated(t *testing.T) {
 	)
 
 	// A comment or a string that never ends runs to the end of the
-	// document, without the final line break.
+	// document, its final line break included: what is typed after it is
+	// still comment or string. [spec feature.lexical_tokens/A14]
 	wantTokens(t, lexicalDesc("nA := 1;\n/* never ends\nnB := 2\n", false),
-		"comment 2:1-3:8 /* never ends⏎nB := 2")
+		"comment 2:1-4:1 /* never ends⏎nB := 2⏎")
 	wantTokens(t, lexicalDesc("sA := \"never ends\nnB := 2;\n", false),
-		"string 1:7-2:9 \"never ends⏎nB := 2;")
+		"string 1:7-3:1 \"never ends⏎nB := 2;⏎")
+	wantTokens(t, lexicalDesc("/* never ends\n\n\n", false),
+		"comment 1:1-4:1 /* never ends⏎⏎⏎")
 }
 
 func TestLexicalTokensRegionBodyAndCodeBlock(t *testing.T) {
@@ -147,7 +153,8 @@ func TestLexicalTokensRegionBodyAndCodeBlock(t *testing.T) {
 		"fnPick := {|sId| sId == \"A\"};\n"
 	wantTokens(t, lexicalDesc(src, false),
 		"keyword 1:1-1:8 :REGION",
-		"text 1:15-2:56 ⏎SELECT ID FROM SAMPLES /* not a comment; \"nor a string\"",
+		// The body runs to its :ENDREGION, the line break before it included.
+		"text 1:15-3:1 ⏎SELECT ID FROM SAMPLES /* not a comment; \"nor a string\"⏎",
 		"keyword 3:1-3:11 :ENDREGION",
 		`codeBlock 4:11-4:29 {|sId| sId == "A"}`,
 	)
@@ -251,8 +258,11 @@ func TestLexicalTokensAgreeWithSemanticTokens(t *testing.T) {
 	overlaps := func(a, b Range) bool {
 		return positionBefore(a.Start, b.End) && positionBefore(b.Start, a.End)
 	}
+	fixtures := treeFixtures(t)
+	fixtures["codeblock_dispatch"] = ":PROCEDURE Calc;\n\t:RETURN 1;\n:ENDPROC;\nfn := {|x| DoProc(\"Calc\", {x})};\n"
 	checked := 0
-	for name, src := range treeFixtures(t) {
+	checkedCodeBlock := 0
+	for name, src := range fixtures {
 		lexed := lexer.NewLexer(src).Tokenize()
 		lexical := GetLexicalTokens(src, lexed, false)
 		for _, sem := range GetSemanticTokens(src, lexed, nil, SemanticTokenOptions{}) {
@@ -261,18 +271,21 @@ func TestLexicalTokensAgreeWithSemanticTokens(t *testing.T) {
 					continue
 				}
 				checked++
-				// A name never lies in a comment, a keyword, a region body
-				// or a code block; the one token in a string is a dispatch
-				// target, which lies wholly inside it.
-				if lex.Kind != LexicalString || !inside(sem.Range, lex.Range) || sem.Type != SemanticFunction {
+				if lex.Kind == LexicalCodeBlock {
+					checkedCodeBlock++
+				}
+				// A name never lies in a comment, a keyword or a region body;
+				// a token in a string or code block is a dispatch target,
+				// which lies wholly inside it.
+				if (lex.Kind != LexicalString && lex.Kind != LexicalCodeBlock) || !inside(sem.Range, lex.Range) || sem.Type != SemanticFunction {
 					t.Errorf("%s: semantic token %+v (type %s) overlaps the %s at %+v",
 						name, sem.Range, SemanticTokenTypes[sem.Type], lex.Kind, lex.Range)
 				}
 			}
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no fixture has a dispatch target inside a string")
+	if checked == 0 || checkedCodeBlock == 0 {
+		t.Fatalf("expected dispatch target overlaps in both string (%d) and codeBlock (%d)", checked, checkedCodeBlock)
 	}
 }
 

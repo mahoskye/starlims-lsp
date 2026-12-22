@@ -25,12 +25,6 @@ type formatCLIOptions struct {
 	files []string
 }
 
-// runFormat handles the --format CLI mode: stdout (default), --write
-// (in place), or --check (exit 1 when files need formatting).
-func runFormat(args []string) {
-	os.Exit(formatMain(args, os.Stdin, os.Stdout, os.Stderr))
-}
-
 // formatMain runs one --format invocation against the given streams and
 // returns the process exit code (feature.cli_contract): 0 success, 1 an
 // I/O failure or --check finding a file to change, 2 a usage error.
@@ -73,7 +67,9 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	hasErrors := false
 	needsFormat := []string{}
-	for i, filePath := range opts.files {
+	wroteAny := false
+	prevEndedNewline := true
+	for _, filePath := range opts.files {
 		content, err := os.ReadFile(filePath)
 		if err == nil {
 			err = checkTextEncoding(content)
@@ -101,8 +97,12 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		default:
 			var err error
-			if i > 0 {
-				_, err = fmt.Fprintln(stdout)
+			if wroteAny && len(formatted) > 0 {
+				if prevEndedNewline {
+					_, err = fmt.Fprintln(stdout)
+				} else {
+					_, err = io.WriteString(stdout, "\n\n")
+				}
 			}
 			if len(opts.files) > 1 {
 				fmt.Fprintf(stderr, "==> %s <==\n", filePath)
@@ -113,6 +113,10 @@ func formatMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if err != nil {
 				fmt.Fprintf(stderr, "Error writing output: %v\n", err)
 				return exitFinding
+			}
+			if len(formatted) > 0 {
+				wroteAny = true
+				prevEndedNewline = strings.HasSuffix(formatted, "\n")
 			}
 		}
 	}
@@ -232,8 +236,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 				return opts, err
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 {
-				return opts, fmt.Errorf("--indent-size must be a positive integer")
+			if err != nil || n < 1 || n > 8 {
+				return opts, fmt.Errorf("--indent-size must be an integer from 1 to 8")
 			}
 			opts.fmt.IndentSize = n
 		case "--max-line-length":
@@ -242,8 +246,8 @@ func parseFormatArgs(args []string) (formatCLIOptions, error) {
 				return opts, err
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
-				return opts, fmt.Errorf("--max-line-length must be a non-negative integer (0 disables wrapping)")
+			if err != nil || n < 0 || n > 200 {
+				return opts, fmt.Errorf("--max-line-length must be an integer from 0 to 200 (0 disables wrapping)")
 			}
 			opts.fmt.MaxLineLength = n
 		case "--no-sql":
@@ -323,13 +327,24 @@ func formatContent(content string, opts providers.FormattingOptions, dataSource 
 	// so it must only ever see known data sources: an ordinary script with
 	// no colon keyword and no `:=` is still SSL (issue #255).
 	// A byte-order mark is no part of what is classified (issue #255).
-	if dataSource && providers.IsSQLModeDataSource(strings.TrimPrefix(content, "\uFEFF")) {
+	// Normalize bare CR before SQL-mode classification so `--` comments in
+	// bare-CR SSL data sources do not run to EOF (feature.cli_contract A21).
+	if dataSource && providers.IsSQLModeDataSource(providers.LineEndsAsLF(strings.TrimPrefix(content, "\uFEFF"))) {
 		return content
 	}
 
-	edits := providers.FormatDocument(content, opts)
+	// A line that ends with CR alone is a line, and the output has LF
+	// there. Inside a string or a :REGION body the CR is part of a value
+	// and stays (feature.formatting A10). If the document ends in an
+	// unterminated string, leave the original text untouched (feature.cli_contract A21).
+	normalized := providers.KeepValueLineEnds(content)
+	if providers.HasUnterminatedString(normalized) {
+		return content
+	}
+	opts.DataSource = dataSource
+	edits := providers.FormatDocument(normalized, opts)
 	if len(edits) > 0 {
 		return edits[0].NewText
 	}
-	return content
+	return normalized
 }

@@ -49,7 +49,7 @@ func (s *SSLServer) handleLexicalTokens(params *LexicalTokensParams) (*LexicalTo
 	tokens := providers.GetLexicalTokens(content, cache.Tokens, isDataSourceURI(uri))
 
 	// Never nil, so a document with no tokens answers with an empty list.
-	m := newUTF16Mapper(content)
+	m := s.mapperFor(uri, content)
 	out := make([]LexicalToken, len(tokens))
 	for i, token := range tokens {
 		out[i] = LexicalToken{Kind: token.Kind, Range: m.rng(token.Range)}

@@ -1,7 +1,9 @@
 Near miss for inline_code_naming: one block named with a bare identifier
-and one with a quoted string, the two forms the style guide allows, with
-a comment line between the keyword and the name (skipped when
-matching). Clean.
+and one with a quoted string, the two forms the style guide allows. A
+comment between the keyword and the name runs to its first ';' and takes
+the head's: no inline code is made (the SSL runner: GetInlineCode
+("Greeting") gives ""), which unexpected_token reports, and formatting
+leaves the text as it stands.
 -- input.ssl --
 :BEGININLINECODE
 /* the default greeting;
@@ -15,16 +17,16 @@ sFarewell := "goodbye";
 :ENDINLINECODE;
 -- format --
 :BEGININLINECODE
-	/* the default greeting;
-	Greeting;
-	:DECLARE sGreeting;
-
-	sGreeting := "hello";
+/* the default greeting;
+Greeting;
+:DECLARE sGreeting;
+sGreeting := "hello";
 :ENDINLINECODE;
 :BEGININLINECODE "Farewell";
-	:DECLARE sFarewell;
-
-	sFarewell := "goodbye";
+:DECLARE sFarewell;
+sFarewell := "goodbye";
 :ENDINLINECODE;
 -- diagnostics --
+2:1-2:25 error unexpected_token: Unexpected '/* the default greeting;' - expected a name after ':BEGININLINECODE' - a comment runs to its first ';', so this one takes the head's, and no inline code is made
 -- diagnostics [--strict --info] --
+2:1-2:25 error unexpected_token: Unexpected '/* the default greeting;' - expected a name after ':BEGININLINECODE' - a comment runs to its first ';', so this one takes the head's, and no inline code is made

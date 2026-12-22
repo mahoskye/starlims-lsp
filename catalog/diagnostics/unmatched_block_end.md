@@ -42,8 +42,7 @@ nothing open inside a procedure is stray exactly as it is at top level.
 The range covers the end keyword. `:ENDFOR` is never reported here — it
 is `endfor_invalid`'s.
 
-Gated by the `CheckUnclosedBlocks` option, which defaults on and has no
-user-facing configuration key; per-rule severity/off is available through
+Always runs; per-rule severity/off is available through
 `ssl.diagnostics.rules`.
 
 It must NOT flag:

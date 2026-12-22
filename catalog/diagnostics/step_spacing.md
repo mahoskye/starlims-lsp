@@ -27,6 +27,13 @@ history:
       this rule — it parses as member access and was reported as a generic
       unexpected_token — so that diagnostic now carries a hint naming the
       missing space, and this entry says which rule owns which shape.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): a glued `:STEP` after a name, call or
+      subscript limit was read as a member of the limit and reported
+      as a parse error, though the SSL runner runs the loop; it is
+      the head's keyword, and this rule's, as after a number.
 issues: []
 ---
 
@@ -41,18 +48,15 @@ The check is keyed purely on the `:STEP` keyword in the token stream: it
 does not verify the surrounding `:FOR` header (a `:STEP` outside a loop is
 someone else's diagnostic — this rule still only inspects the spacing).
 
-Only a limit that cannot continue into member access — a numeric literal,
-as in `10:STEP` — leaves `:STEP` lexed as the keyword. With an identifier,
-call, or subscript limit (`:TO nMax:STEP 2`), the glued `:STEP` parses as
-a member of the limit, the header then fails to parse, and
-`diag.unexpected_token` reports it at error severity with the hint
-`(missing space before ':STEP'?)`. That shape is not this rule's.
+The limit may be any expression: after `:TO`, a glued `:STEP` is the
+head's keyword whether the limit is a number, a name, a call or a
+subscript (`:TO nMax:STEP 2`), and the header parses and runs (the SSL
+runner reads `:TO` and `:STEP` where the head is due one as its own, and
+any other `:Word` after a value as a member).
 
 It must NOT flag:
 
 - `:STEP` with whitespace before it (space, tab, or start of line);
-- a `:STEP` glued to an identifier, call, or subscript limit — reported
-  as `diag.unexpected_token` (above);
 - a `:STEP` that is the very first token of the file;
 - the letters "STEP" inside identifiers, strings, or comments — only
   keyword tokens are inspected.
@@ -71,7 +75,7 @@ nTotal := nTotal + i;
 :ENDPROC;
 ```
 
-### Does not flag
+### Flags
 
 ```ssl
 :PROCEDURE Demo;

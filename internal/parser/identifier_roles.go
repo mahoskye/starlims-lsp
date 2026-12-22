@@ -57,34 +57,6 @@ var statementNameRoles = map[string]IdentifierRole{
 	"BEGININLINECODE": RoleBlockName,
 }
 
-// String names the role for tests and debugging.
-func (r IdentifierRole) String() string {
-	switch r {
-	case RoleVariable:
-		return "variable"
-	case RoleMember:
-		return "member"
-	case RoleCall:
-		return "call"
-	case RoleInstantiation:
-		return "instantiation"
-	case RoleDeclaredName:
-		return "declared"
-	case RoleProcedureName:
-		return "procedure"
-	case RoleLabelName:
-		return "label"
-	case RoleClassName:
-		return "class"
-	case RoleModulePath:
-		return "module"
-	case RoleBlockName:
-		return "block"
-	default:
-		return "unclassified"
-	}
-}
-
 // IdentifierRoles classifies every token position in the stream. The
 // result is indexed by token index and is always len(tokens) long.
 func IdentifierRoles(tokens []lexer.Token) []IdentifierRole {
@@ -112,8 +84,18 @@ func IdentifierRoles(tokens []lexer.Token) []IdentifierRole {
 		if role, ok := statementNameRoles[keyword]; ok {
 			// The names end with the line as well as with the `;`: a
 			// statement still missing its terminator must not claim the
-			// words of the next one.
-			for j := i + 1; j < len(tokens) && tokens[j].Line == t.Line && tokens[j].Text != ";"; j++ {
+			// words of the next one. They may start on a later line, past
+			// line breaks and comments (`:INCLUDE` then `Lib.Util;`), which
+			// SSL reads as the statement's name; the line they start on is
+			// the one they end with.
+			first := i + 1
+			for first < len(tokens) && (tokens[first].Type == lexer.TokenWhitespace || tokens[first].Type == lexer.TokenComment) {
+				first++
+			}
+			if first >= len(tokens) || tokens[first].Type == lexer.TokenKeyword {
+				continue
+			}
+			for j := first; j < len(tokens) && tokens[j].Line == tokens[first].Line && tokens[j].Text != ";"; j++ {
 				// The lexer keeps a dotted tail (`.Util`) as one token that
 				// is no identifier; it is as much the name as the rest.
 				if tokens[j].Type == lexer.TokenIdentifier || tokens[j].Type == lexer.TokenUnknown {

@@ -17,6 +17,24 @@ history:
       Split from class_member_order, which reported a misplaced :INHERIT
       as an info-tier ordering note. The reference (keywords/INHERIT)
       makes it a compile error. Zero findings on the private corpus.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A comment between :CLASS and its name (`:CLASS /* the kid; Kid;`) made
+      the name a statement before :INHERIT, a false error; the SSL runner
+      builds the class. A comment is no statement and ends none. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      An inline-code block between :CLASS and :INHERIT was taken for a
+      statement; it is text, as a region is, and the SSL runner makes the
+      object. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An empty statement (`;`) counted as a statement in front of :INHERIT, or
+      swallowed the next one, so the rule flagged or missed by the count of
+      `;`. It is nothing now. Raised by an independent checker.
 issues: []
 ---
 

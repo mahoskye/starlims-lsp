@@ -1,0 +1,40 @@
+A `.AND.`, `.OR.` or `.NOT.` written straight after a name or a number is
+no operator to SSL: the dot joins what is before it (`nA.AND.nB` is one
+undefined name, `0.` a number). It is reported as an error and formatting
+keeps it as written (diag.glued_logical_operator, fmt.operator_spacing).
+A space before the operator, or a closing delimiter, makes it the
+operator, and formatting spaces it.
+-- input.ssl --
+:PROCEDURE Both;
+	:PARAMETERS nA, nB;
+	:DECLARE bBoth;
+	bBoth := nA.AND.nB;
+	:IF nA>0.OR.nB>0;
+		bBoth := .F.;
+	:ENDIF;
+	bBoth := nA>0 .AND.nB>0;
+	bBoth := (nA>0).AND.(nB>0);
+	:RETURN bBoth;
+:ENDPROC;
+-- format --
+:PROCEDURE Both;
+	:PARAMETERS nA, nB;
+	:DECLARE bBoth;
+
+	bBoth := nA.AND.nB;
+
+	:IF nA > 0.OR.nB > 0;
+		bBoth := .F.;
+	:ENDIF;
+
+	bBoth := nA > 0 .AND. nB > 0;
+	bBoth := (nA > 0) .AND. (nB > 0);
+
+	:RETURN bBoth;
+:ENDPROC;
+-- diagnostics --
+4:13-4:18 error glued_logical_operator: SSL reads no '.AND.' here: its dot joins 'nA' before it, so the line fails when it runs. Put a space before '.AND.'
+5:10-5:14 error glued_logical_operator: SSL reads no '.OR.' here: its dot joins '0' before it, so the line fails when it runs. Put a space before '.OR.'
+-- diagnostics [--strict --info] --
+4:13-4:18 error glued_logical_operator: SSL reads no '.AND.' here: its dot joins 'nA' before it, so the line fails when it runs. Put a space before '.AND.'
+5:10-5:14 error glued_logical_operator: SSL reads no '.OR.' here: its dot joins '0' before it, so the line fails when it runs. Put a space before '.OR.'

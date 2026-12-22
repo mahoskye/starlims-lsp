@@ -7,8 +7,6 @@ package parser
 // from tokens. Nothing here runs during the structural Parse(); the trees
 // are built on demand, so the fast structural path stays fast.
 
-import "starlims-lsp/internal/lexer"
-
 // CallSite is one call expression found in a token stream, together with
 // the context a consumer needs to judge it.
 type CallSite struct {
@@ -48,18 +46,10 @@ func (c CallSite) EffectiveArgs() []*Expr {
 	return c.Args
 }
 
-// CollectCalls returns every call expression in the token stream, in
-// source order (a nested call follows the call it sits inside). Regions
-// the expression parser could not resolve simply yield no call sites —
-// unknown is never reported as evidence.
-// API (no production caller): the token-stream entry point; the providers call CollectCallsIn over statements they already extracted.
-func CollectCalls(tokens []lexer.Token) []CallSite {
-	return CollectCallsIn(ExtractStatementExpressions(tokens))
-}
-
-// CollectCallsIn is CollectCalls over an already-extracted statement list,
-// for callers that need both views and should not pay for extraction
-// twice.
+// CollectCallsIn returns every call expression of an already-extracted
+// statement list, in source order (a nested call follows the call it sits
+// inside). Regions the expression parser could not resolve yield no call
+// sites: unknown is never reported as evidence.
 func CollectCallsIn(stmts []StatementExprs) []CallSite {
 	var out []CallSite
 	for _, se := range stmts {

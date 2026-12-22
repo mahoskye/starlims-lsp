@@ -39,6 +39,12 @@ history:
       being constant-style names (3,554) that had been typed numeric.
       Authority corrected tool -> authoritative to mirror the style guide
       record (explicit_type_conversion).
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A number with a unary plus is numeric: `"a" + +1` had no finding,
+      and the SSL runner refuses it ("invalid operand: 1 … for operator:
+      +"). Raised by an independent checker.
 issues: []
 ---
 

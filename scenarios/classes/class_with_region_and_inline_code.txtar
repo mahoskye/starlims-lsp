@@ -51,9 +51,8 @@ SELECT s.SampleId, s.Status
 :ENDREGION;
 
 :BEGININLINECODE Snippet;
-	:PARAMETERS nLeft, nRight;
-
-	:RETURN nLeft + nRight;
+:PARAMETERS nLeft, nRight;
+:RETURN nLeft + nRight;
 :ENDINLINECODE;
 -- diagnostics --
 -- diagnostics [--strict --info] --

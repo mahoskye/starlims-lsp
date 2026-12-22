@@ -72,7 +72,7 @@ says can be seen in the server's answers. The word in brackets is its name in
    left open, an array read at index 0. Each is reported once, at the place
    it is made, and goes when it is mended. A suppression comment and a
    severity setting change what they say they change. A mistake no rule
-   claims (a call to a procedure that is not there) is a request.
+   claims (a read of a field that is not there) is a request.
 4. **Mend with a quick fix (`fix`).** In a script with mistakes that have a
    fix (bare `AND`, a keyword in lower case), take the quick fix for one
    problem and Fix All for the rest. The text after each is valid, does
@@ -98,9 +98,10 @@ says can be seen in the server's answers. The word in brackets is its name in
    each step.
 9. **Work with a class (`class`).** In `DueRule` and `RushDueRule`: complete
    after `Me:` and `Base:`, find the class's method calls and its parent in
-   the call graph, and see the class's own mistakes reported. Going to a
-   method from its call is not claimed by the catalog; it is a request in
-   FINDINGS.md.
+   the call graph, and see the class's own mistakes reported. Go from
+   `Me:Method()`, `Base:Method()` and a method called on an object made
+   with `CreateUdObject` to the method, from a class name to the class,
+   and from a field to its `:DECLARE`; references lists the same calls.
 10. **Work with a data source (`data-source`).** Open a SQL data source and
     one written in SSL. Problems, formatting and `RunDS` navigation treat
     each as what it is, and its parameters are known where it is called.

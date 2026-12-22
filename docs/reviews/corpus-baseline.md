@@ -292,3 +292,37 @@ the outputs compared; no file failed to format under either.
   and both builds change 5,350 files from their original text.
 - Counted again after the comments inside a re-laid SQL string got LF too:
   the same numbers, so that part changes no corpus file.
+
+## 2026-12-18 — the open findings of the round mended (QA round before v0.36)
+
+**Binaries:** v0.35.0 built from its tag, the branch `fix/qa-round-open` at
+`5622e46`, and the working tree with every open finding of the round
+mended. Same corpus. Each file was formatted by the builds with default
+settings and the outputs compared in memory; no file failed to format.
+
+Formatting:
+
+- Against v0.35.0, 848 files format differently (649 server scripts, 199
+  data sources): 31,961 lines of v0.35.0's output become 21,351. Under the
+  new `detectSQLStrings` default alone it was 1,001 files: a query held in
+  a variable whose one use is the first argument of a SQL function is laid
+  out again (feature.formatting A21).
+- With `--detect-sql-strings`, 52 files format differently from v0.35.0:
+  the mends other than the default.
+- Against `5622e46`, 205 files format differently (141 server scripts, 64
+  data sources): 2,605 lines become 3,584.
+- Formatting the new build's output again changes none of the 6,228 files.
+- Of the files that format differently, the new build's rules find errors
+  in the same number before and after formatting, under either build's
+  output, but for one file whose `missing_semicolon` formatting mends.
+- No file holds a call chain continued with a member named like a keyword
+  (the shape feature.formatting A19 is about).
+
+Diagnostics, `--validate` with default settings, against `5622e46`:
+
+- 11 files get a different list. No file moves between valid and invalid.
+- Added: `comment_runs_into_code` (warning), 8 findings in 8 files;
+  `missing_semicolon` (error), 1 in 1 file that had errors already.
+  Removed: `redeclare_is_noop`, 2 in 2 files.
+- `unknown_method` (error): none. 307 classes inherit and include nothing,
+  with 702 `Me:` and `Base:` calls between them.

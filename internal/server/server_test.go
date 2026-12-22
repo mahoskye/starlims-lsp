@@ -761,13 +761,18 @@ func TestIsEndpointFile_NoSignal(t *testing.T) {
 }
 
 // [spec feature.diagnostics_pipeline/A8] — a marker past the leading region
-// must not activate endpoint mode.
+// must not activate endpoint mode, while the same marker in the leading
+// region does.
 func TestIsEndpointFile_MarkerOnlyInLeadingRegion(t *testing.T) {
+	const marker = "/*\n * Endpoint: /api/late\n;\n"
+	if !isEndpointFile("file:///x.ssl", marker+":DECLARE x;\n", nil) {
+		t.Fatal("marker in the leading region should activate endpoint mode")
+	}
 	var b strings.Builder
 	for range 50 {
 		b.WriteString(":DECLARE x;\n")
 	}
-	b.WriteString("/* Endpoint: late ;\n")
+	b.WriteString(marker)
 	if isEndpointFile("file:///x.ssl", b.String(), nil) {
 		t.Error("marker past the leading region should not activate endpoint mode")
 	}

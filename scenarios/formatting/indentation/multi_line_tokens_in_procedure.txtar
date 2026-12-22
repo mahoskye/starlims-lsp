@@ -27,7 +27,7 @@ second line;
 	:REGION Payload;
 SELECT a FROM t
   WHERE b = 1
-	:ENDREGION;
+:ENDREGION;
 	fnDouble := {|nX| nX +
 2};
 :ENDPROC;

@@ -1,5 +1,6 @@
-detectSQLStrings is off by default, so a SQL string assigned to a
-variable outside any SQL call stays as written (feature.formatting A17).
+detectSQLStrings is off by default, so a SQL string in a variable that is
+more than a SQL function's argument (here it is returned as well) stays as
+written (feature.formatting A17, A21).
 With --detect-sql-strings it is detected and reflowed when it overflows
 (fmt.sql_in_strings); a short one stays inline.
 -- input.ssl --
@@ -9,7 +10,7 @@ With --detect-sql-strings it is detected and reflowed when it overflows
 	sSQL := "select ordno, custid, logdate, status from orders where status = ?sStatus? order by logdate desc";
 	sCount := "select count(*) from orders";
 	aRows := SQLExecute(sSQL);
-	:RETURN {aRows, sCount};
+	:RETURN {aRows, sCount, sSQL};
 :ENDPROC;
 -- format --
 :PROCEDURE Build;
@@ -20,7 +21,7 @@ With --detect-sql-strings it is detected and reflowed when it overflows
 	sCount := "select count(*) from orders";
 	aRows := SQLExecute(sSQL);
 
-	:RETURN {aRows, sCount};
+	:RETURN {aRows, sCount, sSQL};
 :ENDPROC;
 -- format [--detect-sql-strings] --
 :PROCEDURE Build;
@@ -36,7 +37,7 @@ With --detect-sql-strings it is detected and reflowed when it overflows
 	sCount := "select count(*) from orders";
 	aRows := SQLExecute(sSQL);
 
-	:RETURN {aRows, sCount};
+	:RETURN {aRows, sCount, sSQL};
 :ENDPROC;
 -- diagnostics --
 -- diagnostics [--strict --info] --

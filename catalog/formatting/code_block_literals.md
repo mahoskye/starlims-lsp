@@ -33,6 +33,27 @@ history:
       and a built-in instantiation's `{` to its class name (`Email{}`), as
       in a statement; the body normalizer used to insert a space before
       `[`.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      A comment in a body is read as a comment by the lexer: a brace in
+      it neither opens nor closes the block. `{|q| /* a } brace; q+1}`
+      ended at the comment's brace, so the comment came back as
+      `/* a} brace;` and the rest of the body as a statement of its own.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A `.AND.` or `.OR.` written straight after a name or a number is
+      kept as written in a body, as in a statement (fmt.operator_spacing):
+      SSL reads `x>=10.AND.x<=20` with `10.` as a number, and the SSL
+      runner refuses it. The examples that began from such text now have
+      a space before the operator.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A parameter list with an empty item (`{|a,| a}`, `{|,| 1}`) or a
+      comment lost the comma, and code the runner refuses ("Expected IDENT,
+      found |") ran. Such a literal now passes through as written. Raised by an independent checker.
 issues: ["#91", "#326"]
 ---
 
@@ -46,9 +67,11 @@ spacing is left as written). The body takes the same canonical forms as
 any statement: keyword and literal casing (`.and.` → `.AND.`, `.t.` →
 `.T.`, `nil` → `NIL`, `me:` → `Me:`; fmt.keyword_case) and built-in call
 casing (fmt.builtin_function_case). String content inside the body is
-preserved verbatim (D7) — braces inside a string literal neither open nor
+preserved verbatim (D7), and so is a comment in the body — braces inside a
+comment or a string literal neither open nor
 close the code block — and unary signs stay glued to their operands. An
-empty body is written `{|params|}`.
+empty body is written `{|params|}` (it does not compile, and
+`unexpected_token` says so; the formatter still gives it one form).
 
 Normalization is conservative: a literal that cannot be handled safely — a
 missing parameter delimiter, a nested code block, or a multi-line body —
@@ -61,7 +84,7 @@ literal's meaning.
 
 ```ssl
 fnAdd := {|a,b|a+b};
-fnPred := {|x|x>=10.AND.x<=20};
+fnPred := {|x|x>=10 .AND.x<=20};
 ```
 
 ### After
@@ -85,7 +108,7 @@ formats normally (issue #255):
 ### Before
 
 ```ssl
-fnP := {|o|me:IsReady(o).and.o!=nil.and.len(o)>0};
+fnP := {|o|me:IsReady(o).and.o!=nil .and.len(o)>0};
 fnBrace := {|s|s+"{"};
 aPair := {1,2};
 ```

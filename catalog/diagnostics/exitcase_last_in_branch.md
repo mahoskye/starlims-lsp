@@ -23,6 +23,25 @@ history:
       :EXITCASE nor a statement after one. Zero findings on the
       production corpus (6,228 files), as expected for code that
       compiles.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      The end of the file counted as a statement, so a branch being typed
+      was reported the moment `:EXITCASE;` was written with nothing after
+      it, at the place after the `;`. The end of the text is no longer a
+      statement. A statement after the `:EXITCASE` is reported as before,
+      also when the file ends in it.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A :REGION after :EXITCASE was called a statement that does not compile;
+      the SSL runner runs it. A region is text, no statement. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A :PROCEDURE or :ENDPROC ends every block left open before it
+      (unclosed_block's): a clause in the next procedure is no clause of
+      that block. Raised by an independent checker.
 issues: []
 ---
 
@@ -52,6 +71,9 @@ It must NOT flag:
   after a `:RETURN` (`exitcase_after_return` reports that pair as
   unreachable, at hint);
 - comments after the `:EXITCASE`: they are not statements;
+- an `:EXITCASE;` with nothing after it but the end of the file, as
+  stands while the block is being typed: the end of the text is not a
+  statement (`unclosed_block` reports the open `:BEGINCASE`);
 - a branch with no `:EXITCASE` (that is `prefer_exitcase`).
 
 `prefer_exitcase` still counts a nested `:EXITCASE` as ending its branch,
@@ -119,6 +141,18 @@ so the clause is reported once, here, as the compile error, not twice.
 		/* trailing comment;
 	:ENDCASE;
 :ENDPROC;
+```
+
+### Does not flag
+
+The block is being typed and the file ends after the `:EXITCASE;`.
+
+```ssl
+:PROCEDURE Demo;
+	:PARAMETERS nX;
+	:BEGINCASE;
+	:CASE nX == 1;
+		:EXITCASE;
 ```
 
 ## Rationale

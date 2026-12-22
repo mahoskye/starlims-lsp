@@ -23,7 +23,12 @@ aStops := SQLExecute(sSQL);
 :PARAMETERS sRoute := "R1", nMaxStops := 20;
 :DECLARE aStops, sSQL;
 
-sSQL := "SELECT stop_id, stop_seq FROM route_stop WHERE route_code = ?sRoute? AND stop_seq <= ?nMaxStops?";
+sSQL := "
+    SELECT stop_id, stop_seq
+    FROM route_stop
+    WHERE route_code = ?sRoute?
+      AND stop_seq <= ?nMaxStops?
+";
 
 :IF Empty(sRoute) or nMaxStops < 1;
 	aStops := {};

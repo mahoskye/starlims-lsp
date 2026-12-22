@@ -53,6 +53,12 @@ history:
       compiles and reaches the built-in, so the in-file declaration does
       not prove a dispatch bypass there. The warning names both readings
       (recursion written C-style, or a wrapper).
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      `c AND NOT(c)` called NOT a procedure: the bare AND before it was taken
+      for an operand. It is the operator misspelt, so NOT is
+      bare_logical_operator's alone. Raised by an independent checker.
 issues: []
 ---
 

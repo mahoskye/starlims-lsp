@@ -141,7 +141,7 @@ Entry points:
 
 - `ExtractStatementExpressions(tokens)` — one record per statement (kind,
   whether it parsed completely, and the first unexpected token if not).
-- `CollectCalls` / `CollectCallsIn` — every call site with its arguments.
+- `CollectCallsIn(statements)` — every call site with its arguments.
 - `IdentifierRoles(tokens)` — tags each identifier as variable, member,
   call, instantiation, declared name, or procedure name.
 - `CollectDeclarations` / `DeclarationSpans` — declarations by statement.

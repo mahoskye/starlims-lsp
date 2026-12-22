@@ -6,7 +6,7 @@ fmt.keyword_case, fmt.builtin_function_case issue #255).
 :CLASS Filter;
 :PROCEDURE Build;
 :DECLARE fnReady, fnLen, fnText;
-fnReady := {|o|me:IsReady(o).and.o!=nil.or..f.};
+fnReady := {|o|me:IsReady(o).and.o!=nil .or..f.};
 fnLen := {|s|len(alltrim(s))>0};
 fnText := {|s|s+" .and. nil len(x)"};
 :RETURN fnReady;
@@ -24,4 +24,6 @@ fnText := {|s|s+" .and. nil len(x)"};
 	:RETURN fnReady;
 :ENDPROC;
 -- diagnostics --
+4:16-4:40 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping
 -- diagnostics [--strict --info] --
+4:16-4:40 warning parenthesize_mixed_logical: '.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping

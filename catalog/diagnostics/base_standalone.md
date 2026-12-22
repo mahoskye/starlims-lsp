@@ -35,6 +35,19 @@ history:
       dotted name at a digit or an underscore, so `:INHERIT
       Rules.Level2Base;` ended in an identifier token `Base` and was
       reported as a standalone `Base`.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The first word of an :INCLUDE path (`:INCLUDE Base.Lib;`,
+      `:INCLUDE Me;`) was reported; it names a category or a script, and the
+      SSL runner runs it. Raised by an independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      The value of a data source builder directive (`:TABLENAME := Base;`,
+      `:DSN Base;`, any case) is a word of the header, not `Base`: it was
+      an error, and the SSL runner's RunDS runs the data source. Raised by
+      an independent checker.
 issues: []
 ---
 

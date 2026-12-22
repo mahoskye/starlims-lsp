@@ -36,6 +36,19 @@ history:
     note: >-
       A method of an object that shares the built-in's name
       (`oX:Name(...)`) is no longer read as the built-in.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-first pass (C18): label texts are compared as written,
+      white space included; folding spaces let `Branch("LABEL Top")`
+      pass for `:LABEL  Top;`, which the SSL runner fails ("Bad
+      label content").
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): a `:LABEL` line in an inline-code
+      body no longer counts as a target, and a `[...]` string is
+      left to branch_literal_target.
 issues: []
 ---
 
@@ -56,15 +69,18 @@ ranged on the string literal:
   label texts declared in the same scope: the enclosing procedure, or —
   for a call outside every procedure — the script-level code outside
   procedures. A label's text is taken from its statement (`:LABEL` through
-  the terminating `;`); runs of whitespace are folded to one space on
-  both sides before comparing, so spacing differences never flag.
+  the terminating `;`), white space included: Branch() matches it
+  exactly, so `Branch("LABEL Top")` does not reach `:LABEL  Top;` (the SSL
+  runner: "Bad label content"). A `:LABEL` line in an inline-code body is
+  body text, no label ("Bad label content in ILGenerator").
 
 The rule is deliberately conservative and must NOT flag when it cannot
 prove the target misses:
 
 - a target equal to a label text in its scope;
 - non-literal targets — variables, concatenations, or any first argument
-  that is not exactly one string-literal token;
+  that is not exactly one string-literal token — and a `[...]` string,
+  which is computed (`branch_literal_target`'s);
 - empty string literals;
 - a scope that pulls code in with `:INCLUDE` — a label may arrive from
   the included file;
@@ -97,11 +113,13 @@ Branch("labelskip");
 
 ### Flags
 
-A typo of the label name, and a label that lives in another procedure.
+A typo of the label name, its spacing, and a label that lives in another
+procedure.
 
 ```ssl
 :PROCEDURE Demo;
 Branch("LABEL SKP");
+Branch("LABEL  SKIP");
 Branch("LABEL ELSEWHERE");
 :LABEL SKIP;
 :ENDPROC;
@@ -116,7 +134,6 @@ Branch("LABEL ELSEWHERE");
 ```ssl
 :PROCEDURE Demo;
 Branch("LABEL SKIP");
-Branch("LABEL  SKIP");
 :LABEL SKIP;
 Branch("LABELRETRY");
 :LABELRETRY;

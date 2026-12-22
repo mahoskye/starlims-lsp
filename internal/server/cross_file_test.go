@@ -256,8 +256,8 @@ func TestLiveResolver_OpenDocumentOverlay(t *testing.T) {
 	if len(res) != 1 {
 		t.Fatalf("expected 1 resolution, got %+v", res)
 	}
-	if res[0].Line != 6 {
-		t.Errorf("expected live-buffer line 6, got %d", res[0].Line)
+	if res[0].Range.Start.Line != 6 {
+		t.Errorf("expected live-buffer line 6, got %d", res[0].Range.Start.Line)
 	}
 	if res[0].Kind != providers.ResolvedProcedure {
 		t.Errorf("expected procedure kind, got %v", res[0].Kind)
@@ -785,8 +785,14 @@ func TestDispatchCompletion_LevelZero_CategoriesOnly(t *testing.T) {
 	if !containsLabel(labels, "LIMS_UTILS") {
 		t.Errorf("expected category LIMS_UTILS at level 0, got %v", labels)
 	}
-	if !containsLabel(labels, "LocalProc") {
-		t.Errorf("expected same-file procedure at level 0, got %v", labels)
+	// A one-part ExecFunction name is a script's (the SSL runner), so the
+	// file's procedures are offered in a DoProc string alone.
+	if containsLabel(labels, "LocalProc") {
+		t.Errorf("a same-file procedure offered in ExecFunction, got %v", labels)
+	}
+	if doproc := dispatchCompletionLabels(t, s, `result := DoProc("");`+"\n"+`:PROCEDURE LocalProc;
+:ENDPROC;`, 18); !containsLabel(doproc, "LocalProc") {
+		t.Errorf("expected same-file procedure at level 0 in DoProc, got %v", doproc)
 	}
 	// Workspace script names must NOT appear before a dot is typed.
 	if containsLabel(labels, "HELPERS") {
@@ -812,6 +818,56 @@ func TestDispatchCompletion_LevelOne_CategoryScripts(t *testing.T) {
 		if !containsLabel(labels, want) {
 			t.Errorf("expected script %s after category dot, got %v", want, labels)
 		}
+	}
+}
+
+// [spec feature.completion/A8] [spec feature.completion/A9]
+// A dispatch target names a script, never a data source: a data source is
+// not offered as a script, does not hide the script of its name, and a
+// category of data sources alone is not offered. Each procedure is said
+// to be in the script it is in, where two scripts share a name.
+func TestDispatchCompletion_ScriptsOnlyEachWithItsOwn(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	writeAndIndex(t, wi, dir, "Server Scripts/Lab/Orders.srvscr", ":PROCEDURE Ship;\n:ENDPROC;\n:PROCEDURE Bill;\n:ENDPROC;\n")
+	writeAndIndex(t, wi, dir, "Data Sources/Lab/Orders.ds", ":PARAMETERS nLab := 1;\n:RETURN {};\n")
+	writeAndIndex(t, wi, dir, "Data Sources/Lab/OnlyDs.ds", ":PARAMETERS nLab := 1;\n:RETURN {};\n")
+	writeAndIndex(t, wi, dir, "Data Sources/Queries/Orders.ds", ":PARAMETERS nLab := 1;\n:RETURN {};\n")
+	writeAndIndex(t, wi, dir, "Server Scripts/Lab/Helpers.srvscr", ":PROCEDURE Total;\n:ENDPROC;\n")
+	writeAndIndex(t, wi, dir, "Server Scripts/Other/Helpers.srvscr", ":PROCEDURE Heading;\n:ENDPROC;\n")
+
+	items := func(source string) map[string]string {
+		s.documents.SetDocument(testURI, source, 1)
+		s.documentVersion[testURI] = 1
+		result, err := s.handleCompletion(nil, &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+			Position:     protocol.Position{Line: 0, Character: uint32(strings.Index(source, `");`))},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, item := range result.([]protocol.CompletionItem) {
+			if item.Detail != nil {
+				out[item.Label] = *item.Detail
+			}
+		}
+		return out
+	}
+	if got := items(`x := ExecFunction("");`); got["Queries"] != "" || got["Lab"] == "" {
+		t.Errorf("categories offered: %v, want Lab and not Queries", got)
+	}
+	got := items(`x := ExecFunction("Lab.");`)
+	if got["Orders"] != "Script (2 procedures)" || got["OnlyDs"] != "" {
+		t.Errorf("after Lab.: Orders %q, OnlyDs %q; want the script with its 2 procedures and no data source", got["Orders"], got["OnlyDs"])
+	}
+	if got := items(`x := ExecFunction("Queries.");`); got["Orders"] != "" {
+		t.Errorf("after Queries.: a data source is offered as a script: %v", got)
+	}
+	got = items(`x := DoProc("Helpers.");`)
+	if got["Total"] != "Procedure in Lab.Helpers" || got["Heading"] != "Procedure in Other.Helpers" {
+		t.Errorf("after Helpers.: Total %q, Heading %q; want each in its own script", got["Total"], got["Heading"])
 	}
 }
 
@@ -929,6 +985,8 @@ func TestDataSourceParameters_BelowHeaderAndDirectives(t *testing.T) {
 		"line comment":     {"-- Samples due on a day\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
 		"directives":       {":DSN := LIMS;\n:NULLASBLANK := true;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
 		"noted directives": {":DSN := LIMS;            /* database connection;\n:NULLASBLANK := true;    /* null-to-blank conversion;\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"comment between":  {":DSN := LIMS;\n/* the parameters */\n:PARAMETERS sDay := \"\", sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
+		"comment after":    {":DSN := LIMS; /* database connection */\n:PARAMETERS sDay := \"\", sLab := \"A\"; /* day and lab */\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 1},
 		"all three":        {"/* Samples due on a day */\n:NULLASBLANK := true;\n:PARAMETERS sDay := Max(1, 2), sLab := \"A\";\nSELECT sample_id\nFROM samples\nWHERE due = @sDay AND lab = @sLab\n", 2},
 		"written in SSL":   {"/* Samples due on a day;\n:PARAMETERS sDay := \"\", sLab := \"A\";\n:RETURN SQLExecute(\"select sample_id from samples where due = ?sDay? and lab = ?sLab?\");\n", 1},
 	} {
@@ -1122,7 +1180,7 @@ func TestIncludeDeclaredVariables_TransitiveAndCycle(t *testing.T) {
 	s.documentVersion[testURI] = 1
 	cache := s.documents.ParseDocument(testURI, 1)
 
-	names := (liveResolver{s}).includeDeclaredVariables(cache.Tokens, testURI)
+	names := includeNames(s, cache.Tokens)
 	for _, want := range []string{"gShared", "gDeep", "nFileLevel"} {
 		if !containsFold(names, want) {
 			t.Errorf("closure missing %q, got %v", want, names)
@@ -1162,7 +1220,7 @@ func TestIncludeDeclaredVariables_AmbiguousUnionAndUnresolvable(t *testing.T) {
 	s.documentVersion[testURI] = 1
 	cache := s.documents.ParseDocument(testURI, 1)
 
-	names := (liveResolver{s}).includeDeclaredVariables(cache.Tokens, testURI)
+	names := includeNames(s, cache.Tokens)
 	for _, want := range []string{"gFromA", "gFromB"} {
 		if !containsFold(names, want) {
 			t.Errorf("ambiguous include must union candidates, missing %q in %v", want, names)
@@ -1173,7 +1231,7 @@ func TestIncludeDeclaredVariables_AmbiguousUnionAndUnresolvable(t *testing.T) {
 	s.documents.SetDocument(testURI, ":INCLUDE NoSuchLib;", 2)
 	s.documentVersion[testURI] = 2
 	cache = s.documents.ParseDocument(testURI, 2)
-	if names := (liveResolver{s}).includeDeclaredVariables(cache.Tokens, testURI); len(names) != 0 {
+	if names := includeNames(s, cache.Tokens); len(names) != 0 {
 		t.Errorf("unresolvable include must contribute nothing, got %v", names)
 	}
 }
@@ -1194,7 +1252,7 @@ func TestIncludeDeclaredVariables_OpenDocumentOverlay(t *testing.T) {
 	s.documentVersion[testURI] = 1
 	cache := s.documents.ParseDocument(testURI, 1)
 
-	names := (liveResolver{s}).includeDeclaredVariables(cache.Tokens, testURI)
+	names := includeNames(s, cache.Tokens)
 	if !containsFold(names, "gLive") || containsFold(names, "gShared") {
 		t.Errorf("expected live-buffer declarations only, got %v", names)
 	}
@@ -1514,7 +1572,7 @@ func TestHandleRename_MultiByteTargetEditRange(t *testing.T) {
 	s := NewSSLServer()
 	wi, dir := newResolverIndex(t)
 	s.workspaceIndex = wi
-	defURI := writeAndIndex(t, wi, dir, "Server Scripts/LIMS_UTILS/HELPERS.srvscr", renameDefScript)
+	defURI := writeAndIndex(t, wi, dir, "Server Scripts/CATÉ/HELPERS.srvscr", renameDefScript)
 	callerLine := `:RETURN DoProc("CATÉ.HELPERS.CalcTotal");`
 	callerURI := writeAndIndex(t, wi, dir, "Server Scripts/ORDERS/PROCESS.srvscr",
 		":PROCEDURE Run;\n"+callerLine+"\n:ENDPROC;")
@@ -1954,6 +2012,48 @@ func TestResolveClassTarget_ClassFilesOnly(t *testing.T) {
 	for _, target := range []string{"Rules.Plain", "Plain", "Rules.Missing", "Rules..DueRule", ""} {
 		if res := wi.ResolveClassTarget(target); len(res) != 0 {
 			t.Errorf("%s: got %+v, want nothing", target, res)
+		}
+	}
+}
+
+// includeNames is the variable names a document's :INCLUDE targets declare.
+func includeNames(s *SSLServer, tokens []lexer.Token) []string {
+	names, _ := (liveResolver{s}).includeClosure(tokens, testURI)
+	return names
+}
+
+// [spec feature.completion/A9] [spec feature.cross_file_resolution] — a
+// script's procedures include those of the scripts it brings in with
+// :INCLUDE, at every level: `ExecFunction("Core.Helpers.Limit")` runs
+// Limit of Core.Consts in the SSL runner. Completion offers them and
+// counts them; one of the script's own name stands for both.
+func TestDispatchCompletion_ProceduresOfAnInclude(t *testing.T) {
+	s := NewSSLServer()
+	wi, dir := newResolverIndex(t)
+	s.workspaceIndex = wi
+	writeAndIndex(t, wi, dir, "Server Scripts/Core/Consts.srvscr", ":PROCEDURE Limit;\n:RETURN 100;\n:ENDPROC;\n:PROCEDURE Total;\n:ENDPROC;\n/*@private;\n:PROCEDURE Hidden;\n:ENDPROC;\n")
+	writeAndIndex(t, wi, dir, "Server Scripts/Core/Helpers.srvscr", ":INCLUDE Core.Consts;\n:PROCEDURE Total;\n:ENDPROC;\n:PROCEDURE Fmt;\n:ENDPROC;\n")
+	writeAndIndex(t, wi, dir, "Server Scripts/Reports/Main.srvscr", ":INCLUDE Core.Helpers;\n:PROCEDURE Local;\n:ENDPROC;\n")
+	labels := dispatchCompletionLabels(t, s, `x := ExecFunction("Reports.Main.");`, uint32(len(`x := ExecFunction("Reports.Main.`)))
+	for _, want := range []string{"Local", "Total", "Fmt", "Limit"} {
+		if !containsLabel(labels, want) {
+			t.Errorf("after Reports.Main.: %v, want %s", labels, want)
+		}
+	}
+	if n := len(wi.ScriptProcedures(wi.ScriptsNamed("Helpers")[0])); n != 3 {
+		t.Errorf("Core.Helpers reaches %d procedures, want 3 (Total once, Hidden not)", n)
+	}
+	// Each is labelled with the script it is written in.
+	src := `x := ExecFunction("Reports.Main.");`
+	s.documents.SetDocument(testURI, src, 1)
+	result, _ := s.handleCompletion(nil, &protocol.CompletionParams{TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
+		Position:     protocol.Position{Line: 0, Character: uint32(len(`x := ExecFunction("Reports.Main.`))},
+	}})
+	for _, item := range result.([]protocol.CompletionItem) {
+		want := map[string]string{"Local": "Main", "Total": "Helpers", "Fmt": "Helpers", "Limit": "Consts"}[item.Label]
+		if item.Detail == nil || !strings.HasSuffix(*item.Detail, want) {
+			t.Errorf("%s: %v, want in %s", item.Label, item.Detail, want)
 		}
 	}
 }

@@ -26,6 +26,10 @@ config:
   - ssl.format.sql.detectSQLStrings
 tests:
   - internal/providers/formatting_test.go
+  - internal/providers/formatting_qa036_test.go
+  - internal/providers/formatting_range_pasted_test.go
+  - internal/providers/formatting_sql_variable_test.go
+  - internal/providers/sql_detection_shape_test.go
   - internal/providers/sql_formatter_test.go
   - internal/server/server_test.go
   - internal/server/handler_test.go
@@ -151,6 +155,211 @@ history:
       ends at the start of a line ends with the line before it (A18):
       selecting whole lines sends that, and the line after them was
       formatted too.
+  - date: 2026-12-18
+    ref: "QA round before v0.36"
+    note: >-
+      Four changes. Formatting no longer cuts a call chain in two where
+      the member on the continued line is named like a keyword (A19):
+      `nPick := oRandom` / `:Next(10);` came back as two statements. With
+      detection on, a string must read as a statement throughout, and not
+      only start like one (A20). By default a query held in a variable
+      that is used for nothing but a SQL function is formatted (A21; A17
+      said every string in a variable is left alone, and now excepts
+      this one). And Format Selection indents code pasted into a block
+      flush left (A16): the first line kept its place whatever it was, so
+      a pasted body stayed at the margin. A first line that is indented
+      as its block asks for, or more, is laid out exactly as before, and
+      so is a line in a block whose other statements are flush left too.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      With operator spacing off, a code block keeps the spacing around
+      its operators as written, as a statement does (A22). It took the
+      spaces out, and `{|x| x .AND. a}` became `{|x| x.AND.a}`, which SSL
+      reads as one name.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A document that formats to itself gets no edit from the server. It
+      got a whole-document edit of the same text, which the client
+      applied as a change and sent back, to be checked again: 151 ms and
+      382 KB for nothing at 16,000 lines. Found by the speed checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A comment that moves to the end of its line is laid out as the space it
+      was where it stood: `a - /*c;-b` became `a--b` (a decrement, 4 became 3
+      in the SSL runner), and `-b /*c;.OR.` glued the operator. Of 1,122 places
+      a comment was put in 34 statements, 31 changed what the runner did; 1
+      does now, `a //*c; -b`, where the runner reads `//` as a line comment
+      the server does not know. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A number written with an exponent (`1e-6`, `9E+1`, `.5e-1`) keeps its
+      sign glued, in a statement, in a code block and where a line is wrapped:
+      `1e - 6` is no number to the SSL runner. A `:LABEL` name keeps its spaces
+      and tabs as written: Branch() matches the label text exactly, and the
+      runner failed `Branch("LABEL  SKIP")` once the label had one space.
+      Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Formatting put a `;` after a prefix `--`/`++` whose operand is on the
+      next line (`nTotal + --`), and code that ran (12) failed ("Expected
+      expression, found ;"). A prefix one now takes no `;`. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      Formatting indented a `:ENDREGION` written at the start of its line, and
+      the SSL runner's GetRegion returns that indentation as the region's last
+      text, so a comparison that was true became false. The line before the
+      closer is now the body's, kept as written, also when a range holds only
+      that line. A label's text kept its spaces but not its line breaks or the
+      space before its `;`: `:LABEL` then `SKIP;` was indented out of matching
+      its Branch(), and `:LABEL SKIP ;`, which does not compile, was made to
+      run. Both stay as written. Raised by an independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A comment between a :LABEL name and its `;` (`:LABEL  L1/*c;;`) was moved
+      to the line end, which left `:LABEL  L1 ;`, a label that does not compile.
+      A comment inside a :LABEL statement now stays where it stands, and the
+      SSL runner gives the same result after formatting. Raised by an
+      independent checker.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      A comment before the `;` of a :REGION or :ENDREGION moved after it, and
+      became the region's text: GetRegion returned it. It stays where it is. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A keyword's operand starting the next line with .T., .F. or NIL
+      (`:RETURN ⏎ .F.;`) got a `;` after the keyword, since the lexer gives
+      those values as keywords: `:RETURN` returned nothing (the SSL runner:
+      True before, '' after) and `:IF` no longer compiled. They are values
+      now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      `nil` in a label's text (`:LABEL retry nil;`) was uppercased as the
+      value NIL, and the Branch() to it no longer compiled (the SSL runner:
+      "Bad label content"). Every word of a label's text is kept as written
+      now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A mashed label's text (`:LABELRETRY  LOOP;`) had its spaces closed up,
+      and the Branch() to it no longer compiled (the SSL runner: "Bad label
+      content"); it is kept as written now, as a spaced label's is. Raised by
+      an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      Formatting an SSL data source keeps the case of a lowercase
+      `:parameters` that in capitals the builder would take and refuse:
+      RunDS gave 2 before and "No default value" after. Raised by an
+      independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A region opened and closed on one line keeps the line whole, an
+      empty one included: the text between is its body, which GetRegion
+      returns (the SSL runner: "[]" before, "[\t]" once split). No space
+      is written between a body and its :ENDREGION. Raised by an
+      independent checker.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A :BEGININLINECODE body was formatted as code: indented, given `;`,
+      its closer indented, which changed what GetInlineCode returns and
+      what ExecUdf of it runs (the SSL runner: "abc", then ""). The body
+      is written as a :REGION body is now. Raised by an independent
+      checker; the request from the third pass.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Pass 41: an inline-code body ends at the first `:ENDINLINECODE` with
+      its `;`, as the compiler ends it. A `/* ... */` line or a `:REGION`
+      in the body read past the closer and indented the code after it, a
+      body on the header's line got a line break, and a body line
+      `:ENDINLINECODE` was given a `;` that stopped the script compiling.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Pass 42: Format Selection on the first line of a `:LABEL` whose text
+      goes on to the next line wrote `:LABEL A;`; the range now takes in
+      the label's whole text, as Format Document keeps it.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A comment in an SSL data source's :PARAMETERS list (`Min(10,
+      /* rows per page; 25),` with a parameter on the next line) was
+      moved out of its bracket to the end of the line, after the
+      list's comma; its `;` then cut the list, and RunDS failed with
+      "No default value for one or more parameters" where it had
+      given [10, "A"] (the SSL runner). A comment in the list the
+      builder reads now stays where it stands, in Format Document
+      and Format Selection.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-fifth pass (C12): a comment kept where it stands in a
+      data source's :PARAMETERS list lost the space before it on one
+      pass and got it back from comma spacing on the next, so the
+      format never settled and the whole document was left
+      unformatted (`--format --check` said it was formatted). Such a
+      comment is set off by one space from the code before it now.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-seventh pass (C14): an empty inline-code body whose name
+      stands on the line after :BEGININLINECODE
+      (`:BEGININLINECODE\nCalc;:ENDINLINECODE;`) was given a line
+      break, which GetInlineCode returned ("" before, "\n" after);
+      it stays empty.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-eighth pass (C15): a range under a :REGION or
+      :BEGININLINECODE head indented past its level gave the
+      closer's line the head's indentation, which GetRegion returned
+      ("[abc]", then "[abc\n\t]"); the closer's line is the body's
+      and kept. A label's text that goes on to the next line lost
+      the space before the line break to trailing-space trimming (3,
+      then "Bad label content"). `:REGION R1 /* c */ ;`, whose `;`
+      the comment takes, got a second `;` and its text indented as
+      code (5, then "Variable [abc] is undefined!"); the text is
+      left as written.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Forty-ninth pass (C16): a dotted name in a code block on one
+      line (`{|n.val| n.val * 2}`) was split at its dot, and the
+      runner then failed ("Unexpected character '.'", 42 before). `o
+      :Label`, a member the runner reads (21), was written `o
+      :LABEL`, a label to the compiler. An inline-code head whose
+      `;` a comment took (`:BEGININLINECODE I1 /* c */;`) was given
+      a second `;` and its text indented as code; it stays as
+      written.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fiftieth pass (C17): `o :Region` and `o :Procedure`, members
+      the SSL runner reads (21), were read as a region or a
+      procedure, and the statement was cut in two ("Expected ),
+      found ;"); after a value on its line they are members in any
+      case, as `o :Label` is. An inline-code head with a comment
+      before the name had its text indented and given `;`; it stays
+      as written.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): A19 is read by the lexer, from what
+      follows the word, and the formatter's own rereading is gone:
+      `x := o` then `:Default;`, `:Return;` or `:Default (21);`
+      stays one statement, as the SSL runner runs it.
 issues: ["#325"]
 ---
 
@@ -164,7 +373,8 @@ not restate them.
 
 - The server MUST serve both full-document and range formatting.
 - Full-document formatting returns exactly one edit replacing the whole
-  document; it MUST NOT return piecemeal edits.
+  document, or none when the document formats to itself; it MUST NOT
+  return piecemeal edits.
 - Range formatting expands the request to whole lines, reformats only those
   lines, and MUST leave text outside the requested lines untouched,
   re-applying the surrounding base indentation so the block stays anchored
@@ -188,10 +398,21 @@ not restate them.
   text: they neither set nor take the base indentation. The range's lines
   are laid out from the block depth they have in the document, so an
   `:ENDIF;` in the range, or a statement after it, steps back out of a
-  block that opened above the range. The first line keeps its place: what
-  it is indented beyond its depth is the base indentation, and when it is
-  indented less than its depth the later lines are laid out from where it
-  is. Because the range
+  block that opened above the range. A first line that is indented as the
+  body of its block, or more, keeps its place: what it is indented beyond
+  its depth is the base indentation. A first line indented less than the
+  body of its block is code that was pasted or typed there without its
+  indentation, and is laid out as that body, one level in from the line
+  that opens the block (a line that closes or divides a block goes level
+  with the line it pairs with). The document may show that the block is
+  not written that way, and then the line is not pushed in past its
+  neighbours: where the nearest other statement of the block, above the
+  range or else below it, is itself indented less than the body, the line
+  goes level with that statement; and where the block has no other
+  statement and its opening line is not indented in from the block around
+  it, the line keeps its place. A first line outside any block keeps its
+  place. The later lines are laid out from where the first line is put
+  (A16). Because the range
   is formatted dedented, its width budgets (`ssl.format.maxLineLength`
   and the SQL engine's) are narrowed by the base indentation, so it packs
   lines as a full format does. Like a document (A6), a range is formatted
@@ -209,9 +430,21 @@ not restate them.
 - The formatter is token-based: comment content and non-SQL string content
   are preserved byte-for-byte; only whitespace, layout, and configured
   canonicalizations change.
+- A statement is never cut in two, and two are never joined: formatting
+  adds a `;` only where a statement had lost its own. A member named like
+  a keyword on a continued line (`oRandom` / `:Next(10)`) is read as the
+  member it is where the code after it shows it, and stays in its
+  statement (A19; fmt.semicolon_enforcement says how it is told from a
+  keyword).
 - Embedded SQL hand-off: string literals that are the SQL argument of known
-  SQL functions — and, when `ssl.format.sql.detectSQLStrings` is on, any
-  standalone string structurally recognized as SQL — are delegated to the
+  SQL functions, the one value of a variable that is used for nothing but
+  such an argument within the current file (A21; single-file scope is
+  intentional so LSP and CLI `--format` remain deterministic and procedures
+  making ordinary cross-file calls or `:INCLUDE`s keep SQL reflows; use
+  `ssl.format.sql.enabled: false` if raw SQL text is shared via dynamic
+  scope) — and, when `ssl.format.sql.detectSQLStrings` is
+  on, any standalone string that reads as a SQL statement (A20) — are
+  delegated to the
   SQL formatter under the `ssl.format.sql.*` options. Strings not
   recognized as SQL MUST pass through unchanged. With `detectSQLStrings`
   off, which is the default, standalone strings are never touched but
@@ -225,8 +458,24 @@ not restate them.
   line breaks inside a comment are layout and are normalized with the
   rest. Those inside a string literal or a `:REGION` body are part of a
   value the script works with and stay as written (D11), in a code block
-  too. A string the SQL formatter lays out again gets LF, in its SQL
+  too. A `:BEGININLINECODE` body is written as a `:REGION` body is, every
+  byte as it stands: the text from after the `;` that ends
+  `:BEGININLINECODE` up to `:ENDINLINECODE`, the indentation before
+  `:ENDINLINECODE` included, is what GetInlineCode returns (the SSL
+  runner: "abc" from ExecUdf of a body `s`, which formatting made `s;`
+  and "" before). The body ends where the compiler ends it, at the first
+  `:ENDINLINECODE` that only white space parts from its `;`: a comment,
+  a quote or a `:REGION` in the body does not run past it, and a line
+  `:ENDINLINECODE` without `;` is body text. A string the SQL formatter lays out again gets LF, in its SQL
   comments too; a quoted literal inside the SQL keeps its bytes.
+- A comment in the list an SSL data source's builder reads after
+  `:PARAMETERS`, with code after it on its line, stays where it stands,
+  as one in a `:LABEL` does (one at its line's end is laid out as any): the
+  builder reads the list as text up to the first `;`, and a comment moved
+  out of a bracket to the end of its line, after the list's comma, put its
+  `;` there and cut the list (the SSL runner: RunDS gave `[10, "A"]`, then
+  "No default value for one or more parameters"). Format Selection reads
+  the list from the whole document.
 - A UTF-8 byte-order mark at the start of the text is an encoding marker:
   the rest is formatted as it is without the mark, and the mark is written
   back before it (feature.cli_contract A20).
@@ -257,6 +506,14 @@ not restate them.
   UTF-16 length, and a range edit ends at the UTF-16 length of its last
   line (issue #307).
 
+
+In an SSL data source a lowercase `:parameters` keeps its case where, in
+capitals, it would be the one the data source builder takes and the list
+would fail (a helper's before the data source's own, or one with no
+inline defaults; diag.keyword_uppercase): the builder reads the first in
+capitals. The server and `--format` know a data source by its path
+(`.ds`, `.ds.txt`) or `--ds`.
+
 ## Acceptance
 
 - A1: Given an unformatted SSL document, when `textDocument/formatting` is requested, then exactly one TextEdit spanning the full document is returned.
@@ -265,7 +522,7 @@ not restate them.
 - A4: Given `SQLExecute("select ... from ...")` or an overflowing standalone SQL string with detection on, when formatted, then the string is reformatted by the SQL formatter per `ssl.format.sql.*`; and given a plain-English string, it MUST NOT be treated as SQL.
 - A5: Given `ssl.format.sql.enabled: false`, when a document with SQL strings is formatted, then no string literal content changes.
 - A6: Given the output of a previous format run under the same options, when formatted again, then the result is byte-identical.
-- A7: Given `ssl.format.sql.detectSQLStrings: false`, when formatted, then standalone SQL-looking strings pass through unchanged while the SQL argument of a known SQL function is still formatted.
+- A7: Given `ssl.format.sql.detectSQLStrings: false`, when formatted, then standalone SQL-looking strings pass through unchanged (but for the one A21 follows to a SQL function) while the SQL argument of a known SQL function is still formatted.
 - A8: Given different `ssl.format.*` option values (e.g. indentStyle tab vs space), when the same document is formatted under each, then the outputs differ accordingly — the configured options are honored.
 - A9: Given a data-source document whose content is SQL-mode (plain SQL or directives-then-SQL), when document or range formatting is requested, then no edits are returned; given an SSL-mode data source, formatting proceeds normally.
 - A10: Given a document with CRLF line endings, when formatted, then every line break outside a string literal and a `:REGION` body is LF, those inside a comment included, and a second format is byte-identical; a string literal no SQL formatting applies to is byte-identical to the input, its CR LF included, also inside a code block; and a string the SQL formatter lays out again has LF throughout, in a `--` comment and a `/* */` comment too, but for a quoted SQL literal, which keeps its CR LF.
@@ -274,9 +531,13 @@ not restate them.
 - A13: Given a range whose first or last line lies inside a multi-line comment or string literal, when range formatting runs, then the edit is widened to cover the whole token and the token's text is byte-identical in the result — no `;` or spacing change is ever written inside it (issue #258), and re-applying the base indentation never indents its interior lines (issue #325).
 - A14: Given the output of a full format of code that validates without errors, when any one of its lines is range-formatted under the same options, then the result is unchanged — and a range whose formatting does not converge is declined with no edit (issue #325).
 - A15: Given a statement that leaves a bracket open before its `;`, when a range on its lines is formatted, then the edit ends with that statement and does not reach the statements after it; a line after the `;` is range-formatted as a statement of its own; and a full format keeps the indentation of the statements after it (issue #375).
-- A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; and given a first line indented less than its depth, then it stays where it is and the closers after it step out from there.
-- A17: Given default settings and a string that no SQL function takes (assigned to a variable, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
+- A16: Given formatted code and a range that starts inside a block and ends after it (`nB := 1;` / `:ENDIF;` / `nC := 2;`), when the range is formatted, then it is unchanged — no line is pushed in to the first line's indentation; given statements pasted flush left into an indented block (the body `nB:=1;` at the margin between an `:IF bA;` and its `:ENDIF;` that are one level in) and a range on them, then they are indented as the block's body, one level in from the line that opens the block, and in a formatted document the result is what a full format gives; given a first line indented as its block's body or more, then it is laid out exactly as before this criterion changed; and given a block whose nearest other statement is flush left too, or a block with no other statement under an opening line that is not indented either, then the first line stays where it is and the closers after it step out from there.
+- A17: Given default settings and a string that no SQL function takes (assigned to a variable that is used for anything else than a SQL function's SQL argument, or passed to another function such as `InfoMes`), when formatted, then the string is byte-identical whatever its words, a query included; given `ssl.format.sql.detectSQLStrings: true`, when the same document is formatted, then an overflowing query in such a string is reformatted.
 - A18: Given a range that ends at character 0 of a line after its first (lines 2 and 3 selected as `2:0` to `4:0`), when range formatting runs, then the edit ends on the line before that one and the line the range ends on is unchanged; given the same range ending one character into that line, then the line is formatted.
+- A19: Given a call chain continued on the next line with a member named like a keyword (`nPick := oRandom` / `:Next(10);`, `sText := oErr` / `:Error:Message;`, `oOpt` / `:Default := 5;`), when the document or a range on it is formatted, then it is still one statement: no `;` is added before the member, the member keeps its casing and no space is put before its `(`, and the lines after it keep their indentation; and given a statement that lost its `;` before a keyword line (`nA := 1` / `:ENDIF;`, `nA := nB` / `:RETURN nA;`), then the `;` is still added (fmt.semicolon_enforcement).
+- A20: Given `ssl.format.sql.detectSQLStrings: true` and a string that no SQL function takes, when formatted, then an everyday message that starts with a SQL verb ("Select one from the list", "Update the sample status and save the record before closing the window", "Delete from the list every sample that has been reported"), written on one line or over several, is byte-identical; and a query (`SELECT … FROM`, `INSERT INTO`, `UPDATE … SET`, `DELETE FROM`, and the other statements fmt.sql_in_strings names) in the same place is laid out exactly as it is when a SQL function takes it.
+- A21: Given default settings and a variable that is declared with `:DECLARE` in its procedure, assigned once there by `name := "literal";`, and used nowhere else than as the whole SQL argument of a SQL function (`sSQL := "select …";` then `SQLExecute(sSQL)`), when the document, or a range on the assignment, is formatted, then the string is formatted as that function's argument is; and given the same variable assigned twice or added to, joined to more text, passed to another function or to a method, returned, tested, a parameter, `:PUBLIC`, not declared in the procedure, or named in another string, code block or procedure that does not declare it, then the string is byte-identical.
+- A22: Given `ssl.format.operatorSpacing: false`, when a document with a code block (`f := {|x| x .AND. a .OR. .NOT. x};`, `{|x| x+a}`) is formatted, then the spacing around each operator in the block is as written, as it is in a statement, and the block still reads the same names.
 
 ## Rationale
 

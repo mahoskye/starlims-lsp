@@ -38,6 +38,12 @@ history:
       them unknown. Member reads make no claim. authority set to
       authoritative: the operand tables are documented language
       behavior.
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A unary plus gives a number, as a unary minus does: `"a" - +1` and
+      `+2 * "a"` had no finding, and the SSL runner refuses each. Raised
+      by an independent checker.
 issues:
   - 249
 ---

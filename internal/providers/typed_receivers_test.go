@@ -12,7 +12,7 @@ func TestBuildTypedReceivers_ConstructorLiteral(t *testing.T) {
 :DECLARE oMail;
 oMail := Email{};
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["omail"]; got != "Email" {
 		t.Errorf("oMail type = %q, want Email", got)
 	}
@@ -24,7 +24,7 @@ func TestBuildTypedReceivers_ProducerChainFromClassLiteral(t *testing.T) {
 oClient := WebServices{}:CreateHttpClient();
 oResp := WebServices{}:CreateHttpClient():GetResponse();
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["oclient"]; got != "HttpClient" {
 		t.Errorf("oClient type = %q, want HttpClient", got)
 	}
@@ -41,7 +41,7 @@ oReq := oClient:CreateHttpRequest("GET", sUrl);
 oResp := oClient:GetResponse();
 oErr := oClient:GetLastServerException();
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	for varName, want := range map[string]string{
 		"oreq":  "HttpRequest",
 		"oresp": "HttpResponse",
@@ -59,7 +59,7 @@ func TestBuildTypedReceivers_SoapChain(t *testing.T) {
 oSoap := WebServices{}:CreateSoapClient();
 oResult := oSoap:CallWebService(sMethod, oParams);
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["osoap"]; got != "SoapClient" {
 		t.Errorf("oSoap type = %q, want SoapClient", got)
 	}
@@ -73,9 +73,22 @@ func TestBuildTypedReceivers_BuiltinFunctionReturn(t *testing.T) {
 :DECLARE oConn;
 oConn := GetConnectionByName("LIMSProd");
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["oconn"]; got != "SQLConnection" {
 		t.Errorf("oConn type = %q, want SQLConnection", got)
+	}
+}
+
+// The reference writes ReturnLastSQLError's return type in backticks; the
+// type is read without them.
+func TestBuildTypedReceivers_ReturnTypeWrittenInBackticks(t *testing.T) {
+	src := `:PROCEDURE Demo;
+:DECLARE oErr;
+oErr := ReturnLastSQLError();
+:ENDPROC;`
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
+	if got := typed["oerr"]; got != "SSLSQLError" {
+		t.Errorf("oErr type = %q, want SSLSQLError", got)
 	}
 }
 
@@ -85,7 +98,7 @@ func TestBuildTypedReceivers_ReassignmentLastWriteWins(t *testing.T) {
 oThing := WebServices{}:CreateHttpClient();
 oThing := WebServices{}:CreateSoapClient();
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["othing"]; got != "SoapClient" {
 		t.Errorf("oThing type = %q, want SoapClient (last write wins)", got)
 	}
@@ -97,7 +110,7 @@ func TestBuildTypedReceivers_ScalarReturnIsNotTyped(t *testing.T) {
 oClient := WebServices{}:CreateHttpClient();
 sText := oClient:GetText();
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got, ok := typed["stext"]; ok {
 		t.Errorf("sText should not be typed (GetText returns string), got %q", got)
 	}
@@ -123,7 +136,7 @@ sPath := Request:SaveInputStream(sDir);
 		t.Errorf("AmbientReceiverType(oOther, endpoint) = %q, want empty", got)
 	}
 	// And the token pass must not bind anything for a scalar ambient call.
-	typed := BuildTypedReceivers(tokenize(t, src), true)
+	typed := buildTypedReceivers(tokenize(t, src), true, fileWideKey)
 	if got, ok := typed["spath"]; ok {
 		t.Errorf("sPath should not be typed, got %q", got)
 	}
@@ -219,7 +232,7 @@ func TestBuildTypedReceivers_PropertyAssignmentNotBound(t *testing.T) {
 :DECLARE oCfg;
 oCfg:Client := WebServices{};
 :ENDPROC;`
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got, ok := typed["client"]; ok {
 		t.Errorf("property assignment bound variable Client to %q", got)
 	}
@@ -229,7 +242,7 @@ oCfg:Client := WebServices{};
 // line lexes as a fused ':Method' keyword and must still resolve.
 func TestBuildTypedReceivers_FirstHopOnContinuationLine(t *testing.T) {
 	src := ":PROCEDURE Demo;\n:DECLARE oClient, oResp;\noClient := WebServices{}:CreateHttpClient();\noResp := oClient\n    :GetResponse();\n:ENDPROC;"
-	typed := BuildTypedReceivers(tokenize(t, src), false)
+	typed := buildTypedReceivers(tokenize(t, src), false, fileWideKey)
 	if got := typed["oresp"]; got != "HttpResponse" {
 		t.Errorf("oResp type = %q, want HttpResponse (fused first hop)", got)
 	}

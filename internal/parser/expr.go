@@ -205,7 +205,6 @@ type exprParser struct {
 // at `start`, it returns an ExprUnknown covering nothing and next == start.
 // The parser never panics and always advances past what it consumed;
 // unresolvable regions come back as ExprUnknown subtrees.
-// API (no production caller): the public entry point of the expression parser, exercised by the parser tests and fuzz targets.
 func ParseExpression(tokens []lexer.Token, start int) (*Expr, int) {
 	e, next, _ := parseExpressionAt(tokens, start)
 	return e, next
@@ -294,6 +293,12 @@ func (p *exprParser) unknownHere() *Expr {
 // carries it as a binary node with the assignment operator, nesting to the
 // right, and typing reads a `:=` node as its right-hand value.
 func (p *exprParser) parseAssignable() *Expr {
+	if p.depth >= maxExprDepth {
+		return p.unknownHere()
+	}
+	p.depth++
+	defer func() { p.depth-- }()
+
 	e := p.parseBinary(1)
 	if e.Kind == ExprUnknown {
 		return e
@@ -366,7 +371,9 @@ func (p *exprParser) parseUnary() *Expr {
 	}
 	if tok.Type == lexer.TokenOperator {
 		switch strings.ToUpper(tok.Text) {
-		case "-", "!", ".NOT.":
+		// A unary plus is a sign too (the SSL runner: `1 + +nK` with nK 2
+		// is 3).
+		case "-", "+", "!", ".NOT.":
 			start := p.pos
 			p.pos++
 			operand := p.parseUnary()
@@ -554,7 +561,9 @@ func (p *exprParser) parseSubscripts() ([]*Expr, int, bool) {
 	p.pos++ // consume '['
 	var subs []*Expr
 	for {
-		sub := p.parseBinary(1)
+		// A subscript may assign, as an argument may (the SSL runner:
+		// `a[y := 1]` reads a[1] and sets y).
+		sub := p.parseAssignable()
 		subs = append(subs, sub)
 		if sub.Kind == ExprUnknown {
 			return subs, p.pos, false

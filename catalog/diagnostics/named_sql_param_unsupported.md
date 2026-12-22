@@ -1,6 +1,6 @@
 ---
 id: diag.named_sql_param_unsupported
-title: Named SQL parameter used with a positional-only function
+title: Named SQL parameter used with an unsupported SQL function
 kind: diagnostic
 status: active
 authority: tool
@@ -33,17 +33,34 @@ history:
       `?name?` in a positional function fails or mismatches at run time.
       Corpus: 2 findings, both genuine (a positional value array beside a
       named marker; a named marker with no value array).
+  - date: 2026-12-20
+    ref: "second audit round before v0.36"
+    note: >-
+      A `?name?` inside a single-quoted SQL value of a string that is the
+      call's whole argument (`LSearch("SELECT '?x?' AS a")`) was an error,
+      where the SSL runner returns "?x?"; it is text now. In a string
+      joined to others the quotes may pair otherwise, and the marker is
+      read as before. Raised by an independent checker.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Unified `GetSSLDataset` with SQL diagnostics (it takes `@name`
+      parameters with parallel name/value arrays, not `SQLExecute`'s
+      `?var?` substitution): SQL advisories and injection checks now read
+      `GetSSLDataset` queries, and `?var?` in `GetSSLDataset` flags here
+      directing the author to `@name` or `SQLExecute`.
 issues: []
 ---
 
 ## Behavior
 
-Flags a call to a positional-parameter SQL function whose first string
+Flags a call to a non-`SQLExecute` SQL function whose first string
 argument contains a named `?name?` placeholder. Only `SQLExecute` supports
-named substitution; the positional family — `GetDataSet`, `GetDataSetEx`,
+`?name?` substitution; the positional family — `GetDataSet`, `GetDataSetEx`,
 `GetDataSetWithSchemaFromSelect`, `GetDataSetXMLFromSelect`,
 `GetNETDataSet`, `GetTables`, `RunSQL`, `LSearch`, `LSelect`, `LSelect1`,
-`LSelectC`, `XmlExportSql` — passes `?name?` through to the database
+`LSelectC`, `XmlExportSql` — and `GetSSLDataset` (which uses `@name` markers
+with parallel name and value arrays) pass `?name?` through to the database
 verbatim, where it fails or silently mismatches. Error severity, ranged
 on the offending string token, at most one diagnostic per string. Function
 name matching is case-insensitive; only the first top-level string argument
@@ -51,6 +68,13 @@ of the call is inspected.
 
 It must NOT flag:
 
+- `?name?` text inside a single-quoted SQL value of a string that is the
+  call's whole argument (`SELECT '?x?' AS a`, `LIKE '?abc?'`): the
+  compiler's SqlParamsSsl matches `('[^']*')|(\?[^\?]+\?)` and keeps a
+  quoted value as it is, and the database reads it as text (the SSL
+  runner: LSearch gives "?x?"). In a string joined to others the quotes
+  may pair with the text joined to it (`"' AND ID = ?nId? AND C = '"`),
+  so there the rule reads the marker as before;
 - positional `?` placeholders with a value array
   (`RunSQL("... = ?", "CONN", {sValue})`);
 - named placeholders in `SQLExecute` calls — that is the supported form;
@@ -72,6 +96,18 @@ RunSQL("UPDATE SAMPLES SET STATUS = ?sStatus?", "CONN");
 
 ```ssl
 aRows := LSearch("SELECT ID FROM SAMPLES WHERE STATUS = ?sStatus?", "", "", {});
+```
+
+### Flags
+
+```ssl
+oDs := GetSSLDataset("SELECT ID FROM SAMPLES WHERE STATUS = ?sStatus?", {}, {});
+```
+
+### Does not flag
+
+```ssl
+oDs := GetSSLDataset("SELECT ID FROM SAMPLES WHERE STATUS = @sStatus", {"sStatus"}, {sStatus});
 ```
 
 ### Does not flag

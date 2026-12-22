@@ -52,21 +52,37 @@ history:
     note: >-
       A guard inside parentheses (`:IF (!Empty(v));`, `(v != NIL) .AND.
       (v:Prop > 0)`) is recognized; only an unparenthesized one was.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-first pass (C18): `NIL:Member` does not compile, even
+      where it never runs (the SSL runner), and was a warning; the
+      literal form is an error now. The glued-keyword form needs no
+      case of its own: after NIL the lexer reads `:Name` as a
+      member.
+  - date: 2026-12-21
+    ref: "second audit round before v0.36"
+    note: >-
+      Fifty-second pass (C19): `(NIL):Member` and every other
+      bracketed literal or operation as a receiver is reported by
+      unexpected_token.
 issues: []
 ---
 
 ## Behavior
 
-Flags member access on something known to be NIL, in two forms (both
-warning severity, ranged on the NIL expression):
+Flags member access on something known to be NIL, in two forms, ranged
+on the NIL expression:
 
-- **NIL literal**: `NIL:Member` in any casing — including when the lexer
-  glues the colon onto the member as a keyword-like token (`NIL:ToString`),
-  which is recognized as member access as long as the member is not a real
-  SSL keyword.
-- **NIL-tracked variable**: a variable whose most recent `:=` assignment
-  (in source order) was the NIL literal, later used as `var:Member`. Any
-  intervening non-NIL assignment to the variable clears the tracking.
+- **NIL literal** (error severity): `NIL:Member` in any casing. It does
+  not compile, even in a branch that never runs (the SSL runner:
+  "CallMethod. Expecting ME,BASE,IDENT,COLON,CALL"), so this form is an
+  error whatever the default severity says. In brackets (`(NIL):Member`)
+  it is `diag.unexpected_token`'s, with every other bracketed literal.
+- **NIL-tracked variable** (warning severity): a variable whose most
+  recent `:=` assignment (in source order) was the NIL literal, later
+  used as `var:Member`. Any intervening non-NIL assignment to the
+  variable clears the tracking.
 
 Tracking replays assignments in token order, and only direct
 `var := NIL` / `var := other` statements participate. It follows block
@@ -247,7 +263,7 @@ oRecord:Refresh();
 
 Calling a method on NIL raises a runtime error in SSL, and `x := NIL;`
 followed shortly by `x:Method()` is almost always a refactoring leftover.
-Warning rather than error because the variable path is mostly lexical:
+The variable path is a warning, not an error, because it is mostly lexical:
 apart from the two block-structure guards it cannot see control flow, so
 it deliberately errs toward silence — any later
 non-NIL assignment clears the flag even if it sits in a branch that may

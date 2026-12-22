@@ -95,7 +95,6 @@ func checkIncrementAsStatement(tokens []lexer.Token, stmts []parser.StatementExp
 				Severity: SeverityInfo,
 				Range:    r,
 				Message:  fmt.Sprintf("'%s' is used inside a larger expression - postfix yields the old value and prefix the new; write the increment as its own statement", inc.Op),
-				Source:   "ssl-lsp",
 				Code:     CodeIncrementAsStatement,
 			}
 			if uses[key] > 1 {
@@ -143,7 +142,6 @@ func checkMixedLogical(tokens []lexer.Token, stmts []parser.StatementExprs) []Di
 				Severity: SeverityWarning,
 				Range:    r,
 				Message:  "'.AND.' binds tighter than '.OR.', so this group is evaluated first - parenthesize it to state the grouping",
-				Source:   "ssl-lsp",
 				Code:     CodeParenthesizeMixedLogical,
 			})
 		}
@@ -185,7 +183,6 @@ func checkEmbeddedAssignment(tokens []lexer.Token, stmts []parser.StatementExprs
 					Severity: SeverityInfo,
 					Range:    r,
 					Message:  fmt.Sprintf("Assignment '%s' is used inside a larger expression - give it a statement of its own", e.Op),
-					Source:   "ssl-lsp",
 					Code:     CodeOneAssignmentPerStatement,
 				})
 			})
@@ -221,7 +218,6 @@ func checkStringMinus(tokens []lexer.Token, stmts []parser.StatementExprs, useNa
 			Severity: SeverityInfo,
 			Range:    tokenToRange(tokens[opIdx]),
 			Message:  "String '-' trims trailing spaces from the left operand, then appends the right - write Trim(a) + b to say so (Trim also removes trailing tabs and line breaks, which '-' keeps)",
-			Source:   "ssl-lsp",
 			Code:     CodePreferExplicitTrimConcat,
 		})
 	})

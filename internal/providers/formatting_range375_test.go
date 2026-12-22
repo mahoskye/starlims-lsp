@@ -45,7 +45,7 @@ func TestFormatDocumentRange_UnclosedBracketStaysInStatement(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := unclosedBracketDoc(tc.line4)
-			edits := FormatDocumentRange(doc, tc.startLine, 0, tc.endLine, 0, opts)
+			edits := FormatDocumentRange(doc, tc.startLine, tc.endLine, 0, opts)
 			if len(edits) != 1 {
 				t.Fatalf("want one edit, got %d", len(edits))
 			}
@@ -66,7 +66,7 @@ func TestFormatDocumentRange_UnclosedBracketStaysInStatement(t *testing.T) {
 // reach back to the bracket's line.
 func TestFormatDocumentRange_LineAfterUnclosedBracketIsItsOwnStatement(t *testing.T) {
 	doc := unclosedBracketDoc("nSum := Max(nA, nB;")
-	edits := FormatDocumentRange(doc, 7, 0, 7, 0, DefaultFormattingOptions())
+	edits := FormatDocumentRange(doc, 7, 7, 0, DefaultFormattingOptions())
 	if len(edits) != 1 {
 		t.Fatalf("want one edit, got %d", len(edits))
 	}
@@ -105,7 +105,7 @@ func TestFormat_UnclosedBracketDoesNotIndentLaterStatements(t *testing.T) {
 	}
 	// Every line of the result is range-stable, the bracket's included.
 	for line := 0; line < strings.Count(got, "\n"); line++ {
-		edits := FormatDocumentRange(got, line, 0, line, 0, opts)
+		edits := FormatDocumentRange(got, line, line, 0, opts)
 		if out := applyRangeEdit(got, edits); out != got {
 			t.Errorf("range-formatting line %d changed the formatted text:\n%s", line+1, out)
 		}
@@ -119,7 +119,7 @@ func TestFormatDocumentRange_OpenBracketWithoutSemicolonStillWidens(t *testing.T
 		"\taPair := {nA,\n" +
 		"\t          nB};\n" +
 		":ENDPROC;\n"
-	edits := FormatDocumentRange(doc, 2, 0, 2, 0, DefaultFormattingOptions())
+	edits := FormatDocumentRange(doc, 2, 2, 0, DefaultFormattingOptions())
 	if len(edits) != 1 || edits[0].Range.Start.Line != 1 || edits[0].Range.End.Line != 2 {
 		t.Fatalf("want one edit over lines 2..3, got %+v", edits)
 	}

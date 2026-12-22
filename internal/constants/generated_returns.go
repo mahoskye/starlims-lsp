@@ -5,22 +5,6 @@ package constants
 
 // Generated returns-object inventory: properties and methods of objects returned by built-in class methods (12 objects).
 
-// GeneratedReturnsObjectNames is the canonical PascalCase list of returns-category objects.
-var GeneratedReturnsObjectNames = []string{
-	"HttpClient",
-	"HttpException",
-	"HttpRequest",
-	"HttpResponse",
-	"SoapClient",
-	"SoapParameters",
-	"SoapResponse",
-	"SSLNameValueContainer",
-	"SSLRequest",
-	"SSLResponse",
-	"SSLWsRequest",
-	"SSLWsResponse",
-}
-
 // GeneratedReturnsObjectDetails maps each returns-object name (lowercase) to its properties and methods.
 var GeneratedReturnsObjectDetails = map[string]ReturnsObjectDetails{
 	"httpclient": {

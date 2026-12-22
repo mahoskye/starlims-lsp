@@ -26,7 +26,7 @@
    - All excluded from `source.fixAll`: each can change what the script does.
 3. **Line suppression (`quickfix`, `isPreferred: false`):**
    - Offered on every coded diagnostic except `internal_error` (omitted in SQL-mode `.ds` headers and on interior lines of multi-line string, comment, region, or code-block tokens where inserting a comment would corrupt the literal).
-   - Inserts `/* @ssl-disable-next-line <code>;` matching the target line's indentation, or merges `, <code>` into an existing `@ssl-disable-next-line` comment directly above without duplicating codes. For `script_size_ceiling` and `script_size_review` it inserts `/* @ssl-disable <code>;` at the top of the file, and so it does for a problem on a `:PROCEDURE` line that has `/*@private;` or `/*@protected;` directly above it: a comment between the two would make the procedure public. Excluded from `source.fixAll`.
+   - Inserts `/* @ssl-disable-next-line <code>;` matching the target line's indentation, or merges `, <code>` into an existing `@ssl-disable-next-line` comment directly above without duplicating codes. For `script_size_ceiling` and `script_size_review` it inserts `/* @ssl-disable <code>;` at the top of the file. For a problem on a `:PROCEDURE` line that has `/*@private;` or `/*@protected;` directly above it, the comment goes above the annotation and covers the procedure line from there: a comment between the two would make the procedure public. Excluded from `source.fixAll`.
 4. **Fix All (`source.fixAll`):**
    - Aggregates all non-overlapping preferred safe fixes across the entire document into one atomic `WorkspaceEdit`. Conflicting edits are dropped (earliest edit wins).
 

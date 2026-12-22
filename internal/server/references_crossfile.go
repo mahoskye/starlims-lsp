@@ -1,10 +1,8 @@
 package server
 
 import (
-	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
@@ -22,7 +20,8 @@ const maxCrossFileReferences = 500
 // crossFileProcedureReferences returns all references to the procedure
 // procName defined in defURI: the definition file's own references
 // (declaration handling per includeDeclaration, dotted self-sites included)
-// plus every matching dispatch site across the workspace.
+// plus every matching dispatch site across the workspace, and every method
+// call that reaches the procedure (feature.references, "Classes").
 func (s *SSLServer) crossFileProcedureReferences(defURI, procName string, includeDeclaration bool) []providers.Location {
 	content, procs, vars, ok := s.definitionFileSymbols(defURI)
 	if !ok {
@@ -38,7 +37,16 @@ func (s *SSLServer) crossFileProcedureReferences(defURI, procName string, includ
 		content, declLine, declCol, defURI, includeDeclaration, procs, vars)
 
 	locations = append(locations, s.dispatchSiteReferences(defURI, procName, locations)...)
-	return locations
+	return append(locations, s.methodSiteReferences(defURI, procName)...)
+}
+
+// methodSiteReferences returns the method calls across the workspace that
+// reach the procedure procName of defURI: `Me:` and `Base:` calls in the
+// class and the classes that inherit it, and calls on a variable whose
+// class is settled. The procedure is a class's method, or a procedure of a
+// script a class includes.
+func (s *SSLServer) methodSiteReferences(defURI, procName string) []providers.Location {
+	return s.classNav().sites(&classSymbol{kind: symbolMethod, uri: defURI, name: procName}, "")
 }
 
 // dispatchSiteReferences returns the dotted dispatch sites across the
@@ -97,6 +105,9 @@ func (s *SSLServer) dispatchSiteReferences(defURI, procName string, existing []p
 	}
 	sort.Strings(openList)
 	for _, uri := range openList {
+		if content, ok := s.documents.GetDocument(uri); ok && isDataSourceURI(uri) && providers.IsSQLModeDataSource(content) {
+			continue
+		}
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		for _, site := range providers.ExtractCallSites(cache.Tokens) {
 			if site.Kind != providers.CallDispatch || !matches(site.Raw) {
@@ -122,7 +133,7 @@ func (s *SSLServer) dispatchSiteReferences(defURI, procName string, existing []p
 func (s *SSLServer) definitionFileSymbols(defURI string) (string, []parser.ProcedureInfo, []parser.VariableInfo, bool) {
 	if content, open := s.documents.GetDocument(defURI); open {
 		cache := s.documents.ParseDocument(defURI, s.documentVersion[defURI])
-		return content, cache.Procedures, cache.Variables, true
+		return content, providers.NonInlineProcedures(cache.Tokens, cache.Procedures), providers.NonInlineVariables(cache.Tokens, cache.Variables), true
 	}
 	path := uriToPath(defURI)
 	if path == "" {
@@ -135,7 +146,7 @@ func (s *SSLServer) definitionFileSymbols(defURI string) (string, []parser.Proce
 	tokens := lexer.NewLexer(content).Tokenize()
 	p := parser.NewParser(tokens)
 	ast := p.Parse()
-	return content, p.ExtractProcedures(ast), p.ExtractVariables(), true
+	return content, providers.NonInlineProcedures(tokens, p.ExtractProcedures(ast)), providers.NonInlineVariables(tokens, p.ExtractVariables()), true
 }
 
 // procedureSubjectAt reports whether the word at the cursor line genuinely
@@ -153,10 +164,11 @@ func procedureSubjectAt(cache *DocumentCache, content, word string, line, column
 	if !providers.CursorMayNameProcedure(content, line, column) {
 		return "", false
 	}
+	inline := providers.InlineBodyAt(cache.Tokens)
 	var subject string
 	declLine := 0
 	for _, proc := range cache.Procedures {
-		if strings.EqualFold(proc.Name, word) {
+		if strings.EqualFold(proc.Name, word) && !inline(providers.ProcedureNameRange(cache.Tokens, proc).Start) {
 			subject = proc.Name
 			declLine = proc.StartLine
 			break
@@ -166,6 +178,11 @@ func procedureSubjectAt(cache *DocumentCache, content, word string, line, column
 		return "", false
 	}
 	if line == declLine {
+		return subject, true
+	}
+	// Inside a 1-part DoProc("Name") string, the target is unambiguously the
+	// procedure — never a local variable of the same spelling.
+	if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil && dt.IsDoProc && len(dt.Parts) == 1 && strings.EqualFold(dt.Raw, subject) {
 		return subject, true
 	}
 	if cursorProc := parser.FindProcedureAtLine(cache.Procedures, line); cursorProc != nil {
@@ -180,36 +197,35 @@ func procedureSubjectAt(cache *DocumentCache, content, word string, line, column
 	return subject, true
 }
 
-// procedureKeywordPattern matches the :PROCEDURE keyword in any casing.
-var procedureKeywordPattern = regexp.MustCompile(`(?i):procedure\b`)
-
 // procedureNamePosition locates the (1-based) line and column of the
-// procedure's name on its :PROCEDURE line; (0, 0) when not found. The name
-// is matched as a whole word AFTER the :PROCEDURE keyword — a plain
-// substring search would land inside the keyword itself for names like
-// "Proc" and hand the reference search the word "PROCEDURE" (v0.14.0
-// review F1).
+// procedure's name: the first word after its :PROCEDURE keyword, read from
+// the tokens, so the keyword itself ("Proc" in PROCEDURE, v0.14.0 review
+// F1), a comment that holds the name (`:PROCEDURE /* twice; Twice;`) and
+// a line break before it (A10 of document_symbols) are all passed over.
+// (0, 0) when not found.
 func procedureNamePosition(content string, procs []parser.ProcedureInfo, procName string) (int, int) {
+	tokens := lexer.NewLexer(content).Tokenize()
+	inline := providers.InlineBodyAt(tokens)
 	for _, proc := range procs {
 		if !strings.EqualFold(proc.Name, procName) {
 			continue
 		}
-		lines := strings.Split(content, "\n")
-		if proc.StartLine < 1 || proc.StartLine > len(lines) {
-			return 0, 0
+		if inline(providers.ProcedureNameRange(tokens, proc).Start) {
+			continue
 		}
-		lineText := lines[proc.StartLine-1]
-		// Search the ORIGINAL line case-insensitively: offsets found in a
-		// lower-cased copy can differ in byte length on non-ASCII text
-		// (`İ`, `ẞ`) and slice out of range (issue #255). The returned
-		// column is in characters, like every other server position.
-		searchFrom := 0
-		if kw := procedureKeywordPattern.FindStringIndex(lineText); kw != nil {
-			searchFrom = kw[1]
-		}
-		re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(proc.Name) + `\b`)
-		if m := re.FindStringIndex(lineText[searchFrom:]); m != nil {
-			return proc.StartLine, utf8.RuneCountInString(lineText[:searchFrom+m[0]]) + 1
+		for i, tok := range tokens {
+			if tok.Line != proc.StartLine || tok.Type != lexer.TokenKeyword ||
+				!strings.EqualFold(tok.Text, ":PROCEDURE") ||
+				inline(providers.Position{Line: tok.Line - 1, Character: tok.Column - 1}) {
+				continue
+			}
+			j := i + 1
+			for j < len(tokens) && (tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment) {
+				j++
+			}
+			if j < len(tokens) && tokens[j].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[j].Text, proc.Name) {
+				return tokens[j].Line, tokens[j].Column
+			}
 		}
 		return proc.StartLine, 1
 	}

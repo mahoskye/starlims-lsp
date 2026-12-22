@@ -82,5 +82,5 @@ aeval(me:items,fnAdd);
 17:1-17:11 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':PROCEDURE'
 18:1-18:12 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':PARAMETERS'
 19:1-19:8 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':RETURN'
-19:33-19:36 info trailing_skip_commas: Trailing skipped arguments before ')' are unnecessary - the runtime pads missing trailing arguments with NIL; omit them
+19:33-19:36 info trailing_skip_commas: Trailing skipped arguments before ')' pass nothing the call needs; omit them
 20:1-20:9 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDPROC'

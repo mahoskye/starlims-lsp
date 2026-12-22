@@ -96,7 +96,9 @@ func TestHandleDocumentHighlight_UTF16AstralAndUnopenedURI(t *testing.T) {
 		t.Fatalf("expected nil for cursor in hybrid .ds SQL body, got %+v, %v", sqlBodyHs, err)
 	}
 
-	// Cursor on sID in :PARAMETERS (line 1, col 13) highlights ONLY line 1 (Write), never lines 2..3.
+	// Cursor on sID in :PARAMETERS (line 1, col 13) highlights its
+	// declaration (Write) and its `@sID` placeholder (Read), as references
+	// list them, and never the comment on line 2 or the column on line 3.
 	headerHs, err := s.handleDocumentHighlight(&glsp.Context{}, &protocol.DocumentHighlightParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: hybridURI},
@@ -106,8 +108,9 @@ func TestHandleDocumentHighlight_UTF16AstralAndUnopenedURI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleDocumentHighlight on hybrid .ds header failed: %v", err)
 	}
-	if len(headerHs) != 1 || headerHs[0].Range.Start.Line != 1 || headerHs[0].Kind == nil || *headerHs[0].Kind != protocol.DocumentHighlightKindWrite {
-		t.Fatalf("expected single header Write highlight for sID without SQL body leak, got %+v", headerHs)
+	if len(headerHs) != 2 || headerHs[0].Range.Start != (protocol.Position{Line: 1, Character: 12}) || *headerHs[0].Kind != protocol.DocumentHighlightKindWrite ||
+		headerHs[1].Range.Start != (protocol.Position{Line: 3, Character: 35}) || *headerHs[1].Kind != protocol.DocumentHighlightKindRead {
+		t.Fatalf("expected the declaration (Write) and the @sID placeholder (Read) without a leak into the comment or the column, got %+v", headerHs)
 	}
 
 	// Header-only .ds without trailing newline must still highlight the final/only line.

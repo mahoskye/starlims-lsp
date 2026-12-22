@@ -1,8 +1,9 @@
 A keyword glued to its operand or to the next keyword: `:RETURN-1`,
 `:IF(...)`, `:STEP-1` and `1:TO`. Records whether the formatter
 separates them. `:TO` / `:STEP` after a closing paren or identifier
-(`Len(aRows):STEP`) lex as member access, not as the keyword, so the
-formatter must not touch them (the input reports that line as an error).
+(`Len(aRows):STEP`) are the head's keywords where it is due them, as the
+SSL runner reads them, so they are separated too and step_spacing
+reports the glued `:STEP`.
 -- input.ssl --
 :PROCEDURE Loops;
 :PARAMETERS aRows;
@@ -32,12 +33,12 @@ aRows[j] := aRows[i];
 	:RETURN -1;
 :ENDPROC;
 -- diagnostics --
-4:30-4:31 error unexpected_token: Unexpected number '2' in ':FOR' header - expected ':STEP' or ';' (missing space before ':STEP'?)
+4:24-4:29 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'
 5:11-5:14 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
 5:16-5:21 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':STEP'
 5:16-5:21 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'
 -- diagnostics [--strict --info] --
-4:30-4:31 error unexpected_token: Unexpected number '2' in ':FOR' header - expected ':STEP' or ';' (missing space before ':STEP'?)
+4:24-4:29 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'
 5:11-5:14 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
 5:16-5:21 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':STEP'
 5:16-5:21 warning step_spacing: ':STEP' should have a space before it: ':FOR i := 1 :TO 10 :STEP 2;'

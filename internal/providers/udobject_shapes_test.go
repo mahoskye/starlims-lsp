@@ -27,7 +27,7 @@ oTemplate := CreateUDObject({
 
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got, ok := shapes["otemplate"]
 	if !ok {
 		t.Fatalf("expected shape for oTemplate, got: %#v", shapes)
@@ -67,7 +67,7 @@ oMetadata := oTemplate:clone();
 
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	if _, ok := shapes["ometadata"]; !ok {
 		t.Fatalf("expected oMetadata to inherit shape from clone(), got: %#v", shapes)
 	}
@@ -87,7 +87,7 @@ oFoo := SomethingElse();
 oBar := oFoo:clone();
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	if _, ok := shapes["obar"]; ok {
 		t.Errorf("expected no shape for oBar (source untracked), got: %#v", shapes["obar"])
 	}
@@ -123,7 +123,7 @@ oFoo := CreateUDObject({{"a", ""}});
 oFoo := CreateUDObject({{"b", 0}, {"c", .T.}});
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got := shapes["ofoo"]
 	if len(got.Properties) != 2 {
 		t.Fatalf("expected last assignment to win (2 props), got %d", len(got.Properties))
@@ -143,7 +143,7 @@ oFoo:lateProp := "hello";
 oFoo:numericProp := 42;
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got, ok := shapes["ofoo"]
 	if !ok {
 		t.Fatalf("expected shape for oFoo")
@@ -173,7 +173,7 @@ oBar:alpha := "x";
 oBar:beta := .T.;
 :ENDPROC;`
 
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got, ok := shapes["obar"]
 	if !ok {
 		t.Fatalf("expected implicit shape for oBar")
@@ -201,7 +201,7 @@ DoProc("Use", {oResult});
 	root := p.Parse()
 	procedures := p.ExtractProcedures(root)
 
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	got, ok := shapes["oincoming"]
 	if !ok {
 		t.Fatalf("expected shape on callee parameter oIncoming; have keys: %v", keys(shapes))
@@ -230,7 +230,7 @@ DoProc("Use", {oFirst, oSecond});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 
 	oneShape, ok := shapes["oone"]
 	if !ok || len(oneShape.Properties) == 0 {
@@ -258,7 +258,7 @@ func TestBuildUDObjectShapes_StatementStartGuard(t *testing.T) {
 oBar := CreateUDObject({{"existing", ""}});
 SomeFunc(oBar:trickProp := 1);
 :ENDPROC;`
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got := shapes["obar"]
 	for _, p := range got.Properties {
 		if strings.EqualFold(p.Name, "trickProp") {
@@ -287,7 +287,7 @@ DoProc("Use2", {oFromBuild});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 
 	finalShape, ok := shapes["ofinal"]
 	if !ok || len(finalShape.Properties) == 0 {
@@ -307,7 +307,7 @@ oFoo := CreateUDObject({{"a", ""}});
 oFoo:b := 1;
 oFoo:c := 2;
 :ENDPROC;`
-	shapes := BuildUDObjectShapes(tokenize(t, src))
+	shapes := buildShapes(tokenize(t, src), nil, fileWideKey)
 	got := shapes["ofoo"]
 	names := map[string]bool{}
 	for _, p := range got.Properties {
@@ -334,7 +334,7 @@ DoProc("Use");
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	// oIncoming receives no propagation (no args were passed).
 	if got, ok := shapes["oincoming"]; ok && len(got.Properties) > 0 {
 		t.Errorf("expected no shape on oIncoming when no args were passed, got %#v", got.Properties)
@@ -357,7 +357,7 @@ DoProc("Use", {oA, oB, oC});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	if shapes["oone"].Properties[0].Name != "a" {
 		t.Errorf("oOne should carry 'a', got %#v", shapes["oone"].Properties)
 	}
@@ -381,7 +381,7 @@ DoProc("Use", {oResult});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	if got := shapes["oresult"]; len(got.Properties) != 1 || got.Properties[0].Name != "prop" {
 		t.Errorf("caller's shape clobbered by propagation through zero-param callee: %#v", got)
 	}
@@ -403,7 +403,7 @@ DoProc("Use", {oShaped, "literal", nUntracked});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	if len(shapes["oone"].Properties) == 0 || shapes["oone"].Properties[0].Name != "prop" {
 		t.Errorf("oOne should receive prop from oShaped, got %#v", shapes["oone"])
 	}
@@ -432,7 +432,7 @@ DoProc("Use", {oFoo});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	recv := shapes["orecv"]
 	names := map[string]bool{}
 	for _, p := range recv.Properties {
@@ -463,7 +463,7 @@ DoProc(sName, {oFoo});
 	tokens := tokenize(t, src)
 	p := parser.NewParser(tokens)
 	procedures := p.ExtractProcedures(p.Parse())
-	shapes := BuildUDObjectShapesWithProcedures(tokens, procedures)
+	shapes := buildShapes(tokens, procedures, fileWideKey)
 	if got, ok := shapes["orecv"]; ok && len(got.Properties) > 0 {
 		t.Errorf("expected no propagation through variable proc name, got %#v", got.Properties)
 	}
@@ -487,7 +487,7 @@ x := oObj:Unknown;
 :ENDPROC;`
 
 func TestUDObjectProperty_Locations(t *testing.T) {
-	shapes := BuildUDObjectShapes(tokenize(t, memberFixture))
+	shapes := buildShapes(tokenize(t, memberFixture), nil, fileWideKey)
 	shape, ok := shapes["oobj"]
 	if !ok {
 		t.Fatalf("expected shape for oObj, got %#v", shapes)
@@ -530,7 +530,7 @@ func TestMemberAccessAt(t *testing.T) {
 
 // [spec feature.hover/A15]
 func TestRenderUDObjectMemberHover(t *testing.T) {
-	shapes := BuildUDObjectShapes(tokenize(t, memberFixture))
+	shapes := buildShapes(tokenize(t, memberFixture), nil, fileWideKey)
 	shape := shapes["oobj"]
 
 	md := RenderUDObjectMemberHover(shape, "oObj", "total")

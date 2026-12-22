@@ -152,48 +152,102 @@ func TestCodeActions_SizeFindingSuppressedForTheFile(t *testing.T) {
 }
 
 // A comment between `/*@private;` and its `:PROCEDURE` makes the procedure
-// public. For a problem on that line the fix suppresses for the file.
+// public. For a problem on that line the fix writes its comment above the
+// annotation, which covers the procedure line from there.
 // [spec feature.code_actions/A14]
 func TestCodeActions_SuppressKeepsVisibilityAnnotationAttached(t *testing.T) {
-	for _, annotation := range []string{"/*@private;", "/*@protected;"} {
-		src := ":PROCEDURE Pub;\n:RETURN DoProc(\"Hidden\", {1});\n:ENDPROC;\n\n" +
-			annotation + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+	suppressions := func(t *testing.T, src string) ([]CodeAction, DiagnosticOptions) {
+		t.Helper()
 		opts := allDiagnosticOptions()
 		_, diags := diagWithCode(t, src, opts, CodeKeywordUppercase)
-		var suppress []CodeAction
-		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
+		var first []Diagnostic
+		for _, d := range diags {
+			if d.Code == CodeKeywordUppercase {
+				first = append(first, d)
+				break
+			}
+		}
+		var out []CodeAction
+		for _, a := range GetCodeActions(src, nil, nil, nil, first, first[0].Range, CodeActionContext{}, false) {
 			if strings.HasPrefix(a.Title, "Suppress '"+CodeKeywordUppercase+"'") {
-				suppress = append(suppress, a)
+				out = append(out, a)
 			}
 		}
-		if len(suppress) != 1 || suppress[0].Title != "Suppress '"+CodeKeywordUppercase+"' in this file" {
-			t.Fatalf("%s: want one suppression, for the file, got %+v", annotation, suppress)
-		}
-		updated := applyProviderEdits(t, src, suppress[0].Edits)
-		if !strings.Contains(updated, annotation+"\n:procedure Hidden;") {
-			t.Errorf("%s: the annotation no longer stands directly before its procedure:\n%s", annotation, updated)
-		}
-		after := GetDiagnostics(updated, opts)
-		for _, code := range []string{CodeKeywordUppercase, CodeVisibilityAnnotation} {
-			if got := diagsWithCode(after, code); len(got) != 0 {
-				t.Errorf("%s: %s after the fix: %+v", annotation, code, got)
+		return out, opts
+	}
+	const lineTitle = "Suppress '" + CodeKeywordUppercase + "' on this line"
+	const comment = "/* @ssl-disable-next-line " + CodeKeywordUppercase + ";"
+
+	// The second lower-case keyword, `:endproc`, is the same problem on
+	// another line: the fix must leave it reported.
+	tests := []struct {
+		name, src, want string
+	}{
+		{"private", ":PROCEDURE Pub;\n:RETURN DoProc(\"Hidden\", {1});\n:ENDPROC;\n\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"\n\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+		{"protected", "/*@protected;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			comment + "\n/*@protected;\n:procedure Hidden;\n"},
+		{"a header comment above the annotation", "/* Returns its argument;\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"/* Returns its argument;\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+		{"indented", "\t/*@private;\n\t:procedure Hidden;\n\t:PARAMETERS a;\n\t:RETURN a;\n\t:endproc;\n",
+			"\t" + comment + "\n\t/*@private;\n\t:procedure Hidden;\n"},
+		{"CR LF", "/*@private;\r\n:procedure Hidden;\r\n:PARAMETERS a;\r\n:RETURN a;\r\n:endproc;\r\n",
+			comment + "\r\n/*@private;\r\n:procedure Hidden;\r\n"},
+		{"merged into the comment already above the annotation", "/* @ssl-disable-next-line max_params_warning -- by design;\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			"/* @ssl-disable-next-line max_params_warning, " + CodeKeywordUppercase + " -- by design;\n/*@private;\n:procedure Hidden;\n"},
+		{"in a class file, where the annotation has no effect", ":CLASS Box;\n\n/*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:endproc;\n",
+			":CLASS Box;\n\n" + comment + "\n/*@private;\n:procedure Hidden;\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			suppress, opts := suppressions(t, tc.src)
+			if len(suppress) != 1 || suppress[0].Title != lineTitle {
+				t.Fatalf("want one suppression, for the line, got %+v", suppress)
 			}
+			updated := applyProviderEdits(t, tc.src, suppress[0].Edits)
+			if !strings.Contains(updated, tc.want) {
+				t.Errorf("want %q in the text, got:\n%q", tc.want, updated)
+			}
+			before, after := GetDiagnostics(tc.src, opts), GetDiagnostics(updated, opts)
+			if got := diagsWithCode(after, CodeKeywordUppercase); len(got) != 1 || !strings.Contains(strings.Split(updated, "\n")[got[0].Range.Start.Line], ":endproc") {
+				t.Errorf("want the one %s on the `:endproc` line left, got %+v", CodeKeywordUppercase, got)
+			}
+			if b, a := len(diagsWithCode(before, CodeVisibilityAnnotation)), len(diagsWithCode(after, CodeVisibilityAnnotation)); a != b {
+				t.Errorf("%s: %d before the fix, %d after", CodeVisibilityAnnotation, b, a)
+			}
+			// Asked again there is nothing left to suppress on that line.
+			for _, d := range after {
+				if d.Code == CodeKeywordUppercase && d.Range.Start.Line != strings.Count(updated, "\n")-1 {
+					t.Errorf("still reported on line %d", d.Range.Start.Line)
+				}
+			}
+		})
+	}
+
+	// With no annotation directly above the line the comment goes directly
+	// above the `:PROCEDURE`: an ordinary comment, and an annotation a blank
+	// line away, which is detached already.
+	for _, above := range []string{"/* Returns its argument;", "/*@private;\n", "/*@Private;"} {
+		src := above + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+		suppress, _ := suppressions(t, src)
+		if len(suppress) != 1 || suppress[0].Title != lineTitle {
+			t.Fatalf("above %q: want the line form of the suppression, got %+v", above, suppress)
+		}
+		if updated := applyProviderEdits(t, src, suppress[0].Edits); !strings.Contains(updated, above+"\n"+comment+"\n:procedure Hidden;") {
+			t.Errorf("above %q: want the comment directly above the procedure, got:\n%q", above, updated)
 		}
 	}
 
-	// With no annotation in force above the line, the fix is the line form:
-	// an ordinary comment, an annotation a blank line away, and an
-	// annotation in a class file, where it has no effect.
-	for _, above := range []string{"/* Returns its argument;", "/*@private;\n", ":CLASS Box;\n\n/*@private;"} {
-		src := above + "\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
-		_, diags := diagWithCode(t, src, allDiagnosticOptions(), CodeKeywordUppercase)
-		found := false
-		for _, a := range GetCodeActions(src, nil, nil, nil, diags, wholeText(src), CodeActionContext{}, false) {
-			found = found || a.Title == "Suppress '"+CodeKeywordUppercase+"' on this line"
-		}
-		if !found {
-			t.Errorf("above %q: want the line form of the suppression", above)
-		}
+	// An annotation that shares its line with code has no line of its own
+	// to write above: the fix is the form for the file, which moves nothing.
+	shared := ":DECLARE nA; /*@private;\n:procedure Hidden;\n:PARAMETERS a;\n:RETURN a;\n:ENDPROC;\n"
+	suppress, opts := suppressions(t, shared)
+	if len(suppress) != 1 || suppress[0].Title != "Suppress '"+CodeKeywordUppercase+"' in this file" {
+		t.Fatalf("annotation sharing its line: want the file form, got %+v", suppress)
+	}
+	updated := applyProviderEdits(t, shared, suppress[0].Edits)
+	if !strings.Contains(updated, "/*@private;\n:procedure Hidden;") || len(diagsWithCode(GetDiagnostics(updated, opts), CodeKeywordUppercase)) != 0 {
+		t.Errorf("annotation sharing its line: got\n%q", updated)
 	}
 }
 
@@ -223,6 +277,17 @@ var fixSafetySamples = []string{
 	":DECLARE nR;\nnR := AddOne(AddOne(1));\n:PROCEDURE AddOne;\n:PARAMETERS nX;\n:RETURN nX + 1;\n:ENDPROC;\n",
 	":CLASS Demo;\n:DECLARE oRunner, nCount, sId;\n:PROCEDURE Run;\n    DoProc(\"Helper\", {1, 2});\n    Me:oRunner:DoProc(\"Task\");\n    nCount := 1;\n    sId := LimsString(nCount);\n    :RETURN SQLExecute(\"select a from t where b = ?sId?\");\n:ENDPROC;\n:PROCEDURE Helper;\n:PARAMETERS a, b;\n:ENDPROC;\n",
 	":DECLARE n, s;\nn := 1;\n:BEGINCASE;\n:CASE n > 0;\n    s := \"pos\";\n:CASE n == 1;\n    s := \"one\";\n:OTHERWISE;\n    s := \"x\";\n:ENDCASE;\n",
+	":DECLARE aRows, oRule, nVal, nA, nB, nC, oObj, bFlag;\noObj := CreateUdObject();\nbFlag := .T.;\naRows := RunDS(Orders.GetPending, {1});\noRule := CreateUdObject(Rules.DueRule);\nnVal := ExecFunction(Utils.Helper, {1});\nnA := 7e2;\nnB := 9E+1;\nnC := .5e1;\n:IF nA > 1e5.AND.bFlag;\n    nVal := oObj.prop.;\n:ENDIF;\n",
+	":DECLARE x.r.s, r, b, o;\nb := .T.;\no := CreateUdObject();\n:IF b OR.x.r.s;\n    r := 1;\n:ENDIF;\no.A.B.;\n",
+	":DECLARE o, x, x.r.s, b, o.p.q, c;\nb := .F.;\nc := .T.;\no := CreateUdObject();\nx := CreateUdObject();\n:IF o.p.OR.x.r.s;\n    c := .F.;\n:ENDIF;\n:IF b OR.o.p.q .AND. c;\n    b := .T.;\n:ENDIF;\nExecFunction(Orders.Sub1.GetPending.);\nExecFunction(Orders.V2);\n",
+	":DECLARE o, x, foo, o.p.q.r, x1.q, c;\no := CreateUdObject();\nfoo := 1;\nc := .T.;\nx := o.v2e3;\nx := o.v2e+3;\nx := foo.5e1;\nExecFunction(Orders.V2e3);\n:IF o.p.q.r.AND.c;\n    c := .F.;\n:ENDIF;\n:IF o.p.OR.x1.q;\n    c := .T.;\n:ENDIF;\n:IF o.p.AND c;\n    c := .F.;\n:ENDIF;\n:IF o.p.q.r.AND c;\n    c := .T.;\n:ENDIF;\n:IF o.p.NOT c;\n    c := .F.;\n:ENDIF;\n",
+	":DECLARE b, r, r.s, o, o.p.AND, c, x;\nb := .F.;\nr := CreateUdObject();\no := CreateUdObject();\no.p.AND := 1;\nc := .T.;\nx := o.p.AND + 1;\n:IF .NOT.r.s.OR c;\n    c := .F.;\n:ENDIF;\n:IF b OR.Request .AND. c;\n    b := .T.;\n:ENDIF;\n:IF b OR.Request.AND c;\n    b := .F.;\n:ENDIF;\nx := 7e2(1);\n",
+	":DECLARE b, o, o.p.AND, r, r.s.t, r.s.t.u, r.s.t.u.v, u, c, x;\nb := .F.;\no := CreateUdObject();\no.p.AND := 1;\nr := CreateUdObject();\nr.s.t := .T.;\nr.s.t.u := .T.;\nr.s.t.u.v := .T.;\nu := CreateUdObject();\nc := .T.;\n:IF b OR.o.p.AND + 1 == 2;\n    c := .F.;\n:ENDIF;\n:IF b OR.r.s.t.u;\n    c := .T.;\n:ENDIF;\n:IF b OR.r.s.t.u.v;\n    c := .F.;\n:ENDIF;\n:IF o.p.AND.r.s.t.OR c;\n    c := .T.;\n:ENDIF;\n:IF o.p.AND.r.s.t.NOT c;\n    c := .F.;\n:ENDIF;\n:IF o.p.NOT.c;\n    c := .F.;\n:ENDIF;\n:IF NOT.o.p.NOT.c;\n    c := .T.;\n:ENDIF;\n:IF o.p.q.NOT.c;\n    c := .F.;\n:ENDIF;\n:IF b OR.r.s.t.NOT.c;\n    c := .T.;\n:ENDIF;\n7e2 := 1;\nx := 7e2 ! 1;\n:IF 7e2;\n    c := .F.;\n:ENDIF;\nx := 7e2 .OR. c;\n",
+	":DECLARE b, t, t.u.v, u, o, o.p.q, r, r.s.t.u.v, c, x;\nb := .F.;\nt := CreateUdObject();\nt.u.v := .T.;\nu := CreateUdObject();\no := CreateUdObject();\no.p.q := .T.;\nr := CreateUdObject();\nr.s.t.u.v := .T.;\nc := .T.;\n:IF b OR.t.u.v;\n    c := .F.;\n:ENDIF;\n:IF b OR.t.OR c;\n    c := .T.;\n:ENDIF;\n:IF b OR.5e1;\n    c := .F.;\n:ENDIF;\n:IF b OR.o.p.q.AND.c;\n    c := .T.;\n:ENDIF;\n:IF b OR.r.s.t.u.v.AND.c;\n    c := .F.;\n:ENDIF;\n:IF o.p:q.NOT.c;\n    c := .T.;\n:ENDIF;\n:IF o.p[1].NOT.c;\n    c := .F.;\n:ENDIF;\n:IF o.p().NOT.c;\n    c := .T.;\n:ENDIF;\n:IF o.p.q NOT.c;\n    c := .F.;\n:ENDIF;\n:IF o.p NOT c;\n    c := .T.;\n:ENDIF;\nx := o.a[1e-1];\n",
+	":DECLARE b, r;\nb := .F.;\nr := CreateUdObject();\n:IF b OR.r.s.t.u;\n    b := .T.;\n:ENDIF;\n:IF b OR.r.s.t.u.v.w;\n    b := .F.;\n:ENDIF;\n",
+	":DECLARE b, t, t.u.v, u, o, a, c, x;\nb := .F.;\nt := CreateUdObject();\nt.u.v := 1;\nu := CreateUdObject();\no := CreateUdObject();\na := {1};\nc := .T.;\nx := o:OR.c;\nx := o:AND.c;\nx := o:NOT.c;\nx := o.p:NOT.c;\n:IF NOT.t.u.v == 1;\n    c := .F.;\n:ENDIF;\n:IF NOT.5e1 == 1;\n    c := .T.;\n:ENDIF;\n:IF b OR.t.OR.c;\n    c := .F.;\n:ENDIF;\n:IF (o.p).NOT.c;\n    c := .T.;\n:ENDIF;\n:IF (o.p + 1).NOT.c;\n    c := .F.;\n:ENDIF;\n:IF f(o.p, 1).NOT.c;\n    c := .T.;\n:ENDIF;\n:IF o.p + 1 .NOT. c;\n    c := .F.;\n:ENDIF;\n:IF a[o.p + 1].NOT.c;\n    c := .T.;\n:ENDIF;\nx := o.a[1.5];\nx := o.a[1.0e-1];\n:IF 1 OR b;\n    c := .F.;\n:ENDIF;\n:IF \"hi\" OR b;\n    c := .T.;\n:ENDIF;\n:IF 1 OR.b;\n    c := .F.;\n:ENDIF;\n",
+	":DECLARE b, n, o, r, s, c;\nb := .F.;\nn := 1;\no := CreateUdObject();\nr := CreateUdObject();\ns := CreateUdObject();\nc := .T.;\n:IF NOT.n == 1;\n    c := .F.;\n:ENDIF;\n:IF NOT.o.p == 1;\n    c := .T.;\n:ENDIF;\n:IF NOT o:OR == 1;\n    c := .F.;\n:ENDIF;\n:IF NOT o:x == o:OR;\n    c := .T.;\n:ENDIF;\n:IF b OR.o.p.q.AND.r.NOT.c;\n    c := .F.;\n:ENDIF;\n:IF b OR.o.p.q.AND.r.AND.c;\n    c := .T.;\n:ENDIF;\n:IF b OR.o.p.q.AND.r.OR.s.NOT.c;\n    c := .F.;\n:ENDIF;\na.b := \"Orders.Run\";\nExecFunction(a.b);\n",
+	":BEGININLINECODE Q;\n:DECLARE OR, NOT;\n:ENDINLINECODE;\n:DECLARE o, n, b;\no := CreateUdObject();\nn := 1;\nb := .T.;\no:x := 1;\nx.y := 5;\no:Orders := 1;\nExecFunction(Orders.Run);\na.v2 := \"Orders.Run\";\nExecFunction(a.v2);\n:IF NOT.n == 1 OR b;\n    b := .F.;\n:ENDIF;\n:IF NOT.n == 1 .OR b;\n    b := .T.;\n:ENDIF;\n:IF NOT.n == o.p.OR b;\n    b := .F.;\n:ENDIF;\n",
 }
 
 // Applies every action the server offers and checks the result again.
@@ -277,7 +342,7 @@ func TestCodeActions_EveryFixLeavesNoNewError(t *testing.T) {
 		CodeNotPreferredOperator, CodeCStyleCommentCloser, CodeSpacedSkipCommas, CodeTrailingSkipCommas,
 		CodeClassInstantiationCurly, CodeCreateUdObjectBuiltinMisuse, CodeDirectProcedureCall,
 		CodeDoProcInClass, CodeUnqualifiedFieldRead, CodeUnqualifiedFieldAssignment, CodePreferExitCase,
-		CodeEqualsVsStrictEquals,
+		CodeEqualsVsStrictEquals, CodeExecFunctionMissingQuotes, CodeScientificNotation,
 	} {
 		if !fixed[code] {
 			t.Errorf("no sample exercises the %s fix", code)

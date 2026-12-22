@@ -157,7 +157,14 @@ oSummary := CreateUdObject("Lab.ImportSummary", {sRunId});
 	:PARAMETERS oReading;
 	:DECLARE sSQL;
 
-	sSQL := "INSERT INTO LabResults (SampleId, Analyte, ResultValue, SourceReading) VALUES (?, ?, ?, ?)";
+	sSQL := "
+	    INSERT INTO LabResults (
+	        SampleId, Analyte, ResultValue, SourceReading
+	    )
+	    VALUES (
+	        ?, ?, ?, ?
+	    )
+	";
 
 	:RETURN RunSQL(sSQL,, {oReading:sampleId, oReading:analyte, oReading:value,
 	                       oReading:readingId});

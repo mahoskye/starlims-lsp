@@ -8,7 +8,7 @@ import (
 
 func collect(t *testing.T, src string) []CallSite {
 	t.Helper()
-	return CollectCalls(lexer.NewLexer(src).Tokenize())
+	return CollectCallsIn(ExtractStatementExpressions(lexer.NewLexer(src).Tokenize()))
 }
 
 func TestCollectCallsShapes(t *testing.T) {

@@ -34,40 +34,32 @@ type UDObjectProperty struct {
 	Column int
 }
 
-// BuildUDObjectShapes walks the token stream and returns a map from
-// variable name (lowercase) to its inferred UDObject shape. Two patterns
-// are recognized:
+// buildShapes walks the token stream and returns a map from a variable's
+// key to its inferred UDObject shape. It reads:
 //
 //  1. <var> := CreateUDObject({{"key1", val1}, {"key2", val2}, ...})
-//  2. <var> := <other>:clone()  — inherits shape from <other>.
-//
-// On reassignment, the last write wins. Names are matched across the whole
-// file here; InferReceivers keeps each procedure's variables apart.
-// API (no production caller): the single-file form of BuildUDObjectShapesWithProcedures, kept for tests and embedders.
-func BuildUDObjectShapes(tokens []lexer.Token) map[string]UDObjectShape {
-	return BuildUDObjectShapesWithProcedures(tokens, nil)
-}
-
-// BuildUDObjectShapesWithProcedures extends shape inference with two extra
-// passes beyond the initializer scan (vs-code-ssl-formatter#73):
-//
-//  1. Property augmentation — `oVar:propName := …` adds `propName` to oVar's
+//  2. <var> := <other>:clone() — inherits shape from <other>.
+//  3. Property augmentation — `oVar:propName := …` adds `propName` to oVar's
 //     shape (or creates a minimal shape for previously-unknown variables).
-//  2. Cross-procedure propagation — `DoProc("Bar", {oFoo, …})` binds oFoo's
+//  4. Cross-procedure propagation — `DoProc("Bar", {oFoo, …})` binds oFoo's
 //     shape to the procedure's first parameter name, so completions inside
 //     the callee see the same property set the caller built up.
 //
-// Passes are run to a fixpoint so a procedure that itself builds out an
-// object and passes it onward gets fully propagated.
-func BuildUDObjectShapesWithProcedures(tokens []lexer.Token, procedures []parser.ProcedureInfo) map[string]UDObjectShape {
-	return buildShapes(tokens, procedures, fileWideKey)
-}
-
+// On reassignment, the last write wins. The passes run to a fixpoint so a
+// procedure that itself builds out an object and passes it onward gets
+// fully propagated.
 func buildShapes(tokens []lexer.Token, procedures []parser.ProcedureInfo, key receiverKey) map[string]UDObjectShape {
 	shapes := make(map[string]UDObjectShape)
 
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Type != lexer.TokenIdentifier {
+			continue
+		}
+		// Only variable assignments bind a shape: the LHS must open its
+		// statement. Without this, `oOuter:Prop := CreateUdObject(...)` or
+		// `oOuter:Prop := oSrc:clone()` would bind the unrelated variable
+		// `Prop` (and poison file-wide endpoint `Request`).
+		if !atStatementStart(tokens, i) {
 			continue
 		}
 		lhs := tokens[i]
@@ -86,7 +78,7 @@ func buildShapes(tokens []lexer.Token, procedures []parser.ProcedureInfo, key re
 		// Pattern 1: CreateUDObject({...})
 		if tokens[rhsIdx].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[rhsIdx].Text, "CreateUDObject") {
 			if shape := parseCreateUDObjectShape(tokens, rhsIdx); shape != nil {
-				shapes[key(lhs.Text, lhs.Line)] = *shape
+				shapes[key(lhs.Text, lhs.Line, lhs.Column)] = *shape
 			}
 			continue
 		}
@@ -103,10 +95,10 @@ func buildShapes(tokens []lexer.Token, procedures []parser.ProcedureInfo, key re
 				continue
 			}
 			if tokens[methodIdx].Type == lexer.TokenIdentifier && strings.EqualFold(tokens[methodIdx].Text, "clone") {
-				if src, ok := shapes[key(other.Text, other.Line)]; ok {
+				if src, ok := shapes[key(other.Text, other.Line, other.Column)]; ok {
 					// Shallow shape copy. Future mutations on the clone are
 					// not tracked yet — see issue #7 task list.
-					shapes[key(lhs.Text, lhs.Line)] = src
+					shapes[key(lhs.Text, lhs.Line, lhs.Column)] = src
 				}
 			}
 		}
@@ -157,7 +149,7 @@ func augmentShapesFromPropertyAssignments(tokens []lexer.Token, shapes map[strin
 			continue
 		}
 
-		lhs := key(tokens[i].Text, tokens[i].Line)
+		lhs := key(tokens[i].Text, tokens[i].Line, tokens[i].Column)
 		propName := tokens[propIdx].Text
 
 		shape := shapes[lhs]
@@ -199,7 +191,7 @@ func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDO
 
 	changed := false
 	for i := 0; i < len(tokens); i++ {
-		if tokens[i].Type != lexer.TokenIdentifier {
+		if !IsStandaloneReceiver(tokens, i) {
 			continue
 		}
 		callName := strings.ToLower(tokens[i].Text)
@@ -238,11 +230,15 @@ func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDO
 			if argName == "" {
 				continue
 			}
-			argShape, has := shapes[key(argName, tokens[i].Line)]
+			argShape, has := shapes[key(argName, tokens[i].Line, tokens[i].Column)]
 			if !has || len(argShape.Properties) == 0 {
 				continue
 			}
-			paramKey := key(target.Parameters[pos], target.StartLine)
+			targetLine, targetCol := target.StartLine, 0
+			if kw, ok := procedureKeywordToken(target); ok {
+				targetLine, targetCol = kw.Line, kw.Column
+			}
+			paramKey := key(target.Parameters[pos], targetLine, targetCol)
 			existing := shapes[paramKey]
 			merged, mergedChanged := mergeShapes(existing, argShape)
 			if mergedChanged {
@@ -255,43 +251,88 @@ func propagateShapesAcrossProcedures(tokens []lexer.Token, shapes map[string]UDO
 }
 
 // collectArgIdentifiers reads positional argument identifiers from `{a, b, c}`
-// starting at the opening brace. Non-identifier arguments are recorded as an
-// empty string so positional indexing stays correct.
+// starting at the opening brace. Each argument slot records the identifier name
+// only when the entire argument expression is a single standalone identifier;
+// skipped slots (`{a,, c}`, `{, b}`) and compound expressions (`{oSrc:Sub}`,
+// `{oSrc[1]}`, `{oSrc == NIL}`, `{Fn(a, b)}`) record "" so positional indexing
+// stays exact.
 func collectArgIdentifiers(tokens []lexer.Token, openIdx int) []string {
 	var args []string
-	depth := 0
-	expecting := true // expecting next significant token to be the start of an arg
+	braceDepth, parenDepth, bracketDepth := 0, 0, 0
+	slotTokens := 0
+	slotIdent := ""
+	flush := func() {
+		if slotTokens == 1 {
+			args = append(args, slotIdent)
+		} else {
+			args = append(args, "")
+		}
+		slotTokens = 0
+		slotIdent = ""
+	}
 	for j := openIdx; j < len(tokens); j++ {
 		tok := tokens[j]
 		if tok.Type == lexer.TokenWhitespace || tok.Type == lexer.TokenComment {
 			continue
 		}
+		if braceDepth == 0 {
+			if tok.Text == "{" {
+				braceDepth = 1
+				continue
+			}
+			return args
+		}
 		switch tok.Text {
 		case "{":
-			depth++
+			braceDepth++
+			slotTokens++
+			slotIdent = ""
 			continue
 		case "}":
-			depth--
-			if depth == 0 {
+			braceDepth--
+			if braceDepth == 0 {
+				if slotTokens > 0 || len(args) > 0 {
+					flush()
+				}
 				return args
 			}
+			slotTokens++
+			slotIdent = ""
+			continue
+		case "(":
+			parenDepth++
+			slotTokens++
+			slotIdent = ""
+			continue
+		case ")":
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			slotTokens++
+			slotIdent = ""
+			continue
+		case "[":
+			bracketDepth++
+			slotTokens++
+			slotIdent = ""
+			continue
+		case "]":
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+			slotTokens++
+			slotIdent = ""
 			continue
 		}
-		if depth != 1 {
+		if braceDepth == 1 && parenDepth == 0 && bracketDepth == 0 && tok.Text == "," {
+			flush()
 			continue
 		}
-		if tok.Text == "," {
-			expecting = true
-			continue
-		}
-		if !expecting {
-			continue
-		}
-		expecting = false
-		if tok.Type == lexer.TokenIdentifier {
-			args = append(args, tok.Text)
+		slotTokens++
+		if slotTokens == 1 && tok.Type == lexer.TokenIdentifier {
+			slotIdent = tok.Text
 		} else {
-			args = append(args, "")
+			slotIdent = ""
 		}
 	}
 	return args
@@ -329,10 +370,14 @@ func hasProperty(shape UDObjectShape, name string) bool {
 }
 
 // atStatementStart reports whether tokens[i] is at the start of a statement
-// — i.e. the previous significant token is a semicolon, a block keyword, or
-// the start of file. This filters out identifiers that happen to be part of
-// a larger expression (function call argument, etc.).
+// — i.e. not dot/number-glued and the previous significant token is a
+// semicolon, a colon statement keyword (`:IF`, `:ELSE`, etc. — not `.T.`/`.F.`/
+// `NIL`), or the start of file. This filters out identifiers that happen to be
+// part of a larger expression (`oOuter:Prop :=`, `o.t.Prop :=`, call args).
 func atStatementStart(tokens []lexer.Token, i int) bool {
+	if dotGluedIdent(tokens, i) || dottedNameAround(tokens, i) != "" {
+		return false
+	}
 	for j := i - 1; j >= 0; j-- {
 		t := tokens[j]
 		if t.Type == lexer.TokenWhitespace || t.Type == lexer.TokenComment {
@@ -341,7 +386,7 @@ func atStatementStart(tokens []lexer.Token, i int) bool {
 		if t.Text == ";" {
 			return true
 		}
-		if t.Type == lexer.TokenKeyword {
+		if t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":") {
 			return true
 		}
 		return false
@@ -472,12 +517,48 @@ func classifyShapeValue(tok lexer.Token) string {
 	return "unknown"
 }
 
+// IsDotGluedName reports whether tokens[idx] is a dot/number-glued tail
+// (`o.AND.DoProc`, `o.b.Email`, `o.t.Left`, `o.2Request`) or part of a dotted
+// name (`o.b`), rather than a standalone identifier.
+func IsDotGluedName(tokens []lexer.Token, idx int) bool {
+	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenIdentifier {
+		return false
+	}
+	return dotGluedIdent(tokens, idx) || dottedNameAround(tokens, idx) != ""
+}
+
+// IsStandaloneReceiver reports whether tokens[idx] is a standalone receiver
+// identifier — not a member after `:`, not a dot/number-glued tail
+// (`o.b.oMail`, `o.2Request`), and not part of a dotted name (`o.b`).
+func IsStandaloneReceiver(tokens []lexer.Token, idx int) bool {
+	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenIdentifier {
+		return false
+	}
+	return !followsMemberColon(tokens, idx) && !IsDotGluedName(tokens, idx)
+}
+
+// IsStandaloneCompletionReceiver is IsStandaloneReceiver for completion
+// triggers (`:` / `{`), only treating a `:` on the same line as a chained
+// member access so an unfinished `Me:` on an earlier line never suppresses
+// `Base:` on the next line.
+func IsStandaloneCompletionReceiver(tokens []lexer.Token, idx int) bool {
+	if idx < 0 || idx >= len(tokens) || tokens[idx].Type != lexer.TokenIdentifier {
+		return false
+	}
+	if prev := previousSignificantTokenIndex(tokens, idx-1); prev >= 0 &&
+		tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" &&
+		tokens[prev].Line == tokens[idx].Line {
+		return false
+	}
+	return !dotGluedIdent(tokens, idx) && dottedNameAround(tokens, idx) == ""
+}
+
 // MemberAccessAt reports the `<receiver>:<member>` access whose member
 // identifier contains the (1-based) cursor position. Only fires when the
 // cursor is on the member: the member token is an identifier, the previous
-// significant token is the `:` punctuation, and the one before that is the
-// receiver identifier. Keyword forms (`:DECLARE`) lex as keywords and never
-// match.
+// significant token is the `:` punctuation, and the one before that is a
+// standalone receiver identifier. Keyword forms (`:DECLARE`) lex as keywords
+// and never match.
 func MemberAccessAt(tokens []lexer.Token, line, column int) (string, string, bool) {
 	for i, token := range tokens {
 		if token.Type != lexer.TokenIdentifier || token.Line != line {
@@ -486,27 +567,17 @@ func MemberAccessAt(tokens []lexer.Token, line, column int) (string, string, boo
 		if column < token.Column || column > token.Column+token.RuneLen() {
 			continue
 		}
-		colonIdx := prevSignificantTokenIndex(tokens, i-1)
+		colonIdx := previousSignificantTokenIndex(tokens, i-1)
 		if colonIdx < 0 || tokens[colonIdx].Type != lexer.TokenPunctuation || tokens[colonIdx].Text != ":" {
 			return "", "", false
 		}
-		recvIdx := prevSignificantTokenIndex(tokens, colonIdx-1)
-		if recvIdx < 0 || tokens[recvIdx].Type != lexer.TokenIdentifier {
+		recvIdx := previousSignificantTokenIndex(tokens, colonIdx-1)
+		if !IsStandaloneReceiver(tokens, recvIdx) {
 			return "", "", false
 		}
 		return tokens[recvIdx].Text, token.Text, true
 	}
 	return "", "", false
-}
-
-func prevSignificantTokenIndex(tokens []lexer.Token, from int) int {
-	for j := from; j >= 0; j-- {
-		if tokens[j].Type == lexer.TokenWhitespace || tokens[j].Type == lexer.TokenComment {
-			continue
-		}
-		return j
-	}
-	return -1
 }
 
 // FindShapeProperty returns the shape's property matching name
@@ -537,17 +608,6 @@ func RenderUDObjectMemberHover(shape UDObjectShape, receiver, member string) str
 		fmt.Fprintf(&b, "\n\nDefined at line %d", prop.Line)
 	}
 	return b.String()
-}
-
-// GetUDObjectShapeCompletions returns property completions for a variable
-// whose UDObject shape was inferred. Returns nil when the variable has no
-// known shape.
-func GetUDObjectShapeCompletions(varName string, shapes map[string]UDObjectShape) []CompletionItem {
-	shape, ok := shapes[strings.ToLower(varName)]
-	if !ok {
-		return nil
-	}
-	return ShapeCompletions(shape)
 }
 
 // ShapeCompletions returns the property completions of an inferred shape.

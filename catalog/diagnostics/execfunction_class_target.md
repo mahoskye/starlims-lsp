@@ -22,6 +22,20 @@ history:
       ExecFunction("Cat.ClassFile.Method") does not invoke the method.
       The correct pattern is CreateUdObject("Cat.ClassName") and calling
       methods on the instance.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A target that reached a class file only by the workspace-unique
+      procedure fallback was flagged, though it named another script: with
+      `Lab/Util` outside the workspace, `ExecFunction("Lab.Util.Spin")` got
+      the error, and the SSL runner ran it. The class's name must be one of
+      the target's parts now. Raised by an independent checker.
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      A target naming a category the workspace lacks was matched to a class of
+      that name in another category, and flagged; the SSL runner runs a script
+      of that category. Raised by an independent checker.
 issues: []
 ---
 
@@ -46,6 +60,10 @@ It must NOT flag:
 - `DoProc(...)` sites, whatever their target (DoProc has its own rules);
 - `ExecFunction` targets that resolve to ordinary scripts, to nothing at
   all, or ambiguously to a mix of scripts and classes;
+- a target that reaches a class only because a method of the class has
+  its last part's name, the class's own name in no part of it
+  (`ExecFunction("Lab.Util.Spin")` where only a class has `Spin`): the
+  script it names may be outside the workspace;
 - `CreateUdObject("Cat.ClassName")` — the correct pattern;
 - data-source documents (the server does not resolve dispatch targets
   there).

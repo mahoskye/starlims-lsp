@@ -171,7 +171,15 @@ x := 1;  /* This line is actually outside the comment;
 ;
 ```
 
+The mistake has a second direction. A comment that is given no `;` runs on to the `;` of the statement below it, and that statement is comment text: it never runs.
+
+```ssl
+/* reset the count
+nCount := 0;
+```
+
 **LSP Support:** Partial. The LSP now warns when a comment token ends and more tokens continue on the same line, which catches the common accidental embedded-semicolon case.
+For the second direction the LSP reports the comment's first line (`comment_runs_into_code`, a warning) when the swallowed text is one whole statement that begins with a keyword or an assignment; a comment closed with `*/` is `comment_swallows_code`.
 
 ---
 
@@ -538,7 +546,7 @@ aResult := SQLExecute("SELECT * FROM T WHERE Code = ?sCode?");
 
 ```ssl
 /* WRONG intent — if you just want code folding;
-:REGION "MySection";
+:REGION MySection;
     /* ... code ...;
 :ENDREGION;
 ```
@@ -552,13 +560,15 @@ aResult := SQLExecute("SELECT * FROM T WHERE Code = ?sCode?");
 /* endregion;
 
 /* CORRECT — functional body capture;
-:REGION "ReportTemplate";
+:REGION ReportTemplate;
     [SELECT * FROM results WHERE status = 'Complete']
 :ENDREGION;
-nRegionContent := GetRegion("ReportTemplate");
+sRegionContent := GetRegion("ReportTemplate");
 ```
 
-**LSP Support:** No diagnostic. `:REGION`/`:ENDREGION` are current, supported SSL, so the LSP does not flag them; it folds, indents, and outlines them, and reports only structural problems (`region_end_mismatch`). An earlier info-level `region_legacy` rule was removed in v0.8.0 because its premise was wrong (issue #28, catalog `diag.region_legacy`). Choosing comment markers for pure editor grouping is a review concern (style guide `comment_regions_for_grouping`).
+The name after `:REGION` is a bare name, as a procedure's is; `GetRegion()` takes the same name as a string. A quoted name (`:REGION "ReportTemplate";`) does not compile, and the LSP reports the string as an `unexpected_token`.
+
+**LSP Support:** No diagnostic for a well-formed region. `:REGION`/`:ENDREGION` are current, supported SSL, so the LSP does not flag them; it folds, indents, and outlines them, and reports only what is malformed: a `:REGION` with no name, a quoted name or a second word (`unexpected_token`), and a comment `endregion` marker with no region open (`region_end_mismatch`). An earlier info-level `region_legacy` rule was removed in v0.8.0 because its premise was wrong (issue #28, catalog `diag.region_legacy`). Choosing comment markers for pure editor grouping is a review concern (style guide `comment_regions_for_grouping`).
 
 ---
 
@@ -703,7 +713,7 @@ sValue := "test";
 | 19 | Default variable value is `""`, not `NIL` | Implemented conservatively |
 | 20 | SQLExecute complex expression in placeholder | Yes |
 | 21 | `:FOR` loop `:STEP` keyword spacing | Yes |
-| 22 | `:REGION` is functional, not a folding marker | Yes (info diagnostic) |
+| 22 | `:REGION` is functional, not a folding marker | Reference only |
 | 23 | `:ENDFOR` is not valid — use `:NEXT` | Yes |
 | 24 | `:FINALLY` block restrictions (no `:RETURN`, `:EXITFOR`, `:EXITWHILE`, `:LOOP`) | Yes |
 | 25 | Visibility annotations (`/*@private;`, `/*@protected;`) have no effect on class methods | Yes |

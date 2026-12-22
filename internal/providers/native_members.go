@@ -130,7 +130,6 @@ func checkInvalidNativeMember(tokens []lexer.Token, stmts []parser.StatementExpr
 			Severity: SeverityWarning,
 			Range:    rng,
 			Message:  fmt.Sprintf("'%s' on %s raises at run time: %s", form, withArticle(t.String()), why),
-			Source:   "ssl-lsp",
 			Code:     CodeInvalidNativeMember,
 		})
 	}
@@ -153,7 +152,6 @@ func checkInvalidNativeMember(tokens []lexer.Token, stmts []parser.StatementExpr
 						Severity: SeverityWarning,
 						Range:    rng,
 						Message:  fmt.Sprintf("'%s' on a string raises at run time: %s works on numbers and dates only", e.Op, e.Op),
-						Source:   "ssl-lsp",
 						Code:     CodeInvalidNativeMember,
 					})
 				}

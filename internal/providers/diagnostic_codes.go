@@ -18,7 +18,7 @@ const (
 // here uses that slug verbatim (snake_case). Codes for parser/lexer-level
 // findings — which the schema does not enumerate — are derived from the
 // producing check function. Codes are namespaceless strings (no `ssl-`
-// prefix) so they pair naturally with the diagnostic `Source: "ssl-lsp"`.
+// prefix) so they pair naturally with the diagnostics' source, `ssl-lsp`.
 const (
 	// Schema lints (ssl-style-guide.schema.yaml — compile_errors).
 	CodeExitForInFinally       = "exitfor_in_finally"
@@ -62,6 +62,7 @@ const (
 	CodeInlineDefaultOutsideDatasource  = "inline_default_outside_datasource"
 	CodeDatasourceSQLSemicolon          = "datasource_sql_semicolon"
 	CodeDatasourceUndeclaredPlaceholder = "datasource_undeclared_placeholder"
+	CodeDatasourceRepeatedParameters    = "datasource_repeated_parameters"
 
 	// Schema lints — deprecated.
 	CodeDeprecatedKeyword = "deprecated_keyword"
@@ -77,9 +78,13 @@ const (
 	CodeUnknownToken                = "unknown_token"
 	CodeUnexpectedToken             = "unexpected_token"
 	CodeUnterminatedString          = "unterminated_string"
+	CodeMissingSemicolon            = "missing_semicolon"
 	CodeCommentTermination          = "comment_termination"
 	CodeCommentTextAfterTerminator  = "comment_text_after_terminator"
 	CodeCommentSwallowsCode         = "comment_swallows_code"
+	CodeCommentRunsIntoCode         = "comment_runs_into_code"
+	CodeGluedLogicalOperator        = "glued_logical_operator"
+	CodeDuplicateProcedure          = "duplicate_procedure"
 	CodeAssignmentInCondition       = "assignment_in_condition"
 	CodeDotPropertyAccess           = "dot_property_access"
 	CodeClassInstantiationCurly     = "class_instantiation_curly"
@@ -92,6 +97,8 @@ const (
 	CodeProcedureDeclarationSyntax  = "procedure_declaration_syntax"
 	CodeExecFunctionMissingQuotes   = "execfunction_missing_quotes"
 	CodeExecFunctionClassTarget     = "execfunction_class_target"
+	CodeUnknownProcedure            = "unknown_procedure"
+	CodeUnknownMethod               = "unknown_method"
 	CodeMeOutsideClass              = "me_outside_class"
 	CodeBaseStandalone              = "base_standalone"
 	CodeBaseOutsideClass            = "base_outside_class"
@@ -140,6 +147,7 @@ const (
 	CodeRegionEndMismatch           = "region_end_mismatch"
 	CodeCodeBlockStructure          = "code_block_structure"
 	CodeBuilderDirectiveCase        = "builder_directive_case"
+	CodeBuilderDirectiveLeftInSQL   = "builder_directive_left_in_sql"
 	CodeIdentifierTooLong           = "identifier_too_long"
 	CodeSqlInjection                = "sql_injection"
 	CodeClassNameCollision          = "class_name_collision"

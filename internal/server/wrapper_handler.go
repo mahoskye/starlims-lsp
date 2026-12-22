@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,7 +52,30 @@ func (w *WrapperHandler) Handle(context *glsp.Context) (r any, validMethod bool,
 	w.server.mu.Lock()
 	defer w.server.mu.Unlock()
 
+	// What leaves the server names an open document as the client spells
+	// it (client_spelling.go): the answer here, and what a handler sends on
+	// the way through the context it is given.
+	spelled := *context
+	spelled.Notify = w.server.notifyInClientSpelling(context.Notify)
+	r, validMethod, validParams, err = w.handle(&spelled)
+	if err == nil {
+		r = w.server.inClientSpelling(r)
+	}
+	return r, validMethod, validParams, err
+}
+
+// handle answers one message: the methods of LSP 3.17 and the server's own
+// here, every other through the wrapped handler.
+func (w *WrapperHandler) handle(context *glsp.Context) (r any, validMethod bool, validParams bool, err error) {
 	switch context.Method {
+	case protocol.MethodInitialize:
+		// The capabilities of LSP 3.17 are not in the params glsp decodes.
+		// A client that sends none of them, or params glsp will refuse,
+		// leaves this as it was.
+		var client clientCapabilities317
+		if json.Unmarshal(context.Params, &client) == nil {
+			w.server.inlayHintRefresh = client.Capabilities.Workspace.InlayHint.RefreshSupport
+		}
 	case protocol.MethodExit:
 		// glsp drops `exit` outside the initialized state, which is where
 		// a correct client sends it: after `shutdown`.
@@ -78,22 +102,40 @@ func (w *WrapperHandler) Handle(context *glsp.Context) (r any, validMethod bool,
 	switch context.Method {
 	case MethodLexicalTokens:
 		var params LexicalTokensParams
-		if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) == 0 || raw[0] != '{' {
+			return nil, true, false, errors.New("ssl/lexicalTokens params must be a JSON object")
+		}
+		if err = json.Unmarshal(raw, &params); err != nil {
 			return nil, true, false, err
+		}
+		if canonicalURI(params.TextDocument.URI) == "" {
+			return nil, true, false, errors.New("ssl/lexicalTokens params missing required textDocument.uri")
 		}
 		result, err := w.server.handleLexicalTokens(&params)
 		return result, true, true, err
 	case MethodSyntaxTree:
 		var params SyntaxTreeParams
-		if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) == 0 || raw[0] != '{' {
+			return nil, true, false, errors.New("ssl/syntaxTree params must be a JSON object")
+		}
+		if err = json.Unmarshal(raw, &params); err != nil {
 			return nil, true, false, err
+		}
+		if canonicalURI(params.TextDocument.URI) == "" {
+			return nil, true, false, errors.New("ssl/syntaxTree params missing required textDocument.uri")
 		}
 		result, err := w.server.handleSyntaxTree(&params)
 		return result, true, true, err
 	case MethodCallGraph:
 		var params CallGraphParams
-		if len(context.Params) > 0 {
-			if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) > 0 {
+			if raw[0] != '{' {
+				return nil, true, false, errors.New("ssl/callGraph params must be a JSON object")
+			}
+			if err = json.Unmarshal(raw, &params); err != nil {
 				return nil, true, false, err
 			}
 		}

@@ -1213,6 +1213,19 @@ func TestLexer_BracketString_AfterIdentifier_IsArrayAccess(t *testing.T) {
 	}
 }
 
+// An array literal can be subscripted: `{"a", "b"}[n]` runs in the SSL
+// runner and gives "b" for n = 2. After its `}` a bracket is the
+// subscript, not a bracket string.
+func TestLexer_BracketAfterArrayLiteral_IsArrayAccess(t *testing.T) {
+	for _, input := range []string{`{"a", "b"}[n]`, `{{1, 2}, {3, 4}}[2][1]`} {
+		for _, tok := range NewLexer(input).Tokenize() {
+			if tok.Type == TokenString && strings.HasPrefix(tok.Text, "[") {
+				t.Errorf("%s: %q read as a bracket string", input, tok.Text)
+			}
+		}
+	}
+}
+
 func TestLexer_ComparisonOperators_SingleToken(t *testing.T) {
 	// Verify comparison operators are tokenized as single tokens, not split
 	tests := []struct {
@@ -1641,16 +1654,17 @@ func TestLexer_RegionBodyUnterminatedRunsToEOF(t *testing.T) {
 	}
 }
 
-// Issue #164: a same-line close (`:REGION X; :ENDREGION;`) yields no body
-// token and both keywords lex normally.
+// Issue #164: in a same-line close (`:REGION X; :ENDREGION;`) the space
+// between is the body, which GetRegion returns (the SSL runner: "[ ]"),
+// and both keywords lex normally.
 func TestLexer_RegionSameLineCloseHasNoBody(t *testing.T) {
 	input := ":REGION X; :ENDREGION;\n"
 	tokens := NewLexer(input).Tokenize()
 
 	var kws []string
 	for _, tk := range tokens {
-		if tk.Type == TokenRegionBody {
-			t.Fatalf("expected no region body token, got %q", tk.Text)
+		if tk.Type == TokenRegionBody && tk.Text != " " {
+			t.Fatalf("expected the body \" \", got %q", tk.Text)
 		}
 		if tk.Type == TokenKeyword {
 			kws = append(kws, strings.ToUpper(tk.Text))
@@ -1819,5 +1833,74 @@ func TestLexer_CodeBlockUnterminatedQuoteFallsBack(t *testing.T) {
 	tokens := NewLexer(`{|x| x + "}`).Tokenize()
 	if tokens[0].Type != TokenCodeBlock || tokens[0].Text != `{|x| x + "}` {
 		t.Fatalf("got %s %q", tokens[0].Type, tokens[0].Text)
+	}
+}
+
+// A region closes at `:ENDREGION` and any white space before its `;`,
+// a no-break space, VT, NEL and EM SPACE among them (the SSL runner
+// returns "SELECT 1" from GetRegion).
+func TestLexer_RegionClosedAcrossUnicodeSpace(t *testing.T) {
+	for _, sp := range []string{" ", "\v", "\u0085", " "} {
+		text := ":REGION R;\nSELECT 1\n:ENDREGION" + sp + ";\n:RETURN GetRegion(\"R\");\n"
+		bodies := 0
+		for _, tk := range NewLexer(text).Tokenize() {
+			if tk.Type == TokenRegionBody {
+				bodies++
+				if strings.Contains(tk.Text, "RETURN") {
+					t.Errorf("%q: the body runs on: %q", sp, tk.Text)
+				}
+			}
+		}
+		if bodies != 1 {
+			t.Errorf("%q: %d bodies", sp, bodies)
+		}
+	}
+}
+
+func TestLexer_DigitDottedReceiverMemberAccess(t *testing.T) {
+	for _, tc := range []struct {
+		src        string
+		wantMember string
+	}{
+		{":RETURN a.v2:ToUpper();", "ToUpper"},
+		{":RETURN a.sub_1:Prop;", "Prop"},
+		{":RETURN a.v2:Method(1);", "Method"},
+		{":RETURN a.v2\n:ToUpper();", "ToUpper"},
+		{":RETURN a.v2 :Return + 1;", "Return"},
+	} {
+		tokens := NewLexer(tc.src).Tokenize()
+		foundMember := false
+		for i := 1; i < len(tokens); i++ {
+			if tokens[i-1].Type == TokenPunctuation && tokens[i-1].Text == ":" &&
+				tokens[i].Type == TokenIdentifier && tokens[i].Text == tc.wantMember {
+				foundMember = true
+			}
+			if tokens[i].Type == TokenKeyword && strings.EqualFold(tokens[i].Text, ":"+tc.wantMember) {
+				t.Errorf("%q: member %q was lexed as keyword %q", tc.src, tc.wantMember, tokens[i].Text)
+			}
+		}
+		if !foundMember {
+			t.Errorf("%q: expected ':' + Identifier(%q), got %+v", tc.src, tc.wantMember, tokens)
+		}
+	}
+
+	// Plain numbers before keywords and :FOR :STEP must still lex as keywords.
+	for _, tc := range []struct {
+		src    string
+		wantKW string
+	}{
+		{"x := 2\n:ENDIF;", ":ENDIF"},
+		{":FOR i := 1 :TO a.v2:STEP 1;\n:NEXT;", ":STEP"},
+	} {
+		tokens := NewLexer(tc.src).Tokenize()
+		foundKW := false
+		for _, tok := range tokens {
+			if tok.Type == TokenKeyword && strings.EqualFold(tok.Text, tc.wantKW) {
+				foundKW = true
+			}
+		}
+		if !foundKW {
+			t.Errorf("%q: expected keyword %q, got %+v", tc.src, tc.wantKW, tokens)
+		}
 	}
 }

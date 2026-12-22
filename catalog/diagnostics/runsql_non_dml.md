@@ -26,14 +26,23 @@ history:
       SELECT continuing an INSERT across a concatenation no longer flags; and
       the write-guards read every string piece of the argument, not just those
       before the first nested `,` or `)`.
+  - date: 2026-12-18
+    ref: "second audit round before v0.36"
+    note: >-
+      The argument is read through the SQL lexer, as the other SQL rules
+      read theirs: `INTO` or `UPDATE` inside a character literal or a
+      comment (`WHERE NOTE = 'moved into stock'`) kept the finding away,
+      and a leading optimizer hint is skipped like a comment. Found by
+      the size audit, which saw this rule read raw text with regular
+      expressions.
 issues: []
 ---
 
 ## Behavior
 
 Flags a `RunSQL` call whose first argument's SQL text begins — after
-stripping leading whitespace, `--` line comments, and `/* */` block
-comments — with the keyword `SELECT` or `WITH` (case-insensitive). Call
+skipping leading whitespace, `--` line comments, `/* */` block comments
+and optimizer hints — with the keyword `SELECT` or `WITH` (case-insensitive). Call
 sites and arguments come from the expression AST. The argument's leftmost
 operand must be a string literal, and that literal decides the leading
 keyword; when the argument is a concatenation, every string piece in it
@@ -45,9 +54,11 @@ It must NOT flag:
 - DML statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `EXEC`, ...) —
   the sanctioned RunSQL use;
 - `SELECT ... INTO` — the statement writes, so RunSQL is legitimate
-  (guard: the word `INTO` anywhere in the argument text);
-- `WITH`-wrapped DML (`WITH cte AS (...) UPDATE ...`) — guard: any of
-  `INSERT`/`UPDATE`/`DELETE`/`MERGE` anywhere in the argument text;
+  (guard: the SQL word `INTO` anywhere in the argument, outside character
+  literals and comments);
+- `WITH`-wrapped DML (`WITH cte AS (...) UPDATE ...`) — guard: any of the
+  SQL words `INSERT`/`UPDATE`/`DELETE`/`MERGE` anywhere in the argument,
+  outside character literals and comments;
 - SELECT/WITH strings passed to the result-returning APIs
   (`LSearch`, `LSelect`, `GetDataSet`, ...) — that is the prescribed fix;
 - calls whose first argument does not begin with a string literal (a

@@ -36,7 +36,7 @@ func walkStatementExprs(stmts []parser.StatementExprs, fn func(*parser.Expr)) {
 // operatorTokenIndex returns the index of the operator token of a unary or
 // binary node, or -1 when it cannot be located.
 func operatorTokenIndex(tokens []lexer.Token, e *parser.Expr) int {
-	from, to := e.Start, e.End
+	from, to := e.Start, 0
 	switch e.Kind {
 	case parser.ExprBinary:
 		if len(e.Children) != 2 || e.Children[0] == nil || e.Children[1] == nil {
@@ -105,7 +105,6 @@ func checkNilInOperations(tokens []lexer.Token, stmts []parser.StatementExprs) [
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[idx]),
 			Message:  "Using NIL in arithmetic or string operations causes error. Use Empty() to check for NIL first",
-			Source:   "ssl-lsp",
 			Code:     CodeNilInOperations,
 		})
 	})
@@ -160,7 +159,7 @@ func plusOperandType(e *parser.Expr, depth int) string {
 		switch strings.ToUpper(e.Op) {
 		case ".NOT.", "!":
 			return "boolean"
-		case "-":
+		case "-", "+":
 			if len(e.Children) == 1 && plusOperandType(e.Children[0], depth+1) == "numeric" {
 				return "numeric"
 			}
@@ -240,7 +239,6 @@ func checkMixedTypePlus(tokens []lexer.Token, stmts []parser.StatementExprs) []D
 			Severity: SeverityWarning,
 			Range:    tokenToRange(tokens[idx]),
 			Message:  fmt.Sprintf("Mixed types in '+' operation: %s + %s. The '+' operator requires both operands to be the same type (both strings or both numeric)", left, right),
-			Source:   "ssl-lsp",
 			Code:     CodeMixedTypeOperator,
 		})
 	})

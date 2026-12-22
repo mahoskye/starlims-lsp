@@ -49,8 +49,12 @@ func TestClassMembersFromParse(t *testing.T) {
 			t.Errorf("Bump parameters = %v, want [nBy]", m.Parameters)
 		}
 	}
-	if got := ClassFieldNames(procedures, variables); !reflect.DeepEqual(got, []string{"nCount", "sLabel"}) {
-		t.Errorf("ClassFieldNames = %v, want [nCount sLabel]", got)
+	var fieldNames []string
+	for _, f := range ClassFieldDecls(procedures, variables) {
+		fieldNames = append(fieldNames, f.Name)
+	}
+	if !reflect.DeepEqual(fieldNames, []string{"nCount", "sLabel"}) {
+		t.Errorf("ClassFieldDecls names = %v, want [nCount sLabel]", fieldNames)
 	}
 }
 

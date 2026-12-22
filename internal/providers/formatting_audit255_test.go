@@ -37,7 +37,7 @@ func TestFormatDocumentRange_WidensAcrossMultiLineTokens(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			edits := FormatDocumentRange(c.doc, c.line, 0, c.line, 5, opts)
+			edits := FormatDocumentRange(c.doc, c.line, c.line, 5, opts)
 			if len(edits) != 1 {
 				t.Fatalf("expected 1 edit, got %d", len(edits))
 			}
@@ -58,7 +58,7 @@ func TestFormatDocumentRange_WidensAcrossMultiLineTokens(t *testing.T) {
 // A range that touches no multi-line token is not widened.
 func TestFormatDocumentRange_NoWideningWithoutTokens(t *testing.T) {
 	doc := "nA:=1;\nnB:=2;\nnC:=3;\n"
-	edits := FormatDocumentRange(doc, 1, 0, 1, 6, DefaultFormattingOptions())
+	edits := FormatDocumentRange(doc, 1, 1, 6, DefaultFormattingOptions())
 	if len(edits) != 1 || edits[0].Range.Start.Line != 1 || edits[0].Range.End.Line != 1 {
 		t.Fatalf("unexpected edits: %+v", edits)
 	}

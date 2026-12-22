@@ -32,6 +32,11 @@ history:
     ref: "issue #266"
     note: >-
       Examples now use the identifier target form; the quoted form does not compile (include_quoted_target).
+  - date: 2026-12-19
+    ref: "second audit round before v0.36"
+    note: >-
+      An :INCLUDE after an empty statement (`;;`) was read as no statement's
+      start and not flagged in a procedure. Raised by an independent checker.
 issues: ["#30"]
 ---
 
