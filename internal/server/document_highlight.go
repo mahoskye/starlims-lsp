@@ -29,6 +29,7 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 	// A class site and the name on :CLASS mark what references list of
 	// the method, the field or the class in this file
 	// (feature.document_highlight, "Classes"). Only this file is read.
+	s.syncLiveProcedures()
 	nav := s.classNav()
 	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
 		highlights = providers.HighlightsOf(text, cache.Tokens, rangesOf(nav.references(sym, true, uri)))
@@ -42,6 +43,10 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 			}
 		}
 		highlights = append(highlights, providers.HighlightsOf(text, cache.Tokens, s.dottedSitesIn(cache.Tokens, defURI, procName))...)
+	} else if s.dottedResolvesCrossFile(cache.Tokens, line, column) {
+		// Cross-file entry point or ambiguous cross-file target takes precedence
+		// over any same-file dotted :PROCEDURE A.B;.
+		return nil, nil
 	} else {
 		highlights = providers.GetDocumentHighlights(
 			text,
@@ -52,6 +57,16 @@ func (s *SSLServer) handleDocumentHighlight(context *glsp.Context, params *proto
 			cache.Procedures,
 			cache.Variables,
 		)
+		if s.workspaceIndex != nil && len(highlights) > 0 {
+			filtered := highlights[:0]
+			for _, h := range highlights {
+				if s.dottedResolvesCrossFile(cache.Tokens, h.Range.Start.Line+1, h.Range.Start.Character+1) {
+					continue
+				}
+				filtered = append(filtered, h)
+			}
+			highlights = filtered
+		}
 		// A procedure or a class field named where it is declared: the
 		// member sites of this file that reach it are marked with it.
 		if word := lexer.GetWordAtPosition(text, line, column); word != "" && len(highlights) > 0 {
@@ -109,6 +124,19 @@ func (s *SSLServer) dottedSubjectAt(tokens []lexer.Token, line, column int) (def
 		return "", "", false
 	}
 	return res[0].URI, res[0].ProcName, true
+}
+
+// dottedResolvesCrossFile reports whether a 2+ part dispatch string at
+// (line, column) resolves to at least one workspace target.
+func (s *SSLServer) dottedResolvesCrossFile(tokens []lexer.Token, line, column int) bool {
+	if s.workspaceIndex == nil {
+		return false
+	}
+	dt := providers.DispatchTargetAt(tokens, line, column)
+	if dt == nil || len(dt.Parts) < 2 {
+		return false
+	}
+	return len((liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))) > 0
 }
 
 // dottedSitesIn returns the dotted dispatch strings of tokens that reach

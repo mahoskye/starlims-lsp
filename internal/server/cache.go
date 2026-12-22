@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
@@ -69,13 +71,27 @@ const markPlace = "\u00a0"
 
 // leadingMarks returns how much of the stored text of a document whose
 // client keeps a byte-order mark is marks: the place held for the client's
-// own, and every mark that follows it directly (a file written with a
-// second one). places counts characters, which are UTF-16 units too.
+// own, and every mark that follows it on line 0 (directly or separated only
+// by horizontal whitespace, feature.diagnostics_pipeline A46). places counts
+// characters, which are UTF-16 units too.
 func leadingMarks(content string) (places, bytes int) {
 	places, bytes = 1, len(markPlace)
-	for strings.HasPrefix(content[bytes:], providers.ByteOrderMark) {
-		places++
-		bytes += len(providers.ByteOrderMark)
+	curPlaces, curBytes := places, bytes
+	for curBytes < len(content) {
+		r, size := utf8.DecodeRuneInString(content[curBytes:])
+		switch {
+		case r == '\uFEFF':
+			curPlaces++
+			curBytes += size
+			places, bytes = curPlaces, curBytes
+		case r == '\n' || r == '\r':
+			return places, bytes
+		case unicode.IsSpace(r):
+			curPlaces++
+			curBytes += size
+		default:
+			return places, bytes
+		}
 	}
 	return places, bytes
 }

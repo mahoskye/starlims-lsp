@@ -28,7 +28,9 @@ func (s *SSLServer) syncLiveProcedures() {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		var class liveClass
 		class.name, class.nameRange, class.isClass = providers.ClassStatement(cache.Tokens)
-		s.workspaceIndex.SyncLiveProcedures(uri, cache.Procedures, class)
+		class.includes = providers.ExtractIncludeTargets(cache.Tokens)
+		class.tokens = cache.Tokens
+		s.workspaceIndex.SyncLiveProcedures(uri, providers.NonInlineProcedures(cache.Tokens, cache.Procedures), class)
 	}
 }
 
@@ -105,7 +107,7 @@ func (r liveResolver) overlayResolutions(resolutions []IndexResolution) []IndexR
 				res.Range = lineStartRange(res.Line)
 			} else {
 				found := false
-				for _, proc := range cache.Procedures {
+				for _, proc := range providers.NonInlineProcedures(cache.Tokens, cache.Procedures) {
 					if strings.EqualFold(proc.Name, res.ProcName) {
 						res.Line = proc.StartLine - 1
 						res.Range = providers.ProcedureNameRange(cache.Tokens, proc)
@@ -322,12 +324,12 @@ func (r liveResolver) walkIncludes(tokens []lexer.Token, selfURI string, visit f
 				if _, open := openURIs[res.URI]; open {
 					cache := r.s.documents.ParseDocument(res.URI, r.s.documentVersion[res.URI])
 					var vars, procs []string
-					for _, v := range cache.Variables {
+					for _, v := range providers.NonInlineVariables(cache.Tokens, cache.Variables) {
 						vars = append(vars, v.Name)
 					}
-					inline := providers.InlineCodeLines(cache.Tokens)
+					inline := providers.InlineBodyAt(cache.Tokens)
 					for _, p := range cache.Procedures {
-						if !inline(p.StartLine) {
+						if !inline(providers.ProcedureNameRange(cache.Tokens, p).Start) {
 							procs = append(procs, p.Name)
 						}
 					}
@@ -371,7 +373,7 @@ func (r liveResolver) dispatchHoverMarkdown(target string) string {
 	if r.s.workspaceIndex == nil {
 		return ""
 	}
-	resolutions := r.s.workspaceIndex.ResolveDispatchTarget(target)
+	resolutions := r.overlayResolutions(r.s.workspaceIndex.ResolveDispatchTarget(target))
 	if len(resolutions) == 0 {
 		return ""
 	}
@@ -431,13 +433,13 @@ func (r liveResolver) renderResolutionHover(resolutions []IndexResolution) strin
 	display := scriptDisplayName(fs)
 
 	if first.IsEntry {
-		return providers.RenderScriptEntryHover(display, r.liveEntryParameters(fs), fs.IsClass, len(r.s.workspaceIndex.ScriptProcedures(fs)), extra)
+		return providers.RenderScriptEntryHover(display, r.liveEntryParameters(fs), fs.IsClass, len(r.liveScriptProcedures(fs)), extra)
 	}
 
 	// Prefer the live buffer's procedure data for open documents.
 	if r.s.documents.IsOpen(first.URI) {
 		cache := r.s.documents.ParseDocument(first.URI, r.s.documentVersion[first.URI])
-		for _, proc := range cache.Procedures {
+		for _, proc := range providers.NonInlineProcedures(cache.Tokens, cache.Procedures) {
 			if strings.EqualFold(proc.Name, first.ProcName) {
 				return providers.RenderCrossFileProcedureHover(providers.WorkspaceProcInfo{
 					Name:       proc.Name,
@@ -499,14 +501,15 @@ func (r liveResolver) dispatchCompletionContext(prefix string, sameFile []parser
 				Name:      fs.ScriptName,
 				Display:   scriptDisplayName(fs),
 				IsClass:   fs.IsClass,
-				ProcCount: len(wi.ScriptProcedures(fs)),
+				ProcCount: len(r.liveScriptProcedures(fs)),
 			})
 		}
 		// The first segment may also be a script name (flat layout):
 		// offer its procedures alongside any category scripts.
 		r.appendTargetProcs(&ctx, wi.ScriptsNamed(completed[0]))
 	default:
-		// "Cat.Script." — prefer the category chain, degrade to basename.
+		// "Cat.Script." — prefer the category chain, degrade to basename
+		// narrowed by parent folder when unanchored scripts match (A33).
 		var scripts []*FileSymbols
 		for _, fs := range wi.ScriptsInCategory(strings.Join(completed[:len(completed)-1], ".")) {
 			if !fs.IsDataSource && strings.EqualFold(fs.ScriptName, completed[len(completed)-1]) {
@@ -514,16 +517,94 @@ func (r liveResolver) dispatchCompletionContext(prefix string, sameFile []parser
 			}
 		}
 		if len(scripts) == 0 {
-			scripts = wi.ScriptsNamed(completed[len(completed)-1])
+			folder := completed[len(completed)-2]
+			var named, inFolder []*FileSymbols
+			for _, fs := range wi.ScriptsNamed(completed[len(completed)-1]) {
+				if fs.IsDataSource {
+					continue
+				}
+				named = append(named, fs)
+				if !fs.HasLayoutAnchor && strings.EqualFold(fs.ParentFolder, folder) {
+					inFolder = append(inFolder, fs)
+				}
+			}
+			if len(inFolder) > 0 {
+				scripts = inFolder
+			} else {
+				scripts = named
+			}
 		}
 		r.appendTargetProcs(&ctx, scripts)
 	}
 	return ctx
 }
 
+// liveScriptProcedures returns the non-private procedures a dispatch target
+// naming fs reaches (its own and those brought in via :INCLUDE), reading live
+// open buffers for any open document instead of mixing disk and unsaved names.
+func (r liveResolver) liveScriptProcedures(fs *FileSymbols) []ReachedProcedure {
+	wi := r.s.workspaceIndex
+	if wi == nil || fs == nil {
+		return nil
+	}
+	var out []ReachedProcedure
+	seen := map[string]bool{}
+	visited := map[string]bool{fs.URI: true}
+
+	addFrom := func(in *FileSymbols) []string {
+		var procs []IndexedProcedure
+		var includes []string
+		if _, open := r.s.documents.GetDocument(in.URI); open {
+			cache := r.s.documents.ParseDocument(in.URI, r.s.documentVersion[in.URI])
+			for _, p := range providers.NonInlineProcedures(cache.Tokens, cache.Procedures) {
+				procs = append(procs, newIndexedProcedure(p, nil))
+			}
+			includes = providers.ExtractIncludeTargets(cache.Tokens)
+		} else {
+			for _, p := range in.Procedures {
+				if !p.unsaved {
+					procs = append(procs, p)
+				}
+			}
+			includes = in.IncludeTargets
+		}
+		for _, p := range procs {
+			key := strings.ToLower(p.Name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if !p.IsPrivate {
+				out = append(out, ReachedProcedure{IndexedProcedure: p, In: in})
+			}
+		}
+		return includes
+	}
+
+	queue := []*FileSymbols{fs}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, target := range addFrom(cur) {
+			for _, res := range wi.ResolveIncludeTarget(target) {
+				if visited[res.URI] {
+					continue
+				}
+				inc, ok := wi.FileSymbolsFor(res.URI)
+				if !ok || inc == nil {
+					continue
+				}
+				visited[res.URI] = true
+				queue = append(queue, inc)
+			}
+		}
+	}
+	return out
+}
+
 func (r liveResolver) appendTargetProcs(ctx *providers.DispatchCompletionContext, scripts []*FileSymbols) {
 	for _, fs := range scripts {
-		for _, proc := range r.s.workspaceIndex.ScriptProcedures(fs) {
+		for _, proc := range r.liveScriptProcedures(fs) {
 			ctx.TargetProcs = append(ctx.TargetProcs, providers.DispatchProc{
 				WorkspaceProcInfo: providers.WorkspaceProcInfo{
 					Name:       proc.Name,

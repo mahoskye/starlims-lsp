@@ -104,6 +104,9 @@ type FileSymbols struct {
 	// calls may fetch, in lower case, "" for a name not written as one
 	// string (providers.InlineFetchesOf).
 	InlineFetches []string
+	// InlineBlocks: the lower-case names of :BEGININLINECODE blocks defined
+	// in this file (providers.InlineBlockNames).
+	InlineBlocks []string
 	// ClassFields are the fields a class file declares: the names declared
 	// outside every procedure, each where it stands in its :DECLARE, in
 	// characters of the file as read from disk. Empty for a file that is
@@ -144,6 +147,17 @@ type FileSymbols struct {
 	// converting to UTF-16.
 	Regions   []providers.RegionInfo
 	HasAstral bool
+	// diskLive preserves the on-disk :CLASS and :INCLUDE state before
+	// SyncLiveProcedures overlays unsaved buffer edits, so RevertLive can
+	// restore disk truth synchronously on didClose before ReindexAsync finishes.
+	diskLive *diskLiveState
+}
+
+type diskLiveState struct {
+	isClass        bool
+	className      string
+	classNameRange providers.Range
+	includeTargets []string
 }
 
 // IndexedCallSite is one call site stored in the index. Kind mirrors
@@ -257,11 +271,26 @@ var indexFileHook func(uri string)
 // which is the editor's LSP output channel. Tests capture it.
 var serverLog io.Writer = os.Stderr
 
+// trimRootSlash removes a trailing '/' from a workspace root URI (other than
+// bare "file:///") so root comparisons match with or without a trailing slash.
+func trimRootSlash(uri string) string {
+	if len(uri) > len("file:///") {
+		return strings.TrimSuffix(uri, "/")
+	}
+	return uri
+}
+
 // NewWorkspaceIndex creates a new workspace index for the given root URIs.
 func NewWorkspaceIndex(rootURIs []string) *WorkspaceIndex {
+	roots := make([]string, 0, len(rootURIs))
+	for _, u := range rootURIs {
+		if norm := trimRootSlash(canonicalURI(u)); norm != "" && !slices.Contains(roots, norm) {
+			roots = append(roots, norm)
+		}
+	}
 	return &WorkspaceIndex{
 		files:        make(map[string]*FileSymbols),
-		rootURIs:     rootURIs,
+		rootURIs:     roots,
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
 		sem:          make(chan struct{}, indexWorkers),
@@ -273,6 +302,67 @@ func NewWorkspaceIndex(rootURIs []string) *WorkspaceIndex {
 	}
 }
 
+// rootsSnapshot returns a thread-safe copy of the current workspace root URIs.
+func (wi *WorkspaceIndex) rootsSnapshot() []string {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	out := make([]string, len(wi.rootURIs))
+	copy(out, wi.rootURIs)
+	return out
+}
+
+// AddRoot adds a workspace root URI and asynchronously indexes the SSL files
+// beneath it (skipping any file in skip that is already indexed).
+func (wi *WorkspaceIndex) AddRoot(uri string, openURIs map[string]struct{}) {
+	uri = trimRootSlash(canonicalURI(uri))
+	if uri == "" {
+		return
+	}
+	wi.mu.Lock()
+	if slices.Contains(wi.rootURIs, uri) {
+		wi.mu.Unlock()
+		return
+	}
+	wi.rootURIs = append(wi.rootURIs, uri)
+	// Skip open files that are already present in the index so we don't clobber
+	// live entries; open files newly brought into scope still enter the index
+	// so cross-file callers can resolve them via the live overlay.
+	skip := make(map[string]struct{}, len(openURIs))
+	for openURI := range openURIs {
+		if _, ok := wi.files[openURI]; ok {
+			skip[openURI] = struct{}{}
+		}
+	}
+	wi.mu.Unlock()
+	wi.IndexFolderAsync(uri, skip)
+}
+
+// RemoveRoot removes a workspace root URI and purges indexed (or in-flight)
+// files beneath it that are no longer indexable under any remaining root.
+func (wi *WorkspaceIndex) RemoveRoot(uri string) {
+	uri = trimRootSlash(canonicalURI(uri))
+	if uri == "" {
+		return
+	}
+	wi.mu.Lock()
+	idx := slices.Index(wi.rootURIs, uri)
+	if idx < 0 {
+		wi.mu.Unlock()
+		return
+	}
+	wi.rootURIs = slices.Delete(wi.rootURIs, idx, idx+1)
+	remaining := make([]string, len(wi.rootURIs))
+	copy(remaining, wi.rootURIs)
+	prefix := strings.TrimSuffix(uri, "/") + "/"
+	for below := range wi.gen {
+		if (below == uri || strings.HasPrefix(below, prefix)) && !indexableUnderRoots(below, remaining) {
+			wi.removeLocked(below)
+		}
+	}
+	wi.mu.Unlock()
+	wi.changed()
+}
+
 // StartBackgroundIndex walks the workspace roots and indexes all SSL files.
 func (wi *WorkspaceIndex) StartBackgroundIndex() {
 	wi.indexing.Store(true)
@@ -282,7 +372,7 @@ func (wi *WorkspaceIndex) StartBackgroundIndex() {
 
 		var wg sync.WaitGroup
 
-		for _, rootURI := range wi.rootURIs {
+		for _, rootURI := range wi.rootsSnapshot() {
 			rootPath := uriToPath(rootURI)
 			if rootPath == "" {
 				continue
@@ -374,6 +464,11 @@ func (wi *WorkspaceIndex) IndexFolderAsync(uri string, skip map[string]struct{})
 			return
 		}
 		wi.walkScripts(dir, func(path string) {
+			select {
+			case <-wi.stopCh:
+				return
+			default:
+			}
 			file := pathToURI(path)
 			if _, skipped := skip[file]; !skipped {
 				wi.ReindexAsync(file)
@@ -384,9 +479,10 @@ func (wi *WorkspaceIndex) IndexFolderAsync(uri string, skip map[string]struct{})
 
 // walksFolder reports whether the startup walk enters dir: a workspace
 // root, or a folder below one with no dot-directory on the way, itself
-// included.
+// included. In a multi-root workspace with nested roots (e.g. `/ws` and
+// `/ws/.worktree`), matching ANY root cleanly allows the folder.
 func (wi *WorkspaceIndex) walksFolder(dir string) bool {
-	for _, rootURI := range wi.rootURIs {
+	for _, rootURI := range wi.rootsSnapshot() {
 		rootPath := uriToPath(rootURI)
 		if rootPath == "" {
 			continue
@@ -398,12 +494,16 @@ func (wi *WorkspaceIndex) walksFolder(dir string) bool {
 		if rel == "." {
 			return true
 		}
+		hidden := false
 		for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
 			if strings.HasPrefix(name, ".") {
-				return false
+				hidden = true
+				break
 			}
 		}
-		return true
+		if !hidden {
+			return true
+		}
 	}
 	return false
 }
@@ -415,33 +515,44 @@ func (wi *WorkspaceIndex) changed() {
 	}
 }
 
-// InHiddenDir reports whether uri lies inside a dot-directory below one of
-// the workspace roots (.git, .claude, .history, ...). The background walk
-// skips those directories; file-watcher events for them are ignored too so
-// the index never gains the copies (issue #255).
+// InHiddenDir reports whether uri lies inside a dot-directory below every
+// workspace root that contains it (.git, .claude, .history, ...). In a
+// multi-root workspace with nested roots (`/ws` and `/ws/.worktree`), a file
+// directly under `/ws/.worktree` is NOT hidden because `/ws/.worktree` itself
+// is an explicit workspace root.
 func (wi *WorkspaceIndex) InHiddenDir(uri string) bool {
+	return inHiddenDirUnderRoots(uri, wi.rootsSnapshot())
+}
+
+func inHiddenDirUnderRoots(uri string, roots []string) bool {
 	path := uriToPath(uri)
 	if path == "" {
 		return false
 	}
-	for _, rootURI := range wi.rootURIs {
+	inAnyRoot := false
+	for _, rootURI := range roots {
 		rootPath := uriToPath(rootURI)
 		if rootPath == "" {
 			continue
 		}
 		rel, err := filepath.Rel(rootPath, path)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
+		inAnyRoot = true
 		comps := strings.Split(filepath.ToSlash(rel), "/")
+		hidden := false
 		for _, c := range comps[:len(comps)-1] {
 			if strings.HasPrefix(c, ".") {
-				return true
+				hidden = true
+				break
 			}
 		}
-		return false
+		if !hidden {
+			return false
+		}
 	}
-	return false
+	return inAnyRoot
 }
 
 // Indexable reports whether the index may hold uri: an SSL file inside a
@@ -449,11 +560,15 @@ func (wi *WorkspaceIndex) InHiddenDir(uri string) bool {
 // walk covers. A copy opened from anywhere else (`.history`, a second
 // checkout) would make every procedure it repeats ambiguous.
 func (wi *WorkspaceIndex) Indexable(uri string) bool {
+	return indexableUnderRoots(uri, wi.rootsSnapshot())
+}
+
+func indexableUnderRoots(uri string, roots []string) bool {
 	path := uriToPath(uri)
-	if path == "" || !isSSLFile(path) || wi.InHiddenDir(uri) {
+	if path == "" || !isSSLFile(path) || inHiddenDirUnderRoots(uri, roots) {
 		return false
 	}
-	for _, rootURI := range wi.rootURIs {
+	for _, rootURI := range roots {
 		rootPath := uriToPath(rootURI)
 		if rootPath == "" {
 			continue
@@ -465,7 +580,7 @@ func (wi *WorkspaceIndex) Indexable(uri string) bool {
 	return false
 }
 
-// RelativePath names uri as a developer reads it: its path below the
+// RelativePath names uri as a developer reads it: its path below the deepest
 // workspace root that holds it, with forward slashes; the whole path for a
 // file outside every root.
 func (wi *WorkspaceIndex) RelativePath(uri string) string {
@@ -473,14 +588,21 @@ func (wi *WorkspaceIndex) RelativePath(uri string) string {
 	if path == "" {
 		return uri
 	}
-	for _, rootURI := range wi.rootURIs {
+	best := ""
+	for _, rootURI := range wi.rootsSnapshot() {
 		rootPath := uriToPath(rootURI)
 		if rootPath == "" {
 			continue
 		}
 		if rel, err := filepath.Rel(rootPath, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return filepath.ToSlash(rel)
+			slashed := filepath.ToSlash(rel)
+			if best == "" || len(slashed) < len(best) {
+				best = slashed
+			}
 		}
+	}
+	if best != "" {
+		return best
 	}
 	return filepath.ToSlash(path)
 }
@@ -502,12 +624,16 @@ func (wi *WorkspaceIndex) SyncLiveProcedures(uri string, procs []parser.Procedur
 	if !ok {
 		return
 	}
+	type liveProcKey struct {
+		name string
+		line int
+	}
 	var synced []IndexedProcedure
 	known := make(map[string]bool, len(fs.Procedures))
-	var before, after []string
+	var before, after []liveProcKey
 	for _, p := range fs.Procedures {
 		if p.unsaved {
-			before = append(before, strings.ToLower(p.Name))
+			before = append(before, liveProcKey{strings.ToLower(p.Name), p.StartLine})
 			continue
 		}
 		synced = append(synced, p)
@@ -516,29 +642,76 @@ func (wi *WorkspaceIndex) SyncLiveProcedures(uri string, procs []parser.Procedur
 	for _, p := range procs {
 		if name := strings.ToLower(p.Name); !known[name] {
 			known[name] = true
-			live := newIndexedProcedure(p, nil)
+			live := newIndexedProcedure(p, class.tokens)
 			live.unsaved = true
 			synced = append(synced, live)
-			after = append(after, name)
+			after = append(after, liveProcKey{name, p.StartLine})
 		}
 	}
-	if slices.Equal(before, after) && fs.IsClass == class.isClass && fs.ClassName == class.name {
+	if slices.Equal(before, after) && fs.IsClass == class.isClass && fs.ClassName == class.name && slices.Equal(fs.IncludeTargets, class.includes) {
 		return
 	}
 	// Readers may hold the old entry: replace it, never change it.
 	live := *fs
+	if live.diskLive == nil {
+		live.diskLive = &diskLiveState{
+			isClass:        fs.IsClass,
+			className:      fs.ClassName,
+			classNameRange: fs.ClassNameRange,
+			includeTargets: slices.Clone(fs.IncludeTargets),
+		}
+	}
 	live.Procedures = synced
 	live.IsClass, live.ClassName, live.ClassNameRange = class.isClass, class.name, class.nameRange
+	live.IncludeTargets = slices.Clone(class.includes)
 	wi.removeFromLookupsLocked(fs)
 	wi.files[uri] = &live
 	wi.addToLookupsLocked(&live)
 }
 
-// liveClass is what an open buffer's :CLASS statement says.
+// RevertLive synchronously drops any unsaved SyncLiveProcedures overlay
+// (unsaved procedures, :CLASS, and :INCLUDE targets) for uri, restoring its
+// last indexed on-disk state immediately on didClose before ReindexAsync finishes.
+func (wi *WorkspaceIndex) RevertLive(uri string) {
+	wi.mu.Lock()
+	defer wi.mu.Unlock()
+	fs, ok := wi.files[uri]
+	if !ok {
+		return
+	}
+	hasUnsavedProc := slices.ContainsFunc(fs.Procedures, func(p IndexedProcedure) bool { return p.unsaved })
+	if !hasUnsavedProc && fs.diskLive == nil {
+		return
+	}
+	reverted := *fs
+	if hasUnsavedProc {
+		procs := make([]IndexedProcedure, 0, len(fs.Procedures))
+		for _, p := range fs.Procedures {
+			if !p.unsaved {
+				procs = append(procs, p)
+			}
+		}
+		reverted.Procedures = procs
+	}
+	if fs.diskLive != nil {
+		reverted.IsClass = fs.diskLive.isClass
+		reverted.ClassName = fs.diskLive.className
+		reverted.ClassNameRange = fs.diskLive.classNameRange
+		reverted.IncludeTargets = slices.Clone(fs.diskLive.includeTargets)
+		reverted.diskLive = nil
+	}
+	wi.removeFromLookupsLocked(fs)
+	wi.files[uri] = &reverted
+	wi.addToLookupsLocked(&reverted)
+}
+
+// liveClass is what an open buffer's :CLASS and :INCLUDE statements say.
 type liveClass struct {
 	isClass   bool
 	name      string
 	nameRange providers.Range
+	includes  []string
+	tokens    []lexer.Token
 }
 
 // newIndexedProcedure is the index's record of a parsed procedure. tokens
@@ -611,7 +784,11 @@ func (wi *WorkspaceIndex) safeIndex(uri string, gen uint64) {
 // IndexFile reads a file from disk and indexes its symbols, synchronously.
 func (wi *WorkspaceIndex) IndexFile(uri string) error {
 	uri = canonicalURI(uri)
-	return wi.indexFile(uri, wi.nextGen(uri))
+	err := wi.indexFile(uri, wi.nextGen(uri))
+	if err == nil {
+		wi.changed()
+	}
+	return err
 }
 
 // indexFile parses uri and commits the result only if gen is still the
@@ -627,12 +804,57 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 
 	content, err := readSource(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			wi.mu.Lock()
+			if wi.gen[uri] == gen {
+				if old, ok := wi.files[uri]; ok {
+					wi.removeFromLookupsLocked(old)
+					delete(wi.files, uri)
+					wi.mu.Unlock()
+					wi.changed()
+					return nil
+				}
+			}
+			wi.mu.Unlock()
+		}
 		return err
 	}
 
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
+	}
+
+	category, scriptName, anchored := deriveScriptIdentity(path)
+	isDS := isDataSourceURI(uri)
+	if isDS && providers.IsSQLModeDataSource(content) {
+		// SQL-mode data sources hold SQL rather than SSL code: record their
+		// identity and entry parameters without running SSL procedure/call/class
+		// extractors over SQL bodies or `--` comments.
+		entryParams, entryLine, _ := providers.DataSourceEntryParameters(content)
+		fs := &FileSymbols{
+			URI:             uri,
+			IsDataSource:    true,
+			ModTime:         info.ModTime(),
+			ScriptName:      scriptName,
+			Category:        category,
+			HasLayoutAnchor: anchored,
+			ParentFolder:    parentFolderName(path),
+			EntryParameters: entryParams,
+			EntryParamsLine: entryLine,
+			HasAstral:       hasAstral(content),
+		}
+		wi.mu.Lock()
+		defer wi.mu.Unlock()
+		if wi.gen[uri] != gen {
+			return nil
+		}
+		if old, ok := wi.files[uri]; ok {
+			wi.removeFromLookupsLocked(old)
+		}
+		wi.files[uri] = fs
+		wi.addToLookupsLocked(fs)
+		return nil
 	}
 
 	lex := lexer.NewLexer(content)
@@ -643,21 +865,21 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 
 	// A :PROCEDURE in an inline-code body is text, never compiled: no
 	// script runs it.
-	inline := providers.InlineCodeLines(tokens)
+	inline := providers.InlineBodyAt(tokens)
 	indexed := make([]IndexedProcedure, 0, len(procs))
 	for _, proc := range procs {
-		if !inline(proc.StartLine) {
+		if !inline(providers.ProcedureNameRange(tokens, proc).Start) {
 			indexed = append(indexed, newIndexedProcedure(proc, tokens))
 		}
 	}
 
-	category, scriptName, anchored := deriveScriptIdentity(path)
 	entryParams, entryLine := entryParameters(uri, content, p)
-	variables := p.ExtractVariables()
+	nonInlineProcs := providers.NonInlineProcedures(tokens, procs)
+	variables := providers.NonInlineVariables(tokens, p.ExtractVariables())
 	className, classNameRange, isClass := providers.ClassStatement(tokens)
 	var classFields []providers.ClassFieldDecl
 	if isClass {
-		classFields = providers.ClassFieldDecls(procs, variables)
+		classFields = providers.ClassFieldDecls(nonInlineProcs, variables)
 	}
 	var classSites, fieldSites []providers.ClassSite
 	memberSites, unsettled := providers.ExtractMemberSites(tokens)
@@ -691,6 +913,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		RunsPassed:      providers.RunsPassedCode(tokens),
 		StringNames:     providers.StringNamesOf(tokens),
 		InlineFetches:   providers.InlineFetchesOf(tokens),
+		InlineBlocks:    providers.InlineBlockNames(tokens),
 		CallSites:       indexedCallSites(providers.ExtractCallSites(tokens)),
 		LooseTargets:    providers.ExtractLooseTargets(tokens),
 		ClassSites:      classSites,
@@ -795,9 +1018,14 @@ func (wi *WorkspaceIndex) addToLookupsLocked(fs *FileSymbols) {
 		}
 		wi.byCategory[cat][script] = appendUnique(wi.byCategory[cat][script], fs.URI)
 	}
-	for _, proc := range fs.Procedures {
-		name := strings.ToLower(proc.Name)
-		wi.byProcName[name] = appendUnique(wi.byProcName[name], fs.URI)
+	// Data sources live in their own namespace (RunDS, never DoProc/ExecFunction):
+	// keep their helper procedures out of byProcName so they cannot break the
+	// script workspace-unique procedure fallback (feature.cross_file_resolution A17).
+	if !fs.IsDataSource {
+		for _, proc := range fs.Procedures {
+			name := strings.ToLower(proc.Name)
+			wi.byProcName[name] = appendUnique(wi.byProcName[name], fs.URI)
+		}
 	}
 	for name, how := range fs.UnboundNames {
 		if how&providers.UnboundPublic != 0 {
@@ -978,8 +1206,9 @@ func procResolutionLocked(fs *FileSymbols, procName string) (IndexResolution, bo
 }
 
 // orderResolutions applies the normative candidate ordering: anchored
-// canonical-layout matches first, then path-lexicographic by URI; the set
-// is capped at maxResolutionCandidates.
+// canonical-layout matches first, then path-lexicographic by URI; duplicates
+// (such as two candidate scripts including the same helper) are collapsed and
+// the set is capped at maxResolutionCandidates.
 func orderResolutions(res []IndexResolution) []IndexResolution {
 	sort.SliceStable(res, func(i, j int) bool {
 		if res[i].Anchored != res[j].Anchored {
@@ -987,6 +1216,22 @@ func orderResolutions(res []IndexResolution) []IndexResolution {
 		}
 		return res[i].URI < res[j].URI
 	})
+	type dedupeKey struct {
+		uri     string
+		isEntry bool
+		proc    string
+	}
+	seen := make(map[dedupeKey]bool, len(res))
+	deduped := res[:0]
+	for _, r := range res {
+		k := dedupeKey{uri: r.URI, isEntry: r.IsEntry, proc: strings.ToLower(r.ProcName)}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		deduped = append(deduped, r)
+	}
+	res = deduped
 	if len(res) > maxResolutionCandidates {
 		res = res[:maxResolutionCandidates]
 	}
@@ -1338,7 +1583,54 @@ func (wi *WorkspaceIndex) ResolveTargetPrefix(prefix string) []IndexResolution {
 			}
 		}
 	}
+	for script, uris := range wi.byScriptName {
+		for _, uri := range uris {
+			fs := wi.files[uri]
+			if fs == nil || fs.Category != "" {
+				continue
+			}
+			if flatPrefixMatches(p, strings.ToLower(fs.ParentFolder), script) {
+				results = append(results, entryResolutionLocked(fs))
+			}
+		}
+	}
 	return orderResolutions(results)
+}
+
+// flatPrefixMatches reports whether lower-case prefix p may name an unanchored
+// script in folder (matching either at the start of p or at any non-empty
+// dot-boundary suffix, mirroring ResolveDispatchTarget's folder/basename rules).
+func flatPrefixMatches(p, folder, script string) bool {
+	may := func(s string) bool {
+		if prefixAgrees(s, script) {
+			return true
+		}
+		if folder == "" {
+			return false
+		}
+		if len(s) <= len(folder) {
+			return strings.HasPrefix(folder, s)
+		}
+		return prefixAgrees(s[:len(folder)+1], folder) && prefixAgrees(s[len(folder)+1:], script)
+	}
+	if may(p) {
+		return true
+	}
+	for off := strings.IndexByte(p, '.'); off >= 0; {
+		rest := p[off+1:]
+		if rest == "" {
+			break
+		}
+		if may(rest) {
+			return true
+		}
+		next := strings.IndexByte(rest, '.')
+		if next < 0 {
+			break
+		}
+		off += 1 + next
+	}
+	return false
 }
 
 // prefixAgrees reports whether p and name+"." agree, one starting the

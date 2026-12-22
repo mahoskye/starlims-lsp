@@ -155,6 +155,8 @@ type SSLServer struct {
 	// another spelling of its address than the canonical one, that
 	// spelling (client_spelling.go).
 	clientURIs     map[string]string
+	savedOpen      map[string]bool
+	diskDirtyOpen  map[string]bool
 	workspaceIndex *WorkspaceIndex
 	rootURIs       []string
 
@@ -186,8 +188,9 @@ type SSLServer struct {
 	// `initialized`.
 	notify glsp.NotifyFunc
 	// watchFiles records that the client accepts a file watcher
-	// registered after startup.
-	watchFiles bool
+	// registered after startup; watcherRegistered prevents duplicate registration.
+	watchFiles        bool
+	watcherRegistered bool
 	// inlayHintRefresh records that the client takes
 	// workspace/inlayHint/refresh.
 	inlayHintRefresh bool
@@ -257,9 +260,10 @@ func NewSSLServer() *SSLServer {
 		TextDocumentPrepareRename:       s.handlePrepareRename,
 		TextDocumentSemanticTokensFull:  s.handleSemanticTokensFull,
 		TextDocumentSemanticTokensRange: s.handleSemanticTokensRange,
-		WorkspaceSymbol:                 s.handleWorkspaceSymbol,
-		WorkspaceDidChangeConfiguration: s.handleDidChangeConfiguration,
-		WorkspaceDidChangeWatchedFiles:  s.handleDidChangeWatchedFiles,
+		WorkspaceSymbol:                      s.handleWorkspaceSymbol,
+		WorkspaceDidChangeConfiguration:      s.handleDidChangeConfiguration,
+		WorkspaceDidChangeWatchedFiles:       s.handleDidChangeWatchedFiles,
+		WorkspaceDidChangeWorkspaceFolders:   s.handleDidChangeWorkspaceFolders,
 	}
 
 	return s
@@ -285,15 +289,22 @@ var errExitWithoutShutdown = errors.New("the client sent exit without shutdown")
 
 // handleInitialize handles the initialize request.
 func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.InitializeParams) (any, error) {
-	// Capture workspace roots for indexing
+	// Capture workspace roots for indexing (ignoring empty URIs and duplicates)
+	addRoot := func(uri string) {
+		uri = trimRootSlash(uri)
+		if uri == "" || slices.Contains(s.rootURIs, uri) {
+			return
+		}
+		s.rootURIs = append(s.rootURIs, uri)
+	}
 	if len(params.WorkspaceFolders) > 0 {
 		for _, folder := range params.WorkspaceFolders {
-			s.rootURIs = append(s.rootURIs, canonicalURI(folder.URI))
+			addRoot(canonicalURI(folder.URI))
 		}
 	} else if params.RootURI != nil {
-		s.rootURIs = []string{canonicalURI(*params.RootURI)}
-	} else if params.RootPath != nil {
-		s.rootURIs = []string{pathToURI(*params.RootPath)}
+		addRoot(canonicalURI(*params.RootURI))
+	} else if params.RootPath != nil && *params.RootPath != "" {
+		addRoot(pathToURI(*params.RootPath))
 	}
 
 	// Issue #55: apply settings sent via initializationOptions. The VS Code
@@ -352,6 +363,12 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 	capabilities.DocumentFormattingProvider = true
 	capabilities.DocumentRangeFormattingProvider = true
 	capabilities.WorkspaceSymbolProvider = true
+	capabilities.Workspace = &protocol.ServerCapabilitiesWorkspace{
+		WorkspaceFolders: &protocol.WorkspaceFoldersServerCapabilities{
+			Supported:           ptrTo(true),
+			ChangeNotifications: &protocol.BoolOrString{Value: true},
+		},
+	}
 	capabilities.RenameProvider = &protocol.RenameOptions{
 		PrepareProvider: ptrTo(true),
 	}
@@ -392,36 +409,41 @@ func (s *SSLServer) handleInitialized(ctx *glsp.Context, params *protocol.Initia
 
 		// Register file watchers for SSL file types, with a client that
 		// says it accepts them this way.
-		if !s.watchFiles {
-			return nil
-		}
-		//
-		// IMPORTANT: ctx.Call is a synchronous client→server round-trip and
-		// `initialized` is dispatched on the same goroutine that reads
-		// incoming messages. Calling it inline deadlocks: the reader is
-		// blocked waiting for the client's registerCapability response,
-		// which can only arrive via the reader. Run the registration in a
-		// background goroutine so the handler returns and the reader keeps
-		// pumping messages.
-		go ctx.Call(string(protocol.ServerClientRegisterCapability),
-			protocol.RegistrationParams{
-				Registrations: []protocol.Registration{{
-					ID:     "ssl-file-watcher",
-					Method: string(protocol.MethodWorkspaceDidChangeWatchedFiles),
-					RegisterOptions: protocol.DidChangeWatchedFilesRegistrationOptions{
-						Watchers: []protocol.FileSystemWatcher{
-							{GlobPattern: "**/*.srvscr"},
-							{GlobPattern: "**/*.ssl"},
-							{GlobPattern: "**/*.ssl.txt"},
-							{GlobPattern: "**/*.ds"},
-							{GlobPattern: "**/*.ds.txt"},
-						},
-					},
-				}},
-			}, nil)
+		s.registerFileWatcher(ctx)
 	}
 
 	return nil
+}
+
+// registerFileWatcher dynamically registers SSL file-system watchers once when
+// the client advertised dynamicRegistration support.
+func (s *SSLServer) registerFileWatcher(ctx *glsp.Context) {
+	if !s.watchFiles || s.watcherRegistered || ctx == nil || ctx.Call == nil {
+		return
+	}
+	s.watcherRegistered = true
+	// IMPORTANT: ctx.Call is a synchronous client→server round-trip and
+	// handlers run on the same goroutine that reads incoming messages.
+	// Calling it inline deadlocks: the reader is blocked waiting for the
+	// client's registerCapability response, which can only arrive via the
+	// reader. Run the registration in a background goroutine so the handler
+	// returns and the reader keeps pumping messages.
+	go ctx.Call(string(protocol.ServerClientRegisterCapability),
+		protocol.RegistrationParams{
+			Registrations: []protocol.Registration{{
+				ID:     "ssl-file-watcher",
+				Method: string(protocol.MethodWorkspaceDidChangeWatchedFiles),
+				RegisterOptions: protocol.DidChangeWatchedFilesRegistrationOptions{
+					Watchers: []protocol.FileSystemWatcher{
+						{GlobPattern: "**/*.srvscr"},
+						{GlobPattern: "**/*.ssl"},
+						{GlobPattern: "**/*.ssl.txt"},
+						{GlobPattern: "**/*.ds"},
+						{GlobPattern: "**/*.ds.txt"},
+					},
+				},
+			}},
+		}, nil)
 }
 
 // handleShutdown handles the shutdown request.
@@ -448,6 +470,7 @@ func (s *SSLServer) handleDidOpen(context *glsp.Context, params *protocol.DidOpe
 	s.documents.SetDocument(uri, content, version)
 	s.documentVersion[uri] = version
 	s.rememberSpelling(uri, params.TextDocument.URI)
+	s.inputsEpoch.Add(1)
 
 	// An editor opens a file with the text it holds, which is not always
 	// the text on disk (an unsaved buffer restored): what other open
@@ -523,6 +546,7 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	delete(s.checkedEpoch, uri)
 	delete(s.sharedFacts, uri)
 	delete(s.published, uri)
+	s.inputsEpoch.Add(1)
 
 	// The server owns a document's diagnostics: the editor keeps showing
 	// the last set of a closed file until it is told there are none.
@@ -534,9 +558,24 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	// one the client does not hold, and is named as the server names it.
 	delete(s.clientURIs, uri)
 
-	// Re-index from disk so the workspace index has the latest saved content
+	// Revert unsaved live overlays immediately or synchronously re-index if
+	// the buffer was saved while open, so subsequent requests see exact disk
+	// state without racing ReindexAsync.
+	wasSaved := s.savedOpen[uri]
+	delete(s.savedOpen, uri)
+	wasDiskDirty := s.diskDirtyOpen[uri]
+	delete(s.diskDirtyOpen, uri)
 	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
-		s.workspaceIndex.ReindexAsync(uri)
+		if wasDiskDirty {
+			_ = s.workspaceIndex.IndexFile(uri)
+			return nil
+		}
+		if wasSaved {
+			_ = s.workspaceIndex.IndexFile(uri)
+		} else {
+			s.workspaceIndex.RevertLive(uri)
+			s.workspaceIndex.ReindexAsync(uri)
+		}
 	}
 
 	return nil
@@ -548,6 +587,21 @@ func (s *SSLServer) handleDidSave(context *glsp.Context, params *protocol.DidSav
 	// The file on disk is what other files dispatch to, and the next
 	// cross-file rename starts from its new procedure names.
 	if s.workspaceIndex != nil && s.workspaceIndex.Indexable(uri) {
+		if _, indexed := s.workspaceIndex.FileSymbolsFor(uri); !indexed {
+			_ = s.workspaceIndex.IndexFile(uri)
+		} else if s.documents.IsOpen(uri) {
+			cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
+			var class liveClass
+			class.name, class.nameRange, class.isClass = providers.ClassStatement(cache.Tokens)
+			class.includes = providers.ExtractIncludeTargets(cache.Tokens)
+			class.tokens = cache.Tokens
+			s.workspaceIndex.SyncLiveProcedures(uri, providers.NonInlineProcedures(cache.Tokens, cache.Procedures), class)
+		}
+		if s.savedOpen == nil {
+			s.savedOpen = map[string]bool{}
+		}
+		s.savedOpen[uri] = true
+		delete(s.diskDirtyOpen, uri)
 		s.workspaceIndex.ReindexAsync(uri)
 	}
 	// Other open documents may include this one.
@@ -596,10 +650,57 @@ func (s *SSLServer) handleDidChangeWatchedFiles(context *glsp.Context, params *p
 			// behind them (issue #258).
 			if _, open := s.documents.GetDocument(uri); !open {
 				s.workspaceIndex.ReindexAsync(uri)
+			} else {
+				if s.diskDirtyOpen == nil {
+					s.diskDirtyOpen = map[string]bool{}
+				}
+				s.diskDirtyOpen[uri] = true
 			}
 		case protocol.FileChangeTypeDeleted:
 			s.workspaceIndex.RemoveFile(uri)
 		}
+	}
+	return nil
+}
+
+// handleDidChangeWorkspaceFolders adds or removes workspace folders at runtime,
+// indexing added folders asynchronously and purging files beneath removed ones
+// (while preserving any file still covered by a remaining root and open buffers).
+func (s *SSLServer) handleDidChangeWorkspaceFolders(context *glsp.Context, params *protocol.DidChangeWorkspaceFoldersParams) error {
+	if params == nil {
+		return nil
+	}
+	changed := false
+	for _, folder := range params.Event.Removed {
+		uri := trimRootSlash(canonicalURI(folder.URI))
+		if idx := slices.Index(s.rootURIs, uri); idx >= 0 {
+			s.rootURIs = slices.Delete(s.rootURIs, idx, idx+1)
+			changed = true
+		}
+		if s.workspaceIndex != nil {
+			s.workspaceIndex.RemoveRoot(uri)
+		}
+	}
+	for _, folder := range params.Event.Added {
+		uri := trimRootSlash(canonicalURI(folder.URI))
+		if uri == "" || slices.Contains(s.rootURIs, uri) {
+			continue
+		}
+		s.rootURIs = append(s.rootURIs, uri)
+		changed = true
+		if s.workspaceIndex == nil {
+			s.workspaceIndex = NewWorkspaceIndex(nil)
+			s.workspaceIndex.onChange = s.scheduleRefresh
+			close(s.workspaceIndex.doneCh)
+		}
+		s.workspaceIndex.AddRoot(uri, s.documents.OpenURIs())
+	}
+	if len(params.Event.Added) > 0 {
+		s.registerFileWatcher(context)
+	}
+	if changed {
+		s.inputsEpoch.Add(1)
+		s.scheduleRefresh()
 	}
 	return nil
 }
@@ -802,12 +903,12 @@ func isEndpointFile(uri string, content string, patterns []string) bool {
 			}
 		}
 	}
-	// Match `Endpoint:` on a docblock line (preceded by `*` or at line start).
-	// Case-insensitive.
+	// Match `Endpoint:` at the start of a leading docblock line (` * Endpoint:`)
+	// or a leading single-line SSL comment (`/* Endpoint: ...;`). Case-insensitive.
 	return endpointMarkerRegexp.MatchString(head)
 }
 
-var endpointMarkerRegexp = regexp.MustCompile(`(?im)^[\s*]*Endpoint\s*:`)
+var endpointMarkerRegexp = regexp.MustCompile(`(?im)^(?:[\s\x{FEFF}\x{00A0}]*/\*)?[\s*]*Endpoint\s*:`)
 
 // computeDiagnostics parses and evaluates diagnostics for an open document
 // using the server's active settings, data-source/endpoint classification,

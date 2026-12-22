@@ -1,6 +1,8 @@
 package server
 
 import (
+	"strings"
+
 	"starlims-lsp/internal/providers"
 
 	"github.com/tliron/glsp"
@@ -27,6 +29,10 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 		only = append(only, string(k))
 	}
 
+	var isClassOnly func(string) bool
+	if !isDataSource && s.workspaceIndex != nil {
+		isClassOnly = s.workspaceIndex.DispatchResolvesToClassOnly
+	}
 	providerActions := providers.GetCodeActions(
 		content,
 		cache.Tokens,
@@ -34,7 +40,7 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 		cache.Procedures,
 		diagnostics,
 		reqRange,
-		providers.CodeActionContext{Only: only},
+		providers.CodeActionContext{Only: only, IsClassOnlyTarget: isClassOnly},
 		isDataSource,
 	)
 	if len(providerActions) == 0 {
@@ -42,6 +48,7 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 	}
 
 	m := s.mapperFor(uri, content)
+	bareCR := s.documents.HasBareCR(uri)
 	out := make([]protocol.CodeAction, 0, len(providerActions))
 	for _, a := range providerActions {
 		kind := protocol.CodeActionKind(a.Kind)
@@ -59,9 +66,20 @@ func (s *SSLServer) handleCodeAction(context *glsp.Context, params *protocol.Cod
 			}
 		}
 		if len(a.Edits) > 0 {
+			edits := a.Edits
+			if bareCR {
+				// Preserve bare-CR line endings in non-formatting code actions
+				// (feature.diagnostics_pipeline A48).
+				crEdits := make([]providers.TextEdit, len(edits))
+				for i, e := range edits {
+					e.NewText = strings.ReplaceAll(e.NewText, "\n", "\r")
+					crEdits[i] = e
+				}
+				edits = crEdits
+			}
 			pa.Edit = &protocol.WorkspaceEdit{
 				Changes: map[protocol.DocumentUri][]protocol.TextEdit{
-					uri: m.textEdits(a.Edits),
+					uri: m.textEdits(edits),
 				},
 			}
 		}

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,22 +102,40 @@ func (w *WrapperHandler) handle(context *glsp.Context) (r any, validMethod bool,
 	switch context.Method {
 	case MethodLexicalTokens:
 		var params LexicalTokensParams
-		if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) == 0 || raw[0] != '{' {
+			return nil, true, false, errors.New("ssl/lexicalTokens params must be a JSON object")
+		}
+		if err = json.Unmarshal(raw, &params); err != nil {
 			return nil, true, false, err
+		}
+		if canonicalURI(params.TextDocument.URI) == "" {
+			return nil, true, false, errors.New("ssl/lexicalTokens params missing required textDocument.uri")
 		}
 		result, err := w.server.handleLexicalTokens(&params)
 		return result, true, true, err
 	case MethodSyntaxTree:
 		var params SyntaxTreeParams
-		if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) == 0 || raw[0] != '{' {
+			return nil, true, false, errors.New("ssl/syntaxTree params must be a JSON object")
+		}
+		if err = json.Unmarshal(raw, &params); err != nil {
 			return nil, true, false, err
+		}
+		if canonicalURI(params.TextDocument.URI) == "" {
+			return nil, true, false, errors.New("ssl/syntaxTree params missing required textDocument.uri")
 		}
 		result, err := w.server.handleSyntaxTree(&params)
 		return result, true, true, err
 	case MethodCallGraph:
 		var params CallGraphParams
-		if len(context.Params) > 0 {
-			if err = json.Unmarshal(context.Params, &params); err != nil {
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) > 0 {
+			if raw[0] != '{' {
+				return nil, true, false, errors.New("ssl/callGraph params must be a JSON object")
+			}
+			if err = json.Unmarshal(raw, &params); err != nil {
 				return nil, true, false, err
 			}
 		}

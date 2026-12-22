@@ -188,6 +188,9 @@ func TestUnknownCalls_FollowADocumentOpenedWithUnsavedText(t *testing.T) {
 	c.eventually("the call to a procedure the script on disk lacks", func() bool {
 		return strings.Contains(c.lastCodes(use), "unknown_procedure")
 	})
+	// Let any pending startup onChange refresh timer settle before opening
+	// tool so a missing scheduleRefresh() in handleDidOpen cannot be masked.
+	time.Sleep(refreshDelay * 3)
 	c.open(tool, ":PROCEDURE Go;\n:RETURN 1;\n:ENDPROC;\n")
 	c.eventually("no report once the script is open with the procedure", func() bool {
 		return !strings.Contains(c.lastCodes(use), "unknown_procedure")

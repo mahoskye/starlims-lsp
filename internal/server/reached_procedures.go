@@ -32,7 +32,7 @@ func (s *SSLServer) fileProceduresOf(uri string) (fileProcedures, bool) {
 				includes: providers.ExtractIncludeTargets(cache.Tokens),
 				inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
 			}
-			for _, p := range cache.Procedures {
+			for _, p := range providers.NonInlineProcedures(cache.Tokens, cache.Procedures) {
 				f.procedures = append(f.procedures, p.Name)
 			}
 			cache.summary = f

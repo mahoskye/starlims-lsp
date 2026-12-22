@@ -308,18 +308,25 @@ func (o *outputPositions) workspaceEdit(providerChanges map[string][]providers.T
 // documentText returns uri's current text: the open buffer, else the file
 // on disk ("" when it cannot be read, which converts as the identity).
 func (s *SSLServer) documentText(uri string) string {
+	text, _ := s.readDocumentText(uri)
+	return text
+}
+
+// readDocumentText returns uri's current text and whether it could be read
+// (distinguishing an existing 0-byte file from an unreadable/missing path).
+func (s *SSLServer) readDocumentText(uri string) (string, bool) {
 	if content, ok := s.documents.GetDocument(uri); ok {
-		return content
+		return content, true
 	}
 	path := uriToPath(uri)
 	if path == "" {
-		return ""
+		return "", false
 	}
 	content, err := readSource(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return content
+	return content, true
 }
 
 // readSource returns the text of a file on disk as an editor would show it:
@@ -332,5 +339,13 @@ func readSource(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return providers.LineEndsAsLF(strings.TrimPrefix(string(data), "\uFEFF")), nil
+	text := providers.LineEndsAsLF(strings.TrimPrefix(string(data), "\uFEFF"))
+	// When a closed file on disk starts with 2+ UTF-8 BOMs, editors that strip
+	// one BOM still keep the remaining BOM(s) starting at column 0. Holding
+	// markPlace (\u00a0, 1 rune / 1 UTF-16 unit) for a leading \uFEFF ensures
+	// lexer.Tokenize advances line-0 columns past it (feature.diagnostics_pipeline A46/A47).
+	if strings.HasPrefix(text, providers.ByteOrderMark) {
+		text = markPlace + text[len(providers.ByteOrderMark):]
+	}
+	return text, nil
 }

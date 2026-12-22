@@ -21,12 +21,20 @@ import (
 // procedure, declared :PUBLIC, or never declared, that a script run
 // together with this one names. The SSL runner fails the result:
 // "Variable [gCap] is undefined!".
+func isProcedureRenameCursor(cache *DocumentCache, content, word string, line, column int) bool {
+	if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil {
+		return true
+	}
+	_, isProc := procedureSubjectAt(cache, content, word, line, column)
+	return isProc
+}
+
 func (s *SSLServer) variableSharedByInclude(uri, content string, cache *DocumentCache, line, column int) error {
 	if s.workspaceIndex == nil {
 		return nil
 	}
 	word := lexer.GetWordAtPosition(content, line, column)
-	if word == "" || slices.ContainsFunc(cache.Procedures, func(p parser.ProcedureInfo) bool { return strings.EqualFold(p.Name, word) }) {
+	if word == "" || isProcedureRenameCursor(cache, content, word, line, column) {
 		return nil
 	}
 	// A read the rename edits that this file does not bind takes the name
@@ -45,6 +53,12 @@ func (s *SSLServer) variableSharedByInclude(uri, content string, cache *Document
 				return fmt.Errorf("cannot rename: %s runs this script, and '%s' is declared :PUBLIC here, or read before it is, so the two scripts may share it; rename does not edit that script", runner, word)
 			}
 			return fmt.Errorf("cannot rename: %s runs this script, and '%s' is read here without being declared, so it may come from there; rename does not edit that script", runner, word)
+		}
+		if runner := s.runThroughIncluders(uri, procs, top, ""); runner != "" {
+			if isPublic(cache, word) {
+				return fmt.Errorf("cannot rename: %s runs a script joined to this one by :INCLUDE, and '%s' is declared :PUBLIC here, or read before it is, so the two scripts may share it; rename does not edit that script", runner, word)
+			}
+			return fmt.Errorf("cannot rename: %s runs a script joined to this one by :INCLUDE, and '%s' is read here without being declared, so it may come from there; rename does not edit that script", runner, word)
 		}
 	}
 	def := providers.FindDefinition(content, line, column, uri, cache.Procedures, cache.Variables)
@@ -90,7 +104,21 @@ func (s *SSLServer) variableSharedByInclude(uri, content string, cache *Document
 		if err := s.readByAFileRun(uri, cache.Tokens, word, files); err != nil {
 			return err
 		}
-		return unnamedRunRefusal(s.unnamedRunReader(uri, cache, p, files, word), word, "")
+		s.unboundOf(uri, cache)
+		unnamedFiles := files
+		unnamedProc := p
+		if s.passedRunWhereSeen(uri, cache, def, word) {
+			unnamedFiles = s.filesRunByProcedure(uri, cache, nil)
+		}
+		if s.passedRunWhereSeen(uri, cache, def, word) {
+			unnamedProc = nil
+			if len(unnamedFiles) > len(files) {
+				if err := s.readByAFileRun(uri, cache.Tokens, word, unnamedFiles); err != nil {
+					return err
+				}
+			}
+		}
+		return unnamedRunRefusal(s.unnamedRunReader(uri, cache, unnamedProc, unnamedFiles, word), word, "")
 	}
 	if isPublic(cache, word) {
 		if err := s.publicShared(uri, cache, word, word); err != nil {
@@ -207,6 +235,143 @@ func (s *SSLServer) fetcherOf(uri string, blocks map[string]bool) string {
 	return slices.Min(found) // the same request names the same script
 }
 
+func (s *SSLServer) fetchesInlineBlock(uri string, blocks map[string]bool) bool {
+	if s.documents.IsOpen(uri) {
+		return providers.FetchesInline(s.tokensOf(uri), blocks)
+	}
+	if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+		return slices.ContainsFunc(fs.InlineFetches, func(b string) bool { return b == "" || blocks[b] })
+	}
+	return providers.FetchesInline(s.tokensOf(uri), blocks)
+}
+
+func (s *SSLServer) inlineFetchesFor(uri string) []string {
+	if s.documents.IsOpen(uri) {
+		return providers.InlineFetchesOf(s.tokensOf(uri))
+	}
+	if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+		return fs.InlineFetches
+	}
+	return providers.InlineFetchesOf(s.tokensOf(uri))
+}
+
+func (s *SSLServer) inlineBlocksFor(uri string) []string {
+	if s.documents.IsOpen(uri) {
+		return providers.InlineBlockNames(s.tokensOf(uri))
+	}
+	if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+		return fs.InlineBlocks
+	}
+	return providers.InlineBlockNames(s.tokensOf(uri))
+}
+
+func (s *SSLServer) hasAnyInlineFetch(uri string) bool {
+	return len(s.inlineFetchesFor(uri)) > 0
+}
+
+func (s *SSLServer) groupHasInlineFetcher(uri string, near []string) bool {
+	if s.hasAnyInlineFetch(uri) {
+		return true
+	}
+	return slices.ContainsFunc(near, s.hasAnyInlineFetch)
+}
+
+// inlineOwnersFor finds workspace scripts outside group that define a
+// :BEGININLINECODE block fetched by a script in group. inlineFetchesFor
+// already omits provably self-owned top-level fetches (ownInlineFetches),
+// so any remaining fetch (e.g. inside a procedure or after control flow)
+// may resolve to another script's registration of the same block name.
+func (s *SSLServer) inlineOwnersFor(uri string, group []string) []string {
+	if s.workspaceIndex == nil {
+		return nil
+	}
+	wanted := map[string]bool{}
+	wantAny := false
+	for _, u := range group {
+		fetches := s.inlineFetchesFor(u)
+		if len(fetches) == 0 {
+			continue
+		}
+		for _, b := range fetches {
+			if b == "" {
+				wantAny = true
+			} else {
+				wanted[b] = true
+			}
+		}
+	}
+	if !wantAny && len(wanted) == 0 {
+		return nil
+	}
+	matches := func(blocks []string) bool {
+		if wantAny {
+			return len(blocks) > 0
+		}
+		for _, b := range blocks {
+			if wanted[b] {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	open := s.documents.OpenURIs()
+	for u := range open {
+		if u != uri && !slices.Contains(group, u) && matches(s.inlineBlocksFor(u)) {
+			out = append(out, u)
+		}
+	}
+	s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
+		if _, isOpen := open[f.URI]; !isOpen && f.URI != uri && !slices.Contains(group, f.URI) && matches(f.InlineBlocks) {
+			out = append(out, f.URI)
+		}
+		return false
+	})
+	slices.Sort(out)
+	return out
+}
+
+func (s *SSLServer) fetchedGroupInlineNaming(uri string, near []string, lower string) string {
+	if !s.groupHasInlineFetcher(uri, near) {
+		return ""
+	}
+	group := append([]string{uri}, near...)
+	owners := append(slices.Clone(near), s.inlineOwnersFor(uri, group)...)
+	for _, owner := range owners {
+		if owner == uri {
+			continue
+		}
+		if blocks, _ := providers.InlineBlocksNaming(s.tokensOf(owner), lower); len(blocks) > 0 {
+			if slices.ContainsFunc(group, func(f string) bool { return s.fetchesInlineBlock(f, blocks) }) {
+				return owner
+			}
+		}
+	}
+	return ""
+}
+
+func (s *SSLServer) fetchedGroupInlineBuilds(uri string, tokens []lexer.Token, near []string, lower string) string {
+	if !s.groupHasInlineFetcher(uri, near) {
+		return ""
+	}
+	group := append([]string{uri}, near...)
+	owners := append(slices.Clone(near), s.inlineOwnersFor(uri, group)...)
+	for _, owner := range owners {
+		if owner == uri {
+			continue
+		}
+		if buildBlocks := providers.InlineBlocksBuildingText(s.tokensOf(owner)); len(buildBlocks) > 0 {
+			if slices.ContainsFunc(group, func(f string) bool { return s.fetchesInlineBlock(f, buildBlocks) }) &&
+				(providers.StringsMayName(tokens, lower) ||
+					slices.ContainsFunc(near, func(f string) bool { return s.stringsMayName(f, lower) }) ||
+					s.stringsMayName(owner, lower)) {
+				return owner
+			}
+		}
+	}
+	return ""
+}
+
 // procedureNamesOf lists the names of the procedures of the file at uri,
 // open or indexed.
 func (s *SSLServer) procedureNamesOf(uri string) []string {
@@ -225,8 +390,9 @@ func (s *SSLServer) procedureNamesOf(uri string) []string {
 
 // procedureNames lists the names of the procedures of cache.
 func procedureNames(cache *DocumentCache) []string {
-	names := make([]string, len(cache.Procedures))
-	for i, q := range cache.Procedures {
+	procs := providers.NonInlineProcedures(cache.Tokens, cache.Procedures)
+	names := make([]string, len(procs))
+	for i, q := range procs {
 		names[i] = q.Name
 	}
 	return names
@@ -270,6 +436,9 @@ func (s *SSLServer) blocksCross(uri, content string, cache *DocumentCache, line,
 	if runner := s.runFromElsewhere(uri, procedureNames(cache), true, "", ""); runner != "" {
 		return fmt.Errorf("cannot rename: a code block or `?name?` string here reads '%s' and may be returned to %s, which runs this script, and run there, where the name may find a variable of that script or of what runs it; rename does not edit that script", word, runner)
 	}
+	if runner := s.runThroughIncluders(uri, procedureNames(cache), true, ""); runner != "" {
+		return fmt.Errorf("cannot rename: a code block or `?name?` string here reads '%s' and may be returned to %s, which runs a script joined to this one by :INCLUDE, where it may find a variable of that script or of its callers; rename does not edit that script", word, runner)
+	}
 	return nil
 }
 
@@ -286,18 +455,45 @@ func (s *SSLServer) passers(uri, word string) []string {
 	lower := strings.ToLower(word)
 	return keptAnswer(s, "passers "+uri+"\x00"+lower, func() []string {
 		var out []string
+		var fetchers []string
 		open := s.documents.OpenURIs()
 		for other := range open {
 			if other != uri && s.readsUnbound(other, word, providers.UnboundPassed) {
 				out = append(out, other)
+			} else if other != uri && s.hasAnyInlineFetch(other) {
+				fetchers = append(fetchers, other)
 			}
 		}
 		s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
 			if _, isOpen := open[f.URI]; !isOpen && f.URI != uri && f.UnboundNames[lower]&providers.UnboundPassed != 0 {
 				out = append(out, f.URI)
+			} else if !isOpen && f.URI != uri && len(f.InlineFetches) > 0 {
+				fetchers = append(fetchers, f.URI)
 			}
 			return false
 		})
+		if len(fetchers) > 0 {
+			owners := s.inlineOwnersFor(uri, fetchers)
+			for _, f := range fetchers {
+				if len(s.inlineBlocksFor(f)) > 0 && !slices.Contains(owners, f) {
+					owners = append(owners, f)
+				}
+			}
+			if !slices.Contains(owners, uri) {
+				owners = append(owners, uri)
+			}
+			for _, owner := range owners {
+				blocks, _ := providers.InlineBlocksNaming(s.tokensOf(owner), lower)
+				if len(blocks) == 0 {
+					continue
+				}
+				for _, f := range fetchers {
+					if !slices.Contains(out, f) && s.fetchesInlineBlock(f, blocks) {
+						out = append(out, f)
+					}
+				}
+			}
+		}
 		slices.Sort(out) // the same request names the same file
 		return out
 	})
@@ -327,6 +523,10 @@ func (s *SSLServer) passerReaching(uri string, procs []string, word string) stri
 		s.runFromElsewhere(uri, procs, true, "", "") != "" {
 		return s.scriptName(passers[keeper])
 	}
+	if keeper := slices.IndexFunc(passers, func(q string) bool { return s.keepsFor(q, reads) }); keeper >= 0 &&
+		s.runThroughIncluders(uri, procs, true, "") != "" {
+		return s.scriptName(passers[keeper])
+	}
 	done := map[string]bool{}
 	for _, p := range passers {
 		if done[p] {
@@ -350,7 +550,111 @@ func (s *SSLServer) passerReaching(uri string, procs []string, word string) stri
 			done[n] = true
 		}
 	}
+	// 3-file common-caller factory pattern: an orchestrator reaching uri calls
+	// a helper passer (t != o) that returns a code block or `?name?` string.
+	passerSet := make(map[string]bool, len(passers))
+	for _, p := range passers {
+		passerSet[p] = true
+	}
+	for _, o := range s.callersReaching(uri) {
+		visited := map[string]bool{o: true}
+		for work := []string{o}; len(work) > 0; work = work[1:] {
+			for _, next := range [][]string{s.includedBy(work[0]), s.runsDirectly(work[0])} {
+				for _, t := range next {
+					if t == uri {
+						continue
+					}
+					if t != o && passerSet[t] {
+						return s.scriptName(t)
+					}
+					if !visited[t] {
+						visited[t] = true
+						work = append(work, t)
+					}
+				}
+			}
+		}
+	}
 	return ""
+}
+
+// callersReaching lists all workspace scripts (other than uri) that can reach
+// uri directly or transitively via :INCLUDE or dispatch/class calls (reverse BFS),
+// cached per request.
+func (s *SSLServer) callersReaching(uri string) []string {
+	return keptAnswer(s, "callersReaching "+uri, func() []string {
+		rev := s.includers()
+		reached := map[string]bool{uri: true}
+		var out []string
+		open := s.documents.OpenURIs()
+		reach := s.requestReach()
+		for frontier := []string{uri}; len(frontier) > 0; frontier = frontier[1:] {
+			cur := frontier[0]
+			for _, inc := range rev[cur] {
+				if !reached[inc] {
+					reached[inc] = true
+					out = append(out, inc)
+					frontier = append(frontier, inc)
+				}
+			}
+			fs, ok := s.workspaceIndex.FileSymbolsFor(cur)
+			if !ok || fs.ScriptName == "" {
+				continue
+			}
+			curName := strings.ToLower(fs.ScriptName)
+			matchNames := []string{curName}
+			fcur, hasFcur := s.fileProceduresOf(cur)
+			if fs.IsClass || (hasFcur && fcur.isClass) || len(reach.classesOf(s, cur)) > 1 {
+				for _, p := range s.procedureNamesOf(cur) {
+					if lp := strings.ToLower(p); lp != "" && !slices.Contains(matchNames, lp) {
+						matchNames = append(matchNames, lp)
+					}
+				}
+			}
+			var cands []string
+			for u := range open {
+				if !reached[u] {
+					cands = append(cands, u)
+				}
+			}
+			s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
+				if _, isOpen := open[f.URI]; !isOpen && !reached[f.URI] {
+					if len(f.LooseTargets) > 0 || slices.ContainsFunc(matchNames, func(name string) bool { return strings.Contains(f.RunText, name) }) {
+						cands = append(cands, f.URI)
+					}
+				}
+				return false
+			})
+			slices.Sort(cands)
+			for _, cand := range cands {
+				calls, loose, classes := s.runSites(cand)
+				if len(loose) == 0 &&
+					!slices.ContainsFunc(calls, func(c IndexedCallSite) bool {
+						return slices.ContainsFunc(matchNames, func(name string) bool { return holdsFold(c.Raw, name) })
+					}) &&
+					!slices.ContainsFunc(classes, func(c providers.ClassSite) bool {
+						return slices.ContainsFunc(matchNames, func(name string) bool {
+							return holdsFold(c.Raw, name) || holdsFold(c.Class, name) || holdsFold(c.Method, name)
+						})
+					}) {
+					continue
+				}
+				hit := false
+				s.runTargets(cand, calls, loose, classes, reach, func(r IndexResolution) {
+					if r.URI == cur || reached[r.URI] {
+						hit = true
+					}
+				})
+				if hit {
+					reached[cand] = true
+					out = append(out, cand)
+					frontier = append(frontier, cand)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	})
 }
 
 // unboundReads lists the names the file at uri reads without declaring,
@@ -406,6 +710,27 @@ func (s *SSLServer) passedOut(uri, content string, cache *DocumentCache, line, c
 			}
 		}
 	}
+	allPeers := append(slices.Clone(s.filesRunByProcedure(uri, cache, nil)), s.runsWith(uri)...)
+	if s.groupHasInlineFetcher(uri, allPeers) {
+		group := append([]string{uri}, allPeers...)
+		owners := append(append([]string{uri}, slices.Clone(allPeers)...), s.inlineOwnersFor(uri, group)...)
+		for _, owner := range owners {
+			fetchers := group
+			if owner == uri {
+				fetchers = allPeers
+			}
+			for _, name := range []string{word, newName} {
+				if name == "" {
+					continue
+				}
+				if blocks := providers.InlineBlocksWithBlockParam(s.tokensOf(owner), name); len(blocks) > 0 {
+					if slices.ContainsFunc(fetchers, func(f string) bool { return s.fetchesInlineBlock(f, blocks) }) {
+						return fmt.Errorf("cannot rename: a code block or `?name?` string here reads '%s' and may run under a :BEGININLINECODE body of %s fetched with GetInlineCode, which declares a code-block parameter '%s'; rename does not edit that script", word, s.scriptName(owner), name)
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -413,9 +738,12 @@ func (s *SSLServer) passedOut(uri, content string, cache *DocumentCache, line, c
 // anywhere: declared, a parameter, a code block's parameter, or read. One
 // that cannot be read counts as having it.
 func (s *SSLServer) hasVariable(uri, word string) bool {
-	text := s.documentText(uri)
+	text, readable := s.readDocumentText(uri)
+	if !readable {
+		return true
+	}
 	if !strings.Contains(strings.ToLower(text), strings.ToLower(word)) {
-		return text == ""
+		return false
 	}
 	content, procs, vars, ok := s.definitionFileSymbols(uri)
 	if !ok {
@@ -515,8 +843,36 @@ func reachOf(cache *DocumentCache, p *parser.ProcedureInfo) func(line, char int)
 func (s *SSLServer) unnamedRunReader(uri string, cache *DocumentCache, p *parser.ProcedureInfo, files []string, name string) string {
 	s.unboundOf(uri, cache)
 	within := reachOf(cache, p)
-	if !slices.ContainsFunc(cache.unnamed, func(l int) bool { return within == nil || within(l, -1) }) &&
-		!slices.ContainsFunc(files, func(f string) bool {
+	hasInlineUnnamed := false
+	if unnamedBlocks := providers.InlineBlocksWithUnnamedRuns(cache.Tokens); len(unnamedBlocks) > 0 {
+		for _, other := range append(slices.Clone(files), s.runsWith(uri)...) {
+			if s.fetchesInlineBlock(other, unnamedBlocks) {
+				hasInlineUnnamed = true
+				break
+			}
+		}
+	}
+	peers := append(slices.Clone(files), s.runsWith(uri)...)
+	if !hasInlineUnnamed {
+		if s.groupHasInlineFetcher(uri, peers) {
+			group := append([]string{uri}, peers...)
+			owners := append(slices.Clone(peers), s.inlineOwnersFor(uri, group)...)
+			for _, owner := range owners {
+				if owner == uri {
+					continue
+				}
+				if otherBlocks := providers.InlineBlocksWithUnnamedRuns(s.tokensOf(owner)); len(otherBlocks) > 0 {
+					if slices.ContainsFunc(group, func(f string) bool { return s.fetchesInlineBlock(f, otherBlocks) }) {
+						hasInlineUnnamed = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if !hasInlineUnnamed &&
+		!slices.ContainsFunc(cache.unnamed, func(l int) bool { return within == nil || within(l, -1) }) &&
+		!slices.ContainsFunc(peers, func(f string) bool {
 			return s.fileDoes(f, func(c *DocumentCache) bool { return len(c.unnamed) > 0 }, func(f *FileSymbols) bool { return len(f.UnnamedRuns) > 0 })
 		}) {
 		return ""
@@ -548,20 +904,38 @@ func (s *SSLServer) unnamedRunReader(uri string, cache *DocumentCache, p *parser
 // block, which runs where Eval is, or an inline-code body ExecUdf runs.
 // A call there may be made from any procedure (the SSL runner).
 func runsWhereRun(tokens []lexer.Token) func(line, char int) bool {
-	inline := providers.InlineCodeLines(tokens)
+	inline := providers.InlineBodyAt(tokens)
+	inlineLine := providers.InlineCodeLines(tokens)
 	var blocks []providers.Range
+	var regionLines map[int]bool
 	for _, t := range tokens {
-		if t.Type == lexer.TokenCodeBlock {
+		switch t.Type {
+		case lexer.TokenCodeBlock:
 			end, endChar := t.Line-1, t.Column-1+utf8.RuneCountInString(t.Text)
 			if nl := strings.LastIndex(t.Text, "\n"); nl >= 0 {
 				end += strings.Count(t.Text, "\n")
 				endChar = utf8.RuneCountInString(t.Text[nl+1:])
 			}
 			blocks = append(blocks, providers.Range{Start: providers.Position{Line: t.Line - 1, Character: t.Column - 1}, End: providers.Position{Line: end, Character: endChar}})
+		case lexer.TokenRegionBody:
+			if regionLines == nil {
+				regionLines = map[int]bool{}
+			}
+			end := t.Line - 1 + strings.Count(t.Text, "\n")
+			for l := t.Line - 1; l <= end; l++ {
+				regionLines[l] = true
+			}
 		}
 	}
 	return func(line, char int) bool {
-		if inline(line + 1) {
+		if regionLines[line] {
+			return true
+		}
+		if char >= 0 {
+			if inline(providers.Position{Line: line, Character: char}) {
+				return true
+			}
+		} else if inlineLine(line + 1) {
 			return true
 		}
 		for _, b := range blocks {
@@ -608,6 +982,32 @@ func (s *SSLServer) readByAFileRun(uri string, tokens []lexer.Token, word string
 	if i := slices.IndexFunc(near, s.buildsText); i >= 0 && providers.StringsMayName(tokens, strings.ToLower(word)) {
 		return fmt.Errorf("cannot rename: %s, which this script runs or is joined to, runs or looks up text it is given (ExecUdf, GetByName and the like), and a string here may hold '%s'; rename does not edit that", s.scriptName(near[i]), word)
 	}
+	lower := strings.ToLower(word)
+	for _, other := range near {
+		if s.buildsText(other) && s.stringsMayName(other, lower) {
+			return fmt.Errorf("cannot rename: %s, which this script runs or is joined to, runs or looks up text it builds (ExecUdf, GetByName and the like), which may build '%s' and read this variable; rename does not edit that script", s.scriptName(other), word)
+		}
+	}
+	if i := slices.IndexFunc(near, s.buildsText); i >= 0 {
+		for _, other := range near {
+			if other != near[i] && s.stringsMayName(other, lower) {
+				return fmt.Errorf("cannot rename: %s, which this script runs or is joined to, runs or looks up text it is given (ExecUdf, GetByName and the like), and a string in %s may hold '%s'; rename does not edit that", s.scriptName(near[i]), s.scriptName(other), word)
+			}
+		}
+	}
+	if buildBlocks := providers.InlineBlocksBuildingText(tokens); len(buildBlocks) > 0 {
+		for _, other := range near {
+			if s.fetchesInlineBlock(other, buildBlocks) && (providers.StringsMayName(tokens, lower) || slices.ContainsFunc(near, func(f string) bool { return s.stringsMayName(f, lower) })) {
+				return fmt.Errorf("cannot rename: %s, which this script runs or is joined to, may fetch a :BEGININLINECODE body of this file that looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s'; rename does not edit that", s.scriptName(other), word)
+			}
+		}
+	}
+	if owner := s.fetchedGroupInlineNaming(uri, near, lower); owner != "" {
+		return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of %s that is fetched with GetInlineCode in this run, where it may read this variable; rename does not edit that script", word, s.scriptName(owner))
+	}
+	if owner := s.fetchedGroupInlineBuilds(uri, tokens, near, lower); owner != "" {
+		return fmt.Errorf("cannot rename: a :BEGININLINECODE body of %s fetched with GetInlineCode in this run looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s'; rename does not edit that script", s.scriptName(owner), word)
+	}
 	// A script open and never saved is no target the index knows, so
 	// whether this one runs it is unknown: one that reads the name is a
 	// refusal, where a rename it was reached by breaks once it is saved.
@@ -617,6 +1017,8 @@ func (s *SSLServer) readByAFileRun(uri string, tokens []lexer.Token, word string
 		}
 		if _, indexed := s.workspaceIndex.FileSymbolsFor(other); !indexed && s.readsUnbound(other, word, providers.UnboundRead) {
 			return fmt.Errorf("cannot rename: %s is open and not saved, so whether this script runs it is unknown, and it reads '%s' without declaring it; save it and try again", s.scriptName(other), word)
+		} else if !indexed && s.readsUnbound(other, word, providers.UnboundPublic) {
+			return fmt.Errorf("cannot rename: %s is open and not saved, so whether this script runs it is unknown, and it declares '%s' :PUBLIC; save it and try again", s.scriptName(other), word)
 		}
 	}
 	return nil
@@ -656,7 +1058,65 @@ func (s *SSLServer) unboundOf(uri string, cache *DocumentCache) {
 // (providers.BuildsText).
 func (s *SSLServer) textRunWhereSeen(uri string, cache *DocumentCache, def *providers.Location, word string) bool {
 	s.unboundOf(uri, cache)
-	return seenDoes(cache, def, word, cache.buildsText, providers.BuildsText)
+	p := ownedBy(cache, def, word)
+	if p != nil && s.passedRunWhereSeen(uri, cache, def, word) {
+		p = nil
+	}
+	if seenDoes(cache, def, word, cache.buildsText, providers.BuildsText) ||
+		slices.ContainsFunc(s.includedBy(uri), s.buildsText) ||
+		slices.ContainsFunc(s.filesRunByProcedure(uri, cache, p), s.buildsText) {
+		return true
+	}
+	if p == nil && cache.buildsText {
+		return true
+	}
+	return s.fetchesInlineBuildingTextWhereSeen(uri, cache, def, word)
+}
+
+func (s *SSLServer) fetchesInlineBuildingTextWhereSeen(uri string, cache *DocumentCache, def *providers.Location, word string) bool {
+	p := ownedBy(cache, def, word)
+	if p != nil && s.passedRunWhereSeen(uri, cache, def, word) {
+		p = nil
+	}
+	var fetchers []string
+	if s.hasAnyInlineFetch(uri) && (p == nil || seenDoes(cache, def, word, true, providers.HasInlineFetch)) {
+		fetchers = append(fetchers, uri)
+	}
+	for _, inc := range s.includedBy(uri) {
+		if inc != uri && s.hasAnyInlineFetch(inc) && !slices.Contains(fetchers, inc) {
+			fetchers = append(fetchers, inc)
+		}
+	}
+	for _, called := range s.filesRunByProcedure(uri, cache, p) {
+		if called != uri && s.hasAnyInlineFetch(called) && !slices.Contains(fetchers, called) {
+			fetchers = append(fetchers, called)
+		}
+	}
+	if len(fetchers) == 0 {
+		return false
+	}
+	near := append(slices.Clone(s.filesRunByProcedure(uri, cache, nil)), s.runsWith(uri)...)
+	owners := append(append([]string{uri}, near...), s.inlineOwnersFor(uri, fetchers)...)
+	seenOwner := map[string]bool{}
+	for _, owner := range owners {
+		if seenOwner[owner] {
+			continue
+		}
+		seenOwner[owner] = true
+		buildBlocks := providers.InlineBlocksBuildingText(s.tokensOf(owner))
+		if len(buildBlocks) == 0 {
+			continue
+		}
+		for _, fetcher := range fetchers {
+			if owner == uri && fetcher == uri {
+				continue
+			}
+			if s.fetchesInlineBlock(fetcher, buildBlocks) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // textReaching refuses renaming word, the variable def, from or to name,
@@ -670,10 +1130,13 @@ func (s *SSLServer) textRunWhereSeen(uri string, cache *DocumentCache, def *prov
 // variable is seen counts: in its procedure or one that procedure runs.
 func (s *SSLServer) textReaching(uri string, cache *DocumentCache, def *providers.Location, word, name string) error {
 	if !s.textRunWhereSeen(uri, cache, def, word) {
+		if s.passedRunWhereSeen(uri, cache, def, word) {
+			return s.passedTextReaching(uri, cache, name)
+		}
 		return nil
 	}
 	lower := strings.ToLower(name)
-	for _, other := range append(s.runsWith(uri), s.filesRunByProcedure(uri, cache, ownedBy(cache, def, word))...) {
+	for _, other := range append(s.runsWith(uri), s.filesRunByProcedure(uri, cache, nil)...) {
 		if s.stringsMayName(other, lower) {
 			return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and a string in %s may hold '%s', which reads this variable; rename does not edit that", s.scriptName(other), name)
 		}
@@ -681,17 +1144,278 @@ func (s *SSLServer) textReaching(uri string, cache *DocumentCache, def *provider
 	// Only a script run from elsewhere is handed text; most are not, and
 	// both names ask.
 	procs := procedureNames(cache)
-	if keptAnswer(s, "runner "+uri, func() string { return s.runFromElsewhere(uri, procs, true, "", "") }) == "" {
+	hasRunner := keptAnswer(s, "runner "+uri, func() string { return s.runFromElsewhere(uri, procs, true, "", "") }) != ""
+	if !hasRunner {
+		hasRunner = keptAnswer(s, "incrunner "+uri, func() string { return s.runThroughIncluders(uri, procs, true, "") }) != ""
+	}
+	if hasRunner {
+		if runner := s.runFromElsewhere(uri, procs, true, "", lower); runner != "" {
+			return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and %s runs it and may hand it text that holds '%s', which reads this variable; rename does not edit that", runner, name)
+		}
+		if runner := s.runThroughIncluders(uri, procs, true, lower); runner != "" {
+			return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and %s runs a script joined to this one by :INCLUDE and may hand it text that holds '%s', which reads this variable; rename does not edit that", runner, name)
+		}
+		// Text kept in a :PUBLIC lasts the rest of the run: any script that
+		// keeps one may have left it (the SSL runner: 1, then "Variable [nK]
+		// is undefined!" where a script run earlier keeps "nK + 1").
+		if keeper := s.publicKeeper(uri, lower); keeper != "" {
+			return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and %s keeps text that may hold '%s' in a :PUBLIC, which outlives it; rename does not edit that", keeper, name)
+		}
+	}
+	if s.passedRunWhereSeen(uri, cache, def, word) {
+		return s.passedTextReaching(uri, cache, name)
+	}
+	return nil
+}
+
+// runThroughIncluders names a script that runs an :INCLUDEr of uri (at any
+// level), where a call target names the includer (and may resolve either to
+// uri via ResolveDispatchTarget's :INCLUDE lookup, or to the includer's own
+// entry/procedures); when spells is non-empty, only a caller whose strings
+// may hold spells.
+func (s *SSLServer) runThroughIncluders(uri string, procs []string, top bool, spells string) string {
+	rev := s.includers()
+	seen := map[string]bool{uri: true}
+	var incList []string
+	for queue := []string{uri}; len(queue) > 0; queue = queue[1:] {
+		for _, inc := range rev[queue[0]] {
+			if !seen[inc] {
+				seen[inc] = true
+				incList = append(incList, inc)
+				queue = append(queue, inc)
+			}
+		}
+	}
+	if len(incList) == 0 {
+		return ""
+	}
+	slices.Sort(incList)
+	var names []string
+	incProcs := map[string][]string{}
+	incIsClass := map[string]bool{}
+	hasClassInc := false
+	for _, inc := range incList {
+		if fs, ok := s.workspaceIndex.FileSymbolsFor(inc); ok && fs.ScriptName != "" {
+			if ln := strings.ToLower(fs.ScriptName); !slices.Contains(names, ln) {
+				names = append(names, ln)
+			}
+			incIsClass[inc] = fs.IsClass
+			incProcs[inc] = s.procedureNamesOf(inc)
+			if fs.IsClass {
+				hasClassInc = true
+				for _, p := range incProcs[inc] {
+					if lp := strings.ToLower(p); lp != "" && !slices.Contains(names, lp) {
+						names = append(names, lp)
+					}
+				}
+			}
+		}
+	}
+	if hasClassInc {
+		for _, p := range procs {
+			if lp := strings.ToLower(p); lp != "" && !slices.Contains(names, lp) {
+				names = append(names, lp)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	reach := s.requestReach()
+	fsURI, _ := s.workspaceIndex.FileSymbolsFor(uri)
+	mayRun := func(calls []IndexedCallSite, loose []providers.LooseTarget, sites ...[]providers.ClassSite) bool {
+		if len(loose) > 0 {
+			return true
+		}
+		for _, name := range names {
+			if slices.ContainsFunc(calls, func(c IndexedCallSite) bool { return holdsFold(c.Raw, name) }) {
+				return true
+			}
+			for _, list := range sites {
+				if slices.ContainsFunc(list, func(c providers.ClassSite) bool { return holdsFold(c.Raw, name) || holdsFold(c.Class, name) || holdsFold(c.Method, name) }) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	open := s.documents.OpenURIs()
+	var candidates []string
+	for u := range open {
+		if u != uri {
+			candidates = append(candidates, u)
+		}
+	}
+	s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
+		if _, isOpen := open[f.URI]; !isOpen && f.URI != uri {
+			if len(f.LooseTargets) > 0 || slices.ContainsFunc(names, func(name string) bool { return strings.Contains(f.RunText, name) }) {
+				candidates = append(candidates, f.URI)
+			}
+		}
+		return false
+	})
+	slices.Sort(candidates)
+	for _, cand := range candidates {
+		calls, loose, classes := s.runSites(cand)
+		if !mayRun(calls, loose, classes) {
+			continue
+		}
+		if spells != "" && !s.stringsMayName(cand, spells) {
+			continue
+		}
+		hit := false
+		s.runTargets(cand, calls, loose, classes, reach, func(r IndexResolution) {
+			if r.URI == uri && ((fsURI != nil && fsURI.IsClass) || (r.IsEntry && top) || slices.ContainsFunc(procs, func(p string) bool { return strings.EqualFold(p, r.ProcName) })) {
+				hit = true
+				return
+			}
+			if ip, ok := incProcs[r.URI]; ok && (incIsClass[r.URI] || r.IsEntry || slices.ContainsFunc(ip, func(p string) bool { return strings.EqualFold(p, r.ProcName) })) {
+				hit = true
+			}
+		})
+		if hit {
+			return s.scriptName(cand)
+		}
+	}
+	return ""
+}
+
+// fetchesBuildingInline reports whether fetcher (other than uri) fetches a
+// :BEGININLINECODE block that builds/looks up dynamic text.
+func (s *SSLServer) fetchesBuildingInline(uri, fetcher string) bool {
+	if !s.hasAnyInlineFetch(fetcher) {
+		return false
+	}
+	owners := s.inlineOwnersFor(uri, []string{fetcher})
+	if !slices.Contains(owners, uri) {
+		owners = append(owners, uri)
+	}
+	for _, owner := range owners {
+		if buildBlocks := providers.InlineBlocksBuildingText(s.tokensOf(owner)); len(buildBlocks) > 0 && s.fetchesInlineBlock(fetcher, buildBlocks) {
+			return true
+		}
+	}
+	return false
+}
+
+// passedTextReaching refuses renaming when code seeing this variable executes
+// passed SQL/blocks (passedRunWhereSeen) and a caller reaching uri (or a
+// :PUBLIC keeper) may pass in dynamic-lookup code/SQL (GetByName, ExecUdf,
+// or a fetched InlineBlocksBuildingText block) while a string in the reaching
+// call group holds name.
+func (s *SSLServer) passedTextReaching(uri string, cache *DocumentCache, name string) error {
+	builders := keptAnswer(s, "textbuilders "+uri, func() []string {
+		var out []string
+		open := s.documents.OpenURIs()
+		for u := range open {
+			if u != uri && (s.buildsText(u) || s.fetchesBuildingInline(uri, u)) {
+				out = append(out, u)
+			}
+		}
+		s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
+			if _, isOpen := open[f.URI]; !isOpen && f.URI != uri && (f.BuildsText || s.fetchesBuildingInline(uri, f.URI)) {
+				out = append(out, f.URI)
+			}
+			return false
+		})
+		slices.Sort(out)
+		return out
+	})
+	if len(builders) == 0 {
 		return nil
 	}
-	if runner := s.runFromElsewhere(uri, procs, true, "", lower); runner != "" {
-		return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and %s runs it and may hand it text that holds '%s', which reads this variable; rename does not edit that", runner, name)
+	lower := strings.ToLower(name)
+	procs := procedureNames(cache)
+	reads := s.unboundReads(uri)
+	hasAnyRunner := func() bool {
+		if keptAnswer(s, "runner "+uri, func() string { return s.runFromElsewhere(uri, procs, true, "", "") }) != "" {
+			return true
+		}
+		return keptAnswer(s, "incrunner "+uri, func() string { return s.runThroughIncluders(uri, procs, true, "") }) != ""
 	}
-	// Text kept in a :PUBLIC lasts the rest of the run: any script that
-	// keeps one may have left it (the SSL runner: 1, then "Variable [nK]
-	// is undefined!" where a script run earlier keeps "nK + 1").
-	if keeper := s.publicKeeper(uri, lower); keeper != "" {
-		return fmt.Errorf("cannot rename: this script runs or looks up text it is given (ExecUdf, GetByName and the like), and %s keeps text that may hold '%s' in a :PUBLIC, which outlives it; rename does not edit that", keeper, name)
+	nameReachable := func(b string, reached map[string]bool) bool {
+		if s.stringsMayName(b, lower) || providers.StringsMayName(cache.Tokens, lower) {
+			return true
+		}
+		for f := range reached {
+			if f != uri && s.stringsMayName(f, lower) {
+				return true
+			}
+		}
+		for _, other := range append(s.runsWith(uri), s.filesRunByProcedure(uri, cache, nil)...) {
+			if s.stringsMayName(other, lower) {
+				return true
+			}
+		}
+		if s.hasAnyInlineFetch(b) {
+			for _, owner := range s.inlineOwnersFor(uri, []string{b}) {
+				if s.stringsMayName(owner, lower) {
+					return true
+				}
+			}
+		}
+		if s.runFromElsewhere(uri, procs, true, "", lower) != "" || s.runThroughIncluders(uri, procs, true, lower) != "" {
+			return true
+		}
+		return s.publicKeeper(uri, lower) != ""
+	}
+	for _, b := range builders {
+		if s.keepsFor(b, reads) && hasAnyRunner() {
+			if nameReachable(b, nil) {
+				return fmt.Errorf("cannot rename: %s keeps dynamic-lookup code or SQL (ExecUdf, GetByName and the like) in a :PUBLIC, where a string may hold '%s' and access this variable; rename does not edit that", s.scriptName(b), name)
+			}
+		}
+		visited := map[string]bool{b: true}
+		hits := false
+		for work := []string{b}; len(work) > 0; work = work[1:] {
+			for _, next := range [][]string{s.includedBy(work[0]), s.runsDirectly(work[0])} {
+				for _, t := range next {
+					if t == uri {
+						hits = true
+					}
+					if !visited[t] {
+						visited[t] = true
+						work = append(work, t)
+					}
+				}
+			}
+		}
+		if hits && nameReachable(b, visited) {
+			return fmt.Errorf("cannot rename: %s may pass dynamic-lookup code or SQL (ExecUdf, GetByName and the like) to this script, where a string may hold '%s' and access this variable; rename does not edit that", s.scriptName(b), name)
+		}
+	}
+	// 3-file common-caller factory pattern: an orchestrator reaching uri calls
+	// a helper builder (t != o) that returns dynamic SQL, a code block, or a
+	// fetched inline template and passes it to uri.
+	builderSet := make(map[string]bool, len(builders))
+	for _, b := range builders {
+		builderSet[b] = true
+	}
+	for _, o := range s.callersReaching(uri) {
+		visited := map[string]bool{o: true}
+		var matchedBuilders []string
+		for work := []string{o}; len(work) > 0; work = work[1:] {
+			for _, next := range [][]string{s.includedBy(work[0]), s.runsDirectly(work[0])} {
+				for _, t := range next {
+					if t == uri {
+						continue
+					}
+					if t != o && builderSet[t] && !slices.Contains(matchedBuilders, t) {
+						matchedBuilders = append(matchedBuilders, t)
+					}
+					if !visited[t] {
+						visited[t] = true
+						work = append(work, t)
+					}
+				}
+			}
+		}
+		slices.Sort(matchedBuilders)
+		for _, mb := range matchedBuilders {
+			if nameReachable(mb, visited) {
+				return fmt.Errorf("cannot rename: %s may return dynamic-lookup code or SQL (ExecUdf, GetByName and the like) via %s to this script, where a string may hold '%s' and access this variable; rename does not edit that", s.scriptName(mb), s.scriptName(o), name)
+			}
+		}
 	}
 	return nil
 }
@@ -752,23 +1476,47 @@ func seenDoes(cache *DocumentCache, def *providers.Location, word string, whole 
 		return true
 	}
 	reached := providers.ProceduresReachedFrom(cache.Tokens, cache.Procedures, p.StartLine)
-	return does(slices.DeleteFunc(slices.Clone(cache.Tokens), func(t lexer.Token) bool {
+	filtered := slices.DeleteFunc(slices.Clone(cache.Tokens), func(t lexer.Token) bool {
 		return parser.FindProcedureAtLine(reached, t.Line) == nil
-	}))
+	})
+	return does(filtered) || providers.RunsPassedCode(filtered)
 }
 
 // stringsMayName is providers.StringsMayName of the file at uri, open or
 // indexed, its strings read once a version; a file neither is read now.
+// When uri fetches an external :BEGININLINECODE block whose body names lower,
+// that counts too.
 func (s *SSLServer) stringsMayName(uri, lower string) bool {
 	if s.documents.IsOpen(uri) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		s.unboundOf(uri, cache)
-		return cache.strings.MayName(lower)
+		if cache.strings.MayName(lower) {
+			return true
+		}
+	} else if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+		if fs.StringNames.MayName(lower) {
+			return true
+		}
+	} else if providers.StringsMayName(lexer.NewLexer(s.documentText(uri)).Tokenize(), lower) {
+		return true
 	}
-	if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
-		return fs.StringNames.MayName(lower)
+	return s.fetchedInlineMayName(uri, lower)
+}
+
+// fetchedInlineMayName reports whether uri fetches an external :BEGININLINECODE
+// block defined in another workspace script whose body may name lower.
+func (s *SSLServer) fetchedInlineMayName(uri, lower string) bool {
+	if !s.hasAnyInlineFetch(uri) {
+		return false
 	}
-	return providers.StringsMayName(lexer.NewLexer(s.documentText(uri)).Tokenize(), lower)
+	return keptAnswer(s, "finline "+uri+"\x00"+lower, func() bool {
+		for _, owner := range s.inlineOwnersFor("", []string{uri}) {
+			if blocks, _ := providers.InlineBlocksNaming(s.tokensOf(owner), lower); len(blocks) > 0 && s.fetchesInlineBlock(uri, blocks) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // tokensOf is the tokens of the file at uri, open or on disk, kept for
@@ -901,7 +1649,7 @@ func (s *SSLServer) variableNameTakenByInclude(uri, content string, cache *Docum
 		return nil
 	}
 	word := lexer.GetWordAtPosition(content, line, column)
-	if word == "" || strings.EqualFold(word, newName) || slices.ContainsFunc(cache.Procedures, func(p parser.ProcedureInfo) bool { return strings.EqualFold(p.Name, word) }) {
+	if word == "" || strings.EqualFold(word, newName) || isProcedureRenameCursor(cache, content, word, line, column) {
 		return nil
 	}
 	def := providers.FindDefinition(content, line, column, uri, cache.Procedures, cache.Variables)
@@ -944,6 +1692,11 @@ func (s *SSLServer) variableNameTakenByInclude(uri, content string, cache *Docum
 		if by := s.passerReaching(uri, procedureNames(cache), newName); by != "" {
 			return fmt.Errorf("cannot rename: %s may pass in a code block or `?name?` string that reads '%s', which would read this variable where it runs; rename does not edit that", by, newName)
 		}
+		for _, other := range append(slices.Clone(s.runsWith(uri)), s.filesRunByProcedure(uri, cache, nil)...) {
+			if other != uri && s.readsUnbound(other, newName, providers.UnboundPassed) {
+				return fmt.Errorf("cannot rename: a code block or `?name?` string in %s reads '%s' and may be passed to this script or returned to it, where it would find this variable; rename does not edit that script", s.scriptName(other), newName)
+			}
+		}
 	}
 	if err := s.textReaching(uri, cache, def, word, newName); err != nil {
 		return err
@@ -953,6 +1706,38 @@ func (s *SSLServer) variableNameTakenByInclude(uri, content string, cache *Docum
 		who = "this script"
 	}
 	files := s.filesRunByProcedure(uri, cache, p)
+	if blocks, _ := providers.InlineBlocksNaming(cache.Tokens, strings.ToLower(newName)); blocks != nil {
+		for _, other := range files {
+			if s.fetchesInlineBlock(other, blocks) {
+				return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of this file that %s may fetch with GetInlineCode while %s runs it, where it would find this variable; rename does not edit that", newName, s.scriptName(other), who)
+			}
+		}
+		for _, other := range s.runsWith(uri) {
+			if s.fetchesInlineBlock(other, blocks) {
+				return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of this file that %s, a script joined to this one by :INCLUDE, may fetch with GetInlineCode, where it would find this variable; rename does not edit that", newName, s.scriptName(other))
+			}
+		}
+		s.unboundOf(uri, cache)
+		within := reachOf(cache, p)
+		hasUnnamed := slices.ContainsFunc(cache.unnamed, func(l int) bool { return within == nil || within(l, -1) }) ||
+			slices.ContainsFunc(append(slices.Clone(files), s.runsWith(uri)...), func(f string) bool {
+				return s.fileDoes(f, func(c *DocumentCache) bool { return len(c.unnamed) > 0 }, func(f *FileSymbols) bool { return len(f.UnnamedRuns) > 0 })
+			}) || s.hasGroupInlineUnnamed(uri, cache, files)
+		if !hasUnnamed && p != nil && s.passedRunWhereSeen(uri, cache, def, word) {
+			if len(cache.unnamed) > 0 {
+				hasUnnamed = true
+			} else if allFiles := s.filesRunByProcedure(uri, cache, nil); len(allFiles) > len(files) {
+				hasUnnamed = slices.ContainsFunc(allFiles, func(f string) bool {
+					return s.fileDoes(f, func(c *DocumentCache) bool { return len(c.unnamed) > 0 }, func(f *FileSymbols) bool { return len(f.UnnamedRuns) > 0 })
+				}) || s.hasGroupInlineUnnamed(uri, cache, allFiles)
+			}
+		}
+		if isPublic(cache, word) || hasUnnamed {
+			if fetcher := s.fetcherOf(uri, blocks); fetcher != "" {
+				return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of this file that %s may fetch with GetInlineCode while this variable is in scope; rename does not edit that", newName, s.scriptName(fetcher))
+			}
+		}
+	}
 	for _, other := range files {
 		if s.readsUnbound(other, newName, providers.UnboundRead) {
 			return fmt.Errorf("cannot rename: %s, which %s runs, reads '%s' without declaring it, so it would find this variable; rename does not edit that script", s.scriptName(other), who, newName)
@@ -963,7 +1748,127 @@ func (s *SSLServer) variableNameTakenByInclude(uri, content string, cache *Docum
 			return fmt.Errorf("cannot rename: %s, which %s runs, declares '%s' :PUBLIC, which would take this variable on; rename does not edit that script", s.scriptName(other), who, newName)
 		}
 	}
-	return unnamedRunRefusal(s.unnamedRunReader(uri, cache, p, files, newName), word, newName)
+	nearby := append(slices.Clone(files), s.runsWith(uri)...)
+	newLower := strings.ToLower(newName)
+	for _, other := range nearby {
+		if s.buildsText(other) && (providers.StringsMayName(cache.Tokens, newLower) || s.stringsMayName(other, newLower)) {
+			return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, runs or looks up text it builds (ExecUdf, GetByName and the like), which may build '%s' and find this variable; rename does not edit that script", s.scriptName(other), who, newName)
+		}
+	}
+	if i := slices.IndexFunc(nearby, s.buildsText); i >= 0 {
+		for _, other := range nearby {
+			if other != nearby[i] && s.stringsMayName(other, newLower) {
+				return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, runs or looks up text it is given (ExecUdf, GetByName and the like), and a string in %s may hold '%s' and find this variable; rename does not edit that", s.scriptName(nearby[i]), who, s.scriptName(other), newName)
+			}
+		}
+	}
+	if buildBlocks := providers.InlineBlocksBuildingText(cache.Tokens); len(buildBlocks) > 0 {
+		for _, other := range nearby {
+			if s.fetchesInlineBlock(other, buildBlocks) && (providers.StringsMayName(cache.Tokens, newLower) || slices.ContainsFunc(nearby, func(f string) bool { return s.stringsMayName(f, newLower) })) {
+				return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, may fetch a :BEGININLINECODE body of this file that looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s' and find this variable; rename does not edit that", s.scriptName(other), who, newName)
+			}
+		}
+	}
+	if owner := s.fetchedGroupInlineNaming(uri, nearby, newLower); owner != "" {
+		return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of %s that is fetched with GetInlineCode in this run, where it would find this variable; rename does not edit that script", newName, s.scriptName(owner))
+	}
+	if owner := s.fetchedGroupInlineBuilds(uri, cache.Tokens, nearby, newLower); owner != "" {
+		return fmt.Errorf("cannot rename: a :BEGININLINECODE body of %s fetched with GetInlineCode in this run looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s' and find this variable; rename does not edit that script", s.scriptName(owner), newName)
+	}
+	for other := range s.documents.OpenURIs() {
+		if other == uri || !s.workspaceIndex.Indexable(other) {
+			continue
+		}
+		if _, indexed := s.workspaceIndex.FileSymbolsFor(other); !indexed && s.readsUnbound(other, newName, providers.UnboundRead|providers.UnboundPublic) {
+			return fmt.Errorf("cannot rename: %s is open and not saved, so whether %s runs it is unknown, and it reads or declares :PUBLIC '%s'; save it and try again", s.scriptName(other), who, newName)
+		}
+	}
+	s.unboundOf(uri, cache)
+	unnamedFiles := files
+	if p != nil && s.passedRunWhereSeen(uri, cache, def, word) {
+		unnamedFiles = s.filesRunByProcedure(uri, cache, nil)
+	}
+	unnamedProc := p
+	if p != nil && s.passedRunWhereSeen(uri, cache, def, word) {
+		unnamedProc = nil
+		if len(unnamedFiles) > len(files) {
+			if err := s.nameTakenBySiblingFiles(uri, cache, who, newName, unnamedFiles); err != nil {
+				return err
+			}
+		}
+	}
+	return unnamedRunRefusal(s.unnamedRunReader(uri, cache, unnamedProc, unnamedFiles, newName), word, newName)
+}
+
+func (s *SSLServer) nameTakenBySiblingFiles(uri string, cache *DocumentCache, who, newName string, allFiles []string) error {
+	newLower := strings.ToLower(newName)
+	if blocks, _ := providers.InlineBlocksNaming(cache.Tokens, newLower); blocks != nil {
+		for _, f := range allFiles {
+			if s.fetchesInlineBlock(f, blocks) {
+				return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of this file that %s may fetch with GetInlineCode while %s runs it, where it would find this variable; rename does not edit that", newName, s.scriptName(f), who)
+			}
+		}
+	}
+	for _, f := range allFiles {
+		if s.readsUnbound(f, newName, providers.UnboundRead) {
+			return fmt.Errorf("cannot rename: %s, which %s runs, reads '%s' without declaring it, so it would find this variable; rename does not edit that script", s.scriptName(f), who, newName)
+		}
+		if s.readsUnbound(f, newName, providers.UnboundPublic) {
+			return fmt.Errorf("cannot rename: %s, which %s runs, declares '%s' :PUBLIC, which would take this variable on; rename does not edit that script", s.scriptName(f), who, newName)
+		}
+	}
+	peers := append(slices.Clone(allFiles), s.runsWith(uri)...)
+	for _, f := range peers {
+		if s.buildsText(f) && (providers.StringsMayName(cache.Tokens, newLower) || s.stringsMayName(f, newLower)) {
+			return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, runs or looks up text it builds (ExecUdf, GetByName and the like), which may build '%s' and find this variable; rename does not edit that script", s.scriptName(f), who, newName)
+		}
+	}
+	if i := slices.IndexFunc(peers, s.buildsText); i >= 0 {
+		for _, f := range peers {
+			if f != peers[i] && s.stringsMayName(f, newLower) {
+				return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, runs or looks up text it is given (ExecUdf, GetByName and the like), and a string in %s may hold '%s' and find this variable; rename does not edit that script", s.scriptName(peers[i]), who, s.scriptName(f), newName)
+			}
+		}
+	}
+	if bBlocks := providers.InlineBlocksBuildingText(cache.Tokens); len(bBlocks) > 0 {
+		for _, f := range peers {
+			if s.fetchesInlineBlock(f, bBlocks) && (providers.StringsMayName(cache.Tokens, newLower) || slices.ContainsFunc(peers, func(u string) bool { return s.stringsMayName(u, newLower) })) {
+				return fmt.Errorf("cannot rename: %s, which %s runs or is joined to, may fetch a :BEGININLINECODE body of this file that looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s' and find this variable; rename does not edit that script", s.scriptName(f), who, newName)
+			}
+		}
+	}
+	if owner := s.fetchedGroupInlineNaming(uri, peers, newLower); owner != "" {
+		return fmt.Errorf("cannot rename: '%s' stands in a :BEGININLINECODE body of %s that is fetched with GetInlineCode in this run, where it would find this variable; rename does not edit that script", newName, s.scriptName(owner))
+	}
+	if owner := s.fetchedGroupInlineBuilds(uri, cache.Tokens, peers, newLower); owner != "" {
+		return fmt.Errorf("cannot rename: a :BEGININLINECODE body of %s fetched with GetInlineCode in this run looks up text it builds (ExecUdf, GetByName and the like), which may hold '%s' and find this variable; rename does not edit that script", s.scriptName(owner), newName)
+	}
+	return nil
+}
+
+func (s *SSLServer) hasGroupInlineUnnamed(uri string, cache *DocumentCache, files []string) bool {
+	groupPeers := append(slices.Clone(files), s.runsWith(uri)...)
+	if ownUnnamed := providers.InlineBlocksWithUnnamedRuns(cache.Tokens); len(ownUnnamed) > 0 {
+		if slices.ContainsFunc(groupPeers, func(other string) bool { return s.fetchesInlineBlock(other, ownUnnamed) }) {
+			return true
+		}
+	}
+	if !s.groupHasInlineFetcher(uri, groupPeers) {
+		return false
+	}
+	group := append([]string{uri}, groupPeers...)
+	owners := append(slices.Clone(groupPeers), s.inlineOwnersFor(uri, group)...)
+	for _, owner := range owners {
+		if owner == uri {
+			continue
+		}
+		if otherBlocks := providers.InlineBlocksWithUnnamedRuns(s.tokensOf(owner)); len(otherBlocks) > 0 {
+			if slices.ContainsFunc(group, func(f string) bool { return s.fetchesInlineBlock(f, otherBlocks) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // procedureRenameRefused says why a procedure of defURI may not take
@@ -1248,14 +2153,28 @@ func (s *SSLServer) runFromElsewhere(uri string, procs []string, top bool, reads
 		return ""
 	}
 	name := strings.ToLower(fs.ScriptName)
+	reach := s.requestReach()
+	matchNames := []string{name}
+	furi, hasFuri := s.fileProceduresOf(uri)
+	if fs.IsClass || (hasFuri && furi.isClass) || len(reach.classesOf(s, uri)) > 1 {
+		for _, p := range procs {
+			if lp := strings.ToLower(p); lp != "" && !slices.Contains(matchNames, lp) {
+				matchNames = append(matchNames, lp)
+			}
+		}
+	}
 	// Most files name no target holding this script's name: a cheap look
 	// at each picks the few to resolve.
 	mayRun := func(calls []IndexedCallSite, loose []providers.LooseTarget, sites ...[]providers.ClassSite) bool {
-		if len(loose) > 0 || slices.ContainsFunc(calls, func(c IndexedCallSite) bool { return holdsFold(c.Raw, name) }) {
+		if len(loose) > 0 || slices.ContainsFunc(calls, func(c IndexedCallSite) bool {
+			return slices.ContainsFunc(matchNames, func(mn string) bool { return holdsFold(c.Raw, mn) })
+		}) {
 			return true
 		}
 		for _, list := range sites {
-			if slices.ContainsFunc(list, func(c providers.ClassSite) bool { return holdsFold(c.Raw, name) || holdsFold(c.Class, name) }) {
+			if slices.ContainsFunc(list, func(c providers.ClassSite) bool {
+				return slices.ContainsFunc(matchNames, func(mn string) bool { return holdsFold(c.Raw, mn) || holdsFold(c.Class, mn) || holdsFold(c.Method, mn) })
+			}) {
 				return true
 			}
 		}
@@ -1271,7 +2190,7 @@ func (s *SSLServer) runFromElsewhere(uri string, procs []string, top bool, reads
 	lower := strings.ToLower(reads)
 	s.workspaceIndex.AnyFile(func(f *FileSymbols) bool {
 		if _, isOpen := open[f.URI]; !isOpen && f.URI != uri && (reads == "" || f.UnboundNames[lower]&providers.UnboundPassed != 0) &&
-			(len(f.LooseTargets) > 0 || strings.Contains(f.RunText, name)) {
+			(len(f.LooseTargets) > 0 || slices.ContainsFunc(matchNames, func(mn string) bool { return strings.Contains(f.RunText, mn) })) {
 			others = append(others, f.URI)
 		}
 		return false
@@ -1287,7 +2206,7 @@ func (s *SSLServer) runFromElsewhere(uri string, procs []string, top bool, reads
 			continue
 		}
 		hit := false
-		s.runTargets("", calls, loose, classes, nil, func(r IndexResolution) {
+		s.runTargets(other, calls, loose, classes, reach, func(r IndexResolution) {
 			if r.URI == uri && (fs.IsClass || (r.IsEntry && top) || slices.ContainsFunc(procs, func(p string) bool { return strings.EqualFold(p, r.ProcName) })) {
 				hit = true
 			}

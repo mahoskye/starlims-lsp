@@ -23,13 +23,14 @@ type testClient struct {
 	w         *WrapperHandler
 	mu        sync.Mutex
 	published map[string][][]string // URI -> codes of each publish
+	messages  []string              // window/showMessage notifications
 	calls     chan string
 }
 
 func newTestClient(t *testing.T) *testClient {
 	t.Helper()
 	s := NewSSLServer()
-	c := &testClient{t: t, s: s, w: NewWrapperHandler(&s.handler, s), published: map[string][][]string{}, calls: make(chan string, 8)}
+	c := &testClient{t: t, s: s, w: NewWrapperHandler(&s.handler, s), published: map[string][][]string{}, calls: make(chan string, 32)}
 	t.Cleanup(func() { c.send("shutdown", nil) })
 	return c
 }
@@ -43,16 +44,31 @@ func (c *testClient) send(method string, params any) (any, error) {
 	r, _, _, err := c.w.Handle(&glsp.Context{
 		Method: method,
 		Params: raw,
-		Call:   func(method string, _, _ any) { c.calls <- method },
-		Notify: func(_ string, params any) {
-			p := params.(protocol.PublishDiagnosticsParams)
-			codes := []string{}
-			for _, d := range p.Diagnostics {
-				codes = append(codes, d.Code.Value.(string))
+		Call: func(method string, _, _ any) {
+			select {
+			case c.calls <- method:
+			default:
 			}
+		},
+		Notify: func(notifyMethod string, params any) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			c.published[p.URI] = append(c.published[p.URI], codes)
+			switch p := params.(type) {
+			case protocol.PublishDiagnosticsParams:
+				codes := []string{}
+				for _, d := range p.Diagnostics {
+					if d.Code != nil {
+						if s, ok := d.Code.Value.(string); ok {
+							codes = append(codes, s)
+						}
+					}
+				}
+				c.published[p.URI] = append(c.published[p.URI], codes)
+			case protocol.ShowMessageParams:
+				c.messages = append(c.messages, p.Message)
+			default:
+				_ = notifyMethod
+			}
 		},
 	})
 	return r, err
@@ -262,10 +278,15 @@ func TestDiagnostics_FollowTheWorkspace(t *testing.T) {
 
 	// The document is open before the index exists.
 	release := make(chan struct{})
+	var closeOnce sync.Once
+	releaseNow := func() { closeOnce.Do(func() { close(release) }) }
 	indexFileHook = func(string) { <-release }
 	t.Cleanup(func() { indexFileHook = nil })
 
 	c := newTestClient(t)
+	// Register AFTER newTestClient(t) so LIFO t.Cleanup unblocks the
+	// background index goroutine BEFORE shutdown waits for it.
+	t.Cleanup(releaseNow)
 	params := map[string]any{"capabilities": map[string]any{}, "rootUri": pathToURI(root)}
 	c.send("initialize", params)
 	c.send("initialized", map[string]any{})
@@ -275,7 +296,7 @@ func TestDiagnostics_FollowTheWorkspace(t *testing.T) {
 		t.Fatalf("diagnostics before indexing = %q, want none", got)
 	}
 
-	close(release)
+	releaseNow()
 	c.eventually("the class target to be reported once indexed", func() bool {
 		return c.lastCodes(caller) == "execfunction_class_target"
 	})

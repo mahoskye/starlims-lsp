@@ -123,6 +123,14 @@ type graphProcedure struct {
 
 // handleCallGraph answers ssl/callGraph.
 func (s *SSLServer) handleCallGraph(params *CallGraphParams) (*CallGraphResult, error) {
+	switch params.Direction {
+	case "", "both", "incoming", "outgoing":
+	default:
+		return nil, fmt.Errorf("ssl/callGraph invalid direction %q: expected both, incoming, or outgoing", params.Direction)
+	}
+	if params.Depth != nil && *params.Depth < 0 {
+		return nil, fmt.Errorf("ssl/callGraph depth must be non-negative, got %d", *params.Depth)
+	}
 	// A call resolves as definition resolves it: against the procedures
 	// the open buffers have now, not the ones their files had when read.
 	s.syncLiveProcedures()
@@ -155,7 +163,7 @@ func (s *SSLServer) handleCallGraph(params *CallGraphParams) (*CallGraphResult, 
 				}
 			}
 		}
-		result.Nodes, result.Edges = g.reachable(seeds, params.Depth, params.Direction)
+		result.Nodes, result.Edges = g.reachable(seeds, params.Depth, params.Direction, params.Procedure == "")
 	}
 	if result.Nodes == nil {
 		result.Nodes = []CallGraphNode{}
@@ -217,20 +225,32 @@ func (s *SSLServer) graphFiles() []graphFile {
 
 func (s *SSLServer) openGraphFile(uri string) graphFile {
 	content, _ := s.documents.GetDocument(uri)
-	cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 	category, script, _ := deriveScriptIdentity(uriToPath(uri))
+	isDS := isDataSourceURI(uri)
+	if isDS && providers.IsSQLModeDataSource(content) {
+		return graphFile{
+			uri:          uri,
+			name:         scriptDisplayName(&FileSymbols{Category: category, ScriptName: script}),
+			isDataSource: true,
+			mapper:       s.mapperFor(uri, content),
+		}
+	}
+	cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 	f := graphFile{
 		uri:          uri,
 		name:         scriptDisplayName(&FileSymbols{Category: category, ScriptName: script}),
 		isClass:      providers.IsClassFile(cache.Tokens),
-		isDataSource: isDataSourceURI(uri),
+		isDataSource: isDS,
 		regions:      providers.ExtractRegions(cache.Tokens),
 		sites:        providers.ExtractCallSites(cache.Tokens),
 		classSites:   providers.ExtractClassSites(cache.Tokens),
 		mapper:       s.mapperFor(uri, content),
 	}
+	inline := providers.InlineBodyAt(cache.Tokens)
 	for _, p := range cache.Procedures {
-		f.procedures = append(f.procedures, graphProcedure{name: p.Name, startLine: p.StartLine, endLine: p.EndLine})
+		if !inline(providers.ProcedureNameRange(cache.Tokens, p).Start) {
+			f.procedures = append(f.procedures, graphProcedure{name: p.Name, startLine: p.StartLine, endLine: p.EndLine})
+		}
 	}
 	return f
 }
@@ -471,6 +491,11 @@ func (g *callGraph) methods(f graphFile, site providers.ClassSite) []string {
 	}
 	var ids []string
 	seen := map[string]bool{}
+	if site.Class == "" && strings.EqualFold(site.Receiver, "Base") {
+		// Base:Method() must never resolve back to the calling class's own
+		// method, even in a self-inheriting or cyclic inheritance chain (A16).
+		seen[f.uri] = true
+	}
 	var find func(uri string)
 	find = func(uri string) {
 		if seen[uri] {
@@ -530,6 +555,13 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	}
 	wi := g.s.workspaceIndex
 	if wi == nil {
+		if site.Kind == providers.CallDispatch && site.IsDoProc {
+			for _, p := range f.procedures {
+				if strings.EqualFold(p.name, site.Raw) {
+					return []string{procedureID(f.uri, p.name)}
+				}
+			}
+		}
 		return nil
 	}
 	var resolutions []IndexResolution
@@ -564,6 +596,13 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 			ids = append(ids, id)
 		}
 	}
+	if len(ids) == 0 && site.Kind == providers.CallDispatch && site.IsDoProc {
+		for _, p := range f.procedures {
+			if strings.EqualFold(p.name, site.Raw) {
+				return []string{procedureID(f.uri, p.name)}
+			}
+		}
+	}
 	return ids
 }
 
@@ -574,7 +613,7 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 func (g *callGraph) unresolved(f graphFile, site providers.CallSite) string {
 	var id string
 	switch {
-	case site.Kind == providers.CallDispatch && !strings.Contains(site.Raw, "."):
+	case site.Kind == providers.CallDispatch && site.IsDoProc && !strings.Contains(site.Raw, "."):
 		id = unresolvedIDPrefix + procedureID(f.uri, site.Raw)
 	case site.Kind == providers.CallDispatch:
 		id = "unresolved:dispatch:" + strings.ToLower(site.Raw)
@@ -589,8 +628,11 @@ func (g *callGraph) unresolved(f graphFile, site providers.CallSite) string {
 
 // reachable returns the nodes reached from seeds within depth edges in
 // direction (nil depth: no bound), plus the script of each procedure
-// reached, and the edges between reached nodes.
-func (g *callGraph) reachable(seeds []string, depth *int, direction string) ([]CallGraphNode, []CallGraphEdge) {
+// reached, and the edges between reached nodes. When includeFileEdges is
+// true (document-scoped queries with no procedure filter), container file
+// nodes count as reached before edge filtering so file-level edges such as
+// :INCLUDE and :INHERIT between two returned file nodes are included.
+func (g *callGraph) reachable(seeds []string, depth *int, direction string, includeFileEdges bool) ([]CallGraphNode, []CallGraphEdge) {
 	outgoing := direction != "incoming"
 	incoming := direction != "outgoing"
 	next := map[string][]string{}
@@ -624,20 +666,29 @@ func (g *callGraph) reachable(seeds []string, depth *int, direction string) ([]C
 		frontier = later
 	}
 
+	addContainers := func() {
+		var containers []string
+		for id := range reached {
+			if c := g.nodes[g.byID[id]].Container; c != "" {
+				containers = append(containers, c)
+			}
+		}
+		for _, c := range containers {
+			reached[c] = true
+		}
+	}
+	if includeFileEdges {
+		addContainers()
+	}
+
 	var edges []CallGraphEdge
 	for _, e := range g.edges {
 		if reached[e.From] && reached[e.To] {
 			edges = append(edges, e)
 		}
 	}
-	var containers []string
-	for id := range reached {
-		if c := g.nodes[g.byID[id]].Container; c != "" {
-			containers = append(containers, c)
-		}
-	}
-	for _, c := range containers {
-		reached[c] = true
+	if !includeFileEdges {
+		addContainers()
 	}
 	var nodes []CallGraphNode
 	for _, n := range g.nodes {

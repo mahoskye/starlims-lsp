@@ -37,8 +37,8 @@ func TestBareCR_LinesAreTheClients(t *testing.T) {
 			t.Errorf("%s: renamed with CR line ends %q, want %q", name, cr.renamed, want)
 		}
 		for i, fix := range cr.fixed {
-			if i < len(lf.fixed) && strings.ReplaceAll(fix, "\r", "\n") != lf.fixed[i] {
-				t.Errorf("%s: fix %q with CR line ends, %q with LF", name, fix, lf.fixed[i])
+			if i < len(lf.fixed) && fix != strings.ReplaceAll(lf.fixed[i], "\n", "\r") {
+				t.Errorf("%s: fix %q with CR line ends, want %q", name, fix, strings.ReplaceAll(lf.fixed[i], "\n", "\r"))
 			}
 		}
 		// Formatting writes LF line endings.

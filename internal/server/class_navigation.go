@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/providers"
 )
 
@@ -83,9 +84,21 @@ func (n *classNav) file(uri string) *navFile {
 
 func (n *classNav) read(uri string) *navFile {
 	s := n.s
-	if _, open := s.documents.GetDocument(uri); open {
-		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
+	if content, open := s.documents.GetDocument(uri); open {
 		category, script, _ := deriveScriptIdentity(uriToPath(uri))
+		if isDataSourceURI(uri) && providers.IsSQLModeDataSource(content) {
+			header, _ := providers.SplitDataSourceHeader(content)
+			f := &navFile{
+				uri:     uri,
+				display: scriptDisplayName(&FileSymbols{Category: category, ScriptName: script}),
+			}
+			if strings.TrimSpace(header) != "" {
+				headerTokens := lexer.NewLexer(header).Tokenize()
+				f.sites = providers.ExtractClassMemberSites(headerTokens)
+			}
+			return f
+		}
+		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		f := &navFile{
 			uri:      uri,
 			display:  scriptDisplayName(&FileSymbols{Category: category, ScriptName: script}),
@@ -95,9 +108,13 @@ func (n *classNav) read(uri string) *navFile {
 		_, f.nameRange, f.isClass = providers.ClassStatement(cache.Tokens)
 		f.inherit = inheritTarget(f.sites)
 		if f.isClass {
-			f.fields = providers.ClassFieldDecls(cache.Procedures, cache.Variables)
+			f.fields = providers.ClassFieldDecls(providers.NonInlineProcedures(cache.Tokens, cache.Procedures), providers.NonInlineVariables(cache.Tokens, cache.Variables))
 		}
+		inline := providers.InlineBodyAt(cache.Tokens)
 		for _, p := range cache.Procedures {
+			if inline(providers.ProcedureNameRange(cache.Tokens, p).Start) {
+				continue
+			}
 			f.procs = append(f.procs, navProc{
 				WorkspaceProcInfo: providers.WorkspaceProcInfo{Name: p.Name, Parameters: p.Parameters, Doc: p.Doc, StartLine: p.StartLine, EndLine: p.EndLine},
 				nameRange:         providers.ProcedureNameRange(cache.Tokens, p),
@@ -484,7 +501,8 @@ func (s *SSLServer) ownFileReferences(sym *classSymbol, includeDeclaration bool)
 	if sym.kind == symbolMethod {
 		line, column = procedureNamePosition(content, procs, sym.name)
 	} else {
-		for _, field := range providers.ClassFieldDecls(procs, vars) {
+		tokens := lexer.NewLexer(content).Tokenize()
+		for _, field := range providers.ClassFieldDecls(providers.NonInlineProcedures(tokens, procs), providers.NonInlineVariables(tokens, vars)) {
 			if strings.EqualFold(field.Name, sym.name) {
 				line, column = field.Range.Start.Line+1, field.Range.Start.Character+1
 				break

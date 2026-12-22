@@ -18,6 +18,9 @@ import (
 // handleCompletion handles completion requests.
 func (s *SSLServer) handleCompletion(context *glsp.Context, params *protocol.CompletionParams) (any, error) {
 	uri := canonicalURI(params.TextDocument.URI)
+	if _, ok := s.documents.GetDocument(uri); !ok {
+		return nil, nil
+	}
 
 	// In a document that keeps its byte-order mark, a request at the place
 	// before the mark is read as one at the place after it (positionIn).
@@ -75,6 +78,11 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 		}
 	}
 
+	// Inside a :BEGININLINECODE body, stored text is not SSL code: offer no SSL completions.
+	if providers.InlineBodyAt(cache.Tokens)(providers.Position{Line: line - 1, Character: column - 1}) {
+		return []protocol.CompletionItem{}
+	}
+
 	// Check if we're inside a string or comment - if so, return no completions
 	// (with one exception below). The very start of the file is in front of
 	// its first token and so inside none: a file that starts with a comment
@@ -91,7 +99,7 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 			// A one-part ExecFunction name is a script's, never a
 			// procedure's (the SSL runner): the file's procedures are
 			// offered for DoProc alone.
-			own := cache.Procedures
+			own := providers.NonInlineProcedures(cache.Tokens, cache.Procedures)
 			if callee == "execfunction" {
 				own = nil
 			}
@@ -160,8 +168,8 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 
 	classMethodContext := isClassMethodContext(cache.Tokens, cache.Procedures, line)
 	dsFile := isDataSourceURI(uri)
-	visibleVars := providers.VisibleVariables(cache.Procedures, cache.Variables, line)
-	completions := providers.GetAllCompletions(cache.Procedures, visibleVars, classMethodContext, dsFile, endpointFile)
+	visibleVars := providers.VisibleVariablesAtPosition(cache.Tokens, cache.Procedures, cache.Variables, line, column)
+	completions := providers.GetAllCompletions(providers.NonInlineProcedures(cache.Tokens, cache.Procedures), visibleVars, classMethodContext, dsFile, endpointFile)
 	snippets := providers.GetSnippetCompletions(dsFile)
 
 	items := make([]protocol.CompletionItem, 0, len(completions)+len(snippets))
@@ -202,10 +210,10 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 
 	switch prev.Text {
 	case "{":
-		// Constructor context: previous non-trivial token must be a built-in class name.
+		// Constructor context: previous non-trivial token must be a standalone built-in class name.
 		if prior := indexOfPriorSignificantToken(cache.Tokens, idx); prior >= 0 {
 			tok := cache.Tokens[prior]
-			if tok.Type == lexer.TokenIdentifier && constants.IsSSLClass(tok.Text) {
+			if providers.IsStandaloneCompletionReceiver(cache.Tokens, prior) && constants.IsSSLClass(tok.Text) {
 				return providers.GetClassConstructorCompletions(tok.Text)
 			}
 		}
@@ -213,7 +221,7 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 		// Member-access context.
 		if prior := indexOfPriorSignificantToken(cache.Tokens, idx); prior >= 0 {
 			tok := cache.Tokens[prior]
-			if tok.Type != lexer.TokenIdentifier {
+			if !providers.IsStandaloneCompletionReceiver(cache.Tokens, prior) {
 				return nil
 			}
 			switch {
@@ -232,24 +240,19 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 			case constants.IsSSLClass(tok.Text):
 				return providers.GetClassMemberCompletions(tok.Text)
 			default:
-				// Endpoint ambients complete from their backing returns
-				// object (issue #123 D1).
-				if typeName := providers.AmbientReceiverType(tok.Text, endpointFile); typeName != "" {
-					return providers.GetReturnsMemberCompletions(typeName)
-				}
 				// Typed receivers — class instances and returns objects
-				// tracked through producer chains (issue #123 D2); checked
-				// before UDObject shapes, with any ad-hoc shape-augmented
-				// properties of the same variable merged in.
+				// tracked through producer chains (issue #123 D2), checked
+				// before workspace classes, endpoint ambients, and UDObject
+				// shapes, with any ad-hoc shape-augmented properties merged in.
 				receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
-				shape, shaped := receivers.ShapeAt(tok.Text, tok.Line)
+				shape, shaped := receivers.ShapeAtPosition(tok.Text, tok.Line, tok.Column)
 				if below := propertyBelow(shape, cache.Tokens, idx); below >= 0 {
 					shape.Properties = slices.Delete(slices.Clone(shape.Properties), below, below+1)
 					// With nothing else known of it, the receiver is one
 					// nothing is known of.
 					shaped = len(shape.Properties) > 0
 				}
-				if typeName := receivers.TypeAt(tok.Text, tok.Line); typeName != "" {
+				if typeName := receivers.TypeAtPosition(tok.Text, tok.Line, tok.Column); typeName != "" {
 					if items := providers.GetTypedMemberCompletions(typeName); items != nil {
 						return append(items, mergeShapeCompletions(items, shape)...)
 					}
@@ -258,10 +261,26 @@ func (s *SSLServer) contextAwareCompletions(uri string, cache *DocumentCache, li
 				// class the workspace declares: its members are the ones
 				// `Me:` lists inside that class, then the properties this
 				// script gave the object (feature.completion, "Class
-				// members").
+				// members"). Checked ahead of endpoint ambients so an
+				// undeclared `Request := CreateUdObject("Rules.DueRule")`
+				// agrees with hover.
+				settled := false
 				if class := providers.SettledClass(cache.Tokens, prior); class != "" {
+					settled = true
 					if items := providers.GetUserClassMemberCompletions(s.objectMemberSources(class), false); items != nil {
 						return append(items, mergeShapeCompletions(items, shape)...)
+					}
+				}
+				// Endpoint ambients (issue #123 D1) when not shadowed by a
+				// visible variable, code-block parameter, direct reassignment,
+				// or settled workspace class.
+				visible := providers.VisibleVariablesAtPosition(cache.Tokens, cache.Procedures, cache.Variables, line, column)
+				block := providers.CodeBlockAt(cache.Tokens, line, column)
+				if !settled && !block.HasParameter(tok.Text) && !hasVisibleVariable(visible, tok.Text) && !receivers.AssignedAtPosition(tok.Text, tok.Line, tok.Column) {
+					if typeName := providers.AmbientReceiverType(tok.Text, endpointFile); typeName != "" {
+						if items := providers.GetTypedMemberCompletions(typeName); items != nil {
+							return append(items, mergeShapeCompletions(items, shape)...)
+						}
 					}
 				}
 				// Issue #7: variable bound to an inferred UDObject shape.
@@ -298,7 +317,7 @@ func memberNameColon(tokens []lexer.Token, idx, line, column int, attached bool)
 		return -1
 	}
 	colonIdx := idx - 1
-	for colonIdx > 0 && tokens[colonIdx].Type == lexer.TokenWhitespace {
+	for colonIdx > 0 && (tokens[colonIdx].Type == lexer.TokenWhitespace || tokens[colonIdx].Type == lexer.TokenComment) {
 		colonIdx--
 	}
 	if colon := tokens[colonIdx]; colon.Type != lexer.TokenPunctuation || colon.Text != ":" {
@@ -311,25 +330,37 @@ func memberNameColon(tokens []lexer.Token, idx, line, column int, attached bool)
 	if at < 0 {
 		return -1
 	}
-	if endsReceiver(tokens[at]) {
+	if endsReceiverAt(tokens, at) {
 		return colonIdx
 	}
 	return -1
 }
 
-// typingMemberName reports whether the cursor is at the end of a member
+// typingMemberName reports whether the cursor is at or inside a member
 // name being typed directly after a receiver and its colon.
 func typingMemberName(tokens []lexer.Token, line, column int) bool {
+	// Directly after a string or a `}` the lexer reads the colon and the
+	// name as one token, shaped like a keyword (`"abc":Su`, `Email{}:Su`).
+	// Check both the token containing the cursor (`"abc":Su|bject`) and the
+	// token ending at the cursor (`"abc":Su|`).
+	for _, idx := range []int{tokenContainingPosition(tokens, line, column), indexOfTokenBefore(tokens, line, column)} {
+		if idx < 1 {
+			continue
+		}
+		if name, receiver := tokens[idx], tokens[idx-1]; name.Type == lexer.TokenKeyword &&
+			name.Line == line && name.Column < column && column <= name.Column+name.RuneLen() {
+			if receiver.Type == lexer.TokenString ||
+				(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}") {
+				return true
+			}
+			if strings.HasPrefix(name.Text, ":") && receiver.Offset+receiver.RuneLen() == name.Offset && endsReceiverAt(tokens, idx-1) {
+				return true
+			}
+		}
+	}
 	idx := indexOfTokenBefore(tokens, line, column)
 	if idx < 1 {
 		return false
-	}
-	// Directly after a string or a `}` the lexer reads the colon and the
-	// name as one token, shaped like a keyword (`"abc":Su`, `Email{}:Su`).
-	if name, receiver := tokens[idx], tokens[idx-1]; name.Type == lexer.TokenKeyword &&
-		name.Line == line && name.Column+name.RuneLen() == column {
-		return receiver.Type == lexer.TokenString ||
-			(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}")
 	}
 	return memberNameColon(tokens, idx, line, column, true) >= 0
 }
@@ -338,14 +369,19 @@ func typingMemberName(tokens []lexer.Token, line, column int) bool {
 // :PROCEDURE, :CLASS, :LABEL, :REGION or :BEGININLINECODE statement
 // declares, or at the place it goes.
 func namingAStatement(tokens []lexer.Token, line, column int) bool {
-	idx := indexOfTokenBefore(tokens, line, column)
-	if idx < 0 {
-		return false
-	}
-	if t := tokens[idx]; t.Type == lexer.TokenIdentifier && t.Line == line && t.Column+t.RuneLen() == column {
+	idx := tokenContainingPosition(tokens, line, column)
+	if idx >= 0 && tokens[idx].Type == lexer.TokenIdentifier && tokens[idx].Line == line {
 		idx = indexOfPriorSignificantToken(tokens, idx)
-	} else if t.Line != line {
-		return false
+	} else {
+		idx = indexOfTokenBefore(tokens, line, column)
+		if idx < 0 {
+			return false
+		}
+		if t := tokens[idx]; t.Type == lexer.TokenIdentifier && t.Line == line && t.Column+t.RuneLen() == column {
+			idx = indexOfPriorSignificantToken(tokens, idx)
+		} else if t.Line != line {
+			return false
+		}
 	}
 	if idx < 0 || tokens[idx].Type != lexer.TokenKeyword {
 		return false
@@ -372,17 +408,82 @@ func afterReceiverColon(tokens []lexer.Token, line, column int) bool {
 	if colon.Type != lexer.TokenPunctuation || colon.Text != ":" || colon.Line != line {
 		return false
 	}
-	return endsReceiver(tokens[idx-1])
+	return endsReceiverAt(tokens, idx-1)
+}
+
+// endsReceiverAt reports whether tokens[i] can end a member-access receiver,
+// including code blocks (`{|a| a}`), dotted names (`a.b`, `o.prop`,
+// `o.2.Request`), digit-bearing dotted names (`a.v2`, `a.sub_1`), and
+// malformed dot-glued receiver chains (`o.2`, `o.b.`, `o.`, `o.t.`, `o.AND.`).
+func endsReceiverAt(tokens []lexer.Token, i int) bool {
+	if i < 0 || i >= len(tokens) {
+		return false
+	}
+	t := tokens[i]
+	if endsReceiver(t) {
+		return true
+	}
+	if i == 0 || tokens[i-1].Offset+tokens[i-1].RuneLen() != t.Offset {
+		return false
+	}
+	switch t.Type {
+	case lexer.TokenNumber:
+		if dottedMemberToken(tokens[i-1]) {
+			return true
+		}
+		if strings.HasPrefix(t.Text, ".") || strings.HasSuffix(tokens[i-1].Text, ".") {
+			return endsReceiverAt(tokens, i-1)
+		}
+		if i >= 3 && tokens[i-1].Type == lexer.TokenOperator && (tokens[i-1].Text == "+" || tokens[i-1].Text == "-") &&
+			tokens[i-2].Offset+tokens[i-2].RuneLen() == tokens[i-1].Offset &&
+			tokens[i-3].Offset+tokens[i-3].RuneLen() == tokens[i-2].Offset &&
+			(strings.EqualFold(tokens[i-2].Text, "e") || strings.EqualFold(tokens[i-2].Text, ".e")) &&
+			endsReceiverAt(tokens, i-3) {
+			return true
+		}
+	case lexer.TokenUnknown:
+		return strings.HasPrefix(t.Text, ".") && endsReceiverAt(tokens, i-1)
+	case lexer.TokenKeyword:
+		return (strings.EqualFold(t.Text, ".T.") || strings.EqualFold(t.Text, ".F.")) && endsReceiverAt(tokens, i-1)
+	case lexer.TokenOperator:
+		if (strings.EqualFold(t.Text, ".AND.") || strings.EqualFold(t.Text, ".OR.") || strings.EqualFold(t.Text, ".NOT.")) && endsReceiverAt(tokens, i-1) {
+			return true
+		}
+		return i >= 2 && (t.Text == "+" || t.Text == "-") &&
+			tokens[i-2].Offset+tokens[i-2].RuneLen() == tokens[i-1].Offset &&
+			(strings.EqualFold(tokens[i-1].Text, "e") || strings.EqualFold(tokens[i-1].Text, ".e")) &&
+			endsReceiverAt(tokens, i-2)
+	}
+	return false
+}
+
+// dottedMemberToken reports whether tok is a dot-prefixed member/dotted-name
+// fragment (`.b`, `.prop`, `.v`, `.Request`) lexed as TokenUnknown.
+func dottedMemberToken(tok lexer.Token) bool {
+	if tok.Type != lexer.TokenUnknown || len(tok.Text) < 2 || tok.Text[0] != '.' {
+		return false
+	}
+	for _, r := range tok.Text[1:] {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // endsReceiver reports whether tok can be the last token of what a member
-// is asked of: a name, a string, or what a `)`, `]` or `}` closes.
+// is asked of: a name, a string, a code block, NIL, a dotted member fragment,
+// or what a `)`, `]` or `}` closes.
 func endsReceiver(tok lexer.Token) bool {
 	switch tok.Type {
-	case lexer.TokenIdentifier, lexer.TokenString:
+	case lexer.TokenIdentifier, lexer.TokenString, lexer.TokenCodeBlock:
 		return true
+	case lexer.TokenKeyword:
+		return strings.EqualFold(tok.Text, "NIL")
 	case lexer.TokenPunctuation:
 		return tok.Text == ")" || tok.Text == "]" || tok.Text == "}"
+	case lexer.TokenUnknown:
+		return dottedMemberToken(tok)
 	}
 	return false
 }
@@ -458,10 +559,42 @@ func dispatchCallee(tokens []lexer.Token, line, column int) string {
 	if nameIdx < 0 || tokens[nameIdx].Type != lexer.TokenIdentifier {
 		return ""
 	}
+	if prev := indexOfPriorSignificantToken(tokens, nameIdx); prev >= 0 && tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":" {
+		return ""
+	}
+	if providers.IsDotGluedName(tokens, nameIdx) {
+		return ""
+	}
 	if name := strings.ToLower(tokens[nameIdx].Text); name == "doproc" || name == "execfunction" {
 		return name
 	}
 	return ""
+}
+
+// identifierTokenAt returns the index of the TokenIdentifier touching the
+// 1-based (line, column) position (including its start and end boundaries),
+// or -1 if none does. Unlike tokenContainingPosition, it never gets shadowed
+// at offset 0 by preceding whitespace or punctuation.
+func identifierTokenAt(tokens []lexer.Token, line, column int) int {
+	for i, tok := range tokens {
+		if tok.Type != lexer.TokenIdentifier || tok.Line != line {
+			continue
+		}
+		if column >= tok.Column && column <= tok.Column+tok.RuneLen() {
+			return i
+		}
+	}
+	return -1
+}
+
+// hasVisibleVariable reports whether name matches any variable visible in scope.
+func hasVisibleVariable(vars []parser.VariableInfo, name string) bool {
+	for _, v := range vars {
+		if strings.EqualFold(v.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // tokenContainingPosition returns the index of the token whose source range
@@ -535,20 +668,13 @@ func indexOfPriorSignificantToken(tokens []lexer.Token, idx int) int {
 }
 
 // enclosingClassName returns the name of the class declared at the file's
-// top level, or "" when the file is not a class. SSL allows only one class
-// per file, so we just walk forward until we find `:CLASS <name>`.
+// top level, or "" when the file is not a class.
 func enclosingClassName(tokens []lexer.Token) string {
-	for i, tok := range tokens {
-		if tok.Type == lexer.TokenKeyword && strings.EqualFold(tok.Text, ":CLASS") {
-			if next := indexOfNextSignificantToken(tokens, i); next >= 0 {
-				if tokens[next].Type == lexer.TokenIdentifier {
-					return tokens[next].Text
-				}
-			}
-			return ""
-		}
+	name, _, ok := providers.ClassStatement(tokens)
+	if !ok {
+		return ""
 	}
-	return ""
+	return name
 }
 
 func indexOfNextSignificantToken(tokens []lexer.Token, idx int) int {
@@ -586,6 +712,10 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	s.syncLiveProcedures()
 	// A SQL data source is read as its header and its placeholders.
 	content, cache, _, column := s.symbolView(uri, version, content, line, column)
+	// Inside a :BEGININLINECODE body, stored text is not SSL code: return no hover.
+	if providers.InlineBodyAt(cache.Tokens)(providers.Position{Line: line - 1, Character: column - 1}) {
+		return nil, nil
+	}
 
 	// The lexer keeps a code block as one token. Inside one, its content
 	// answers as any other code does.
@@ -593,7 +723,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	block := providers.CodeBlockAt(tokens, line, column)
 	if block != nil {
 		tokens = block.Tokens
-		procedures, variables = block.Symbols(line, column, procedures, variables)
+		procedures, variables = block.SymbolsIn(cache.Tokens, line, column, procedures, variables)
 	}
 
 	// A class site, the name on :CLASS and a field's :DECLARE say what
@@ -625,8 +755,9 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 				var md string
 				if len(dt.Parts) >= 2 {
 					md = (liveResolver{s}).dispatchHoverMarkdown(dt.Raw)
-				} else if dt.IsDoProc {
-					md = providers.ProcedureHoverMarkdown(dt.Raw, cache.Procedures)
+				}
+				if md == "" && dt.IsDoProc {
+					md = providers.ProcedureHoverMarkdown(dt.Raw, providers.NonInlineProcedures(cache.Tokens, cache.Procedures))
 				}
 				if md != "" {
 					return &protocol.Hover{
@@ -689,12 +820,15 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 	// instances, returns objects from producer chains) are checked before
 	// UDObject shapes.
 	if recv, member, ok := providers.MemberAccessAt(tokens, line, column); ok && !block.HasParameter(recv) {
-		typeName := providers.AmbientReceiverType(recv, endpointFile)
 		receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
+		typeName := receivers.TypeAtPosition(recv, line, column)
 		if typeName == "" {
-			typeName = receivers.TypeAt(recv, line)
+			visible := providers.VisibleVariablesAtPosition(cache.Tokens, cache.Procedures, cache.Variables, line, column)
+			if !hasVisibleVariable(visible, recv) && !receivers.AssignedAtPosition(recv, line, column) && providers.SettledClassInScope(cache.Tokens, recv, line, column) == "" {
+				typeName = providers.AmbientReceiverType(recv, endpointFile)
+			}
 		}
-		shape, shaped := receivers.ShapeAt(recv, line)
+		shape, shaped := receivers.ShapeAtPosition(recv, line, column)
 		if typeName != "" || shaped {
 			md := ""
 			if typeName != "" {
@@ -718,20 +852,40 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 		}
 	}
 
-	var hover *providers.Hover
-	if endpointFile {
-		if word := lexer.GetWordAtPosition(content, line, column); word != "" {
-			hover = providers.GetEndpointAmbientHover(word)
+	hover := providers.GetHover(
+		content,
+		line,
+		column,
+		procedures,
+		variables,
+	)
+	if hover == nil && endpointFile {
+		// Endpoint ambients (Request/Response) apply only to bare variable
+		// references — never member accesses (oOther:Request), :LABEL/:REGION
+		// names, dotted identifiers/dot-glued tails (Request.b, o.b.Request),
+		// or shadowed code-block/local names. Check `tokens` (not `cache.Tokens`)
+		// so code-block bodies also resolve endpoint ambients.
+		if idx := identifierTokenAt(tokens, line, column); idx >= 0 && !block.HasParameter(tokens[idx].Text) && !providers.IsDottedOrDotGluedAt(cache.Tokens, line, column) {
+			var role parser.IdentifierRole
+			if block != nil {
+				role = block.Role(idx)
+			} else if roles := parser.IdentifierRoles(tokens); idx < len(roles) {
+				role = roles[idx]
+			}
+			isBareVar := role == parser.RoleVariable || role == parser.RoleUnclassified
+			prev := indexOfPriorSignificantToken(tokens, idx)
+			afterColon := prev >= 0 && tokens[prev].Type == lexer.TokenPunctuation && tokens[prev].Text == ":"
+			if isBareVar && !afterColon {
+				hover = providers.GetEndpointAmbientHover(tokens[idx].Text)
+			}
+			if hover != nil {
+				name := tokens[idx].Text
+				receivers := providers.InferReceivers(cache.Tokens, cache.Procedures, cache.Variables, endpointFile)
+				if receivers.AssignedAtPosition(name, line, column) || providers.SettledClassInScope(cache.Tokens, name, line, column) != "" {
+					hover = nil
+				}
+			}
 		}
-	}
-	if hover == nil {
-		hover = providers.GetHover(
-			content,
-			line,
-			column,
-			procedures,
-			variables,
-		)
 	}
 
 	if hover == nil {
@@ -820,9 +974,14 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	if s.workspaceIndex != nil {
 		if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil && len(dt.Parts) >= 2 {
 			res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw))
-			if len(res) > 0 && !res[0].IsEntry {
-				return s.outputPositions().locations(s.crossFileProcedureReferences(
-					res[0].URI, res[0].ProcName, params.Context.IncludeDeclaration)), nil
+			if len(res) > 0 {
+				if !res[0].IsEntry {
+					return s.outputPositions().locations(s.crossFileProcedureReferences(
+						res[0].URI, res[0].ProcName, params.Context.IncludeDeclaration)), nil
+				}
+				// Cross-file script entry point takes precedence over any
+				// same-file dotted :PROCEDURE A.B; (consistent with definition/hover/callGraph).
+				return nil, nil
 			}
 		}
 	}
@@ -844,6 +1003,16 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 		cache.Procedures,
 		cache.Variables,
 	)
+	if s.workspaceIndex != nil && len(locations) > 0 {
+		filtered := locations[:0]
+		for _, loc := range locations {
+			if loc.URI == uri && s.dottedResolvesCrossFile(cache.Tokens, loc.Range.Start.Line+1, loc.Range.Start.Character+1) {
+				continue
+			}
+			filtered = append(filtered, loc)
+		}
+		locations = filtered
+	}
 
 	// Cursor on a field of this file's class, written as a name of its
 	// own (its :DECLARE): the member sites that reach the field follow.
@@ -913,7 +1082,11 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 		if providers.IsClassFile(cache.Tokens) {
 			kind = protocol.SymbolKindMethod
 		}
+		inline := providers.InlineBodyAt(cache.Tokens)
 		for _, proc := range cache.Procedures {
+			if inline(providers.ProcedureNameRange(cache.Tokens, proc).Start) {
+				continue
+			}
 			if query != "" && !containsSubstring(proc.Name, query) {
 				continue
 			}
@@ -931,9 +1104,10 @@ func (s *SSLServer) handleWorkspaceSymbol(context *glsp.Context, params *protoco
 	if s.workspaceIndex != nil {
 		for _, sym := range s.workspaceIndex.SearchSymbols(query, openURIs) {
 			// A file is read to convert the range only when it has to be:
-			// a search lists up to 500 files.
+			// a search lists up to 500 files. When the client keeps leading
+			// byte-order marks, line-0 symbols must also shift past any BOM.
 			nameRange := (*utf16Mapper)(nil).rng(sym.NameRange)
-			if sym.HasAstral {
+			if sym.HasAstral || (s.documents.ClientKeepsMarks() && sym.NameRange.Start.Line == 0) {
 				nameRange = out.rng(sym.URI, sym.NameRange)
 			}
 			results = append(results, protocol.SymbolInformation{
@@ -1282,6 +1456,9 @@ func (s *SSLServer) formatBareCR(uri, content string) []protocol.TextEdit {
 		raw = raw[len(providers.ByteOrderMark)+bytes-len(markPlace):]
 	}
 	formatted := providers.KeepValueLineEnds(raw)
+	if providers.HasUnterminatedString(formatted) {
+		return nil
+	}
 	if edits := providers.FormatDocument(formatted, s.formattingFor(uri)); len(edits) > 0 {
 		formatted = edits[0].NewText
 	}
@@ -1369,6 +1546,29 @@ func lastSelectedLine(r protocol.Range) int {
 	return int(r.End.Line)
 }
 
+// prepareRenameAt resolves PrepareRename with workspace precedence: when a
+// dotted dispatch target resolves cross-file, that target takes precedence
+// over any same-file dotted :PROCEDURE A.B; (consistent with definition, hover,
+// callGraph, references, and rename).
+func (s *SSLServer) prepareRenameAt(uri, content string, cache *DocumentCache, line, column int) *providers.PrepareRenameResult {
+	if s.workspaceIndex != nil {
+		if dt := providers.DispatchTargetAt(cache.Tokens, line, column); dt != nil && len(dt.Parts) >= 2 {
+			s.syncLiveProcedures()
+			if res := (liveResolver{s}).overlayResolutions(s.workspaceIndex.ResolveDispatchTarget(dt.Raw)); len(res) > 0 {
+				return providers.PrepareRenameDispatchTarget(cache.Tokens, line, column)
+			}
+		}
+	}
+	return providers.PrepareRename(
+		content,
+		line,
+		column,
+		uri,
+		cache.Procedures,
+		cache.Variables,
+	)
+}
+
 // handlePrepareRename handles prepare rename requests.
 func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.PrepareRenameParams) (any, error) {
 	uri := canonicalURI(params.TextDocument.URI)
@@ -1383,14 +1583,7 @@ func (s *SSLServer) handlePrepareRename(context *glsp.Context, params *protocol.
 	// A SQL data source is read as its header and its placeholders.
 	stored := content
 	content, cache, _, column := s.symbolView(uri, version, content, line, column)
-	result := providers.PrepareRename(
-		content,
-		line,
-		column,
-		uri,
-		cache.Procedures,
-		cache.Variables,
-	)
+	result := s.prepareRenameAt(uri, content, cache, line, column)
 
 	if result == nil || s.namesAScript(cache, line, column) {
 		return nil, nil
@@ -1469,18 +1662,9 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	// A SQL data source is read as its header and its placeholders.
 	stored := content
 	content, cache, dataSource, column := s.symbolView(uri, version, content, line, column)
-	if dataSource {
-		// A parameter renamed to another parameter's name, or to an
-		// `@name` the SQL already has, would become one with it.
-		word := lexer.GetWordAtPosition(content, line, column)
-		if word != "" && !strings.EqualFold(word, params.NewName) && providers.DataSourceNameTaken(stored, params.NewName) &&
-			providers.PrepareRename(content, line, column, uri, cache.Procedures, cache.Variables) != nil {
-			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
-		}
-	}
 	// Rename refuses where prepare rename refuses: a client may skip
 	// prepare, and the procedure paths below reach other files.
-	if providers.PrepareRename(content, line, column, uri, cache.Procedures, cache.Variables) == nil {
+	if s.prepareRenameAt(uri, content, cache, line, column) == nil {
 		if providers.RenamesClassField(content, line, column, cache.Procedures, cache.Variables) {
 			field := lexer.GetWordAtPosition(content, line, column)
 			return nil, fmt.Errorf("cannot rename: '%s' is a field of this class, used as Me:%s and through its objects, here and in other files; rename does not edit member names", field, field)
@@ -1492,6 +1676,14 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 	// not it.
 	if !providers.IsValidNewName(params.NewName) {
 		return nil, fmt.Errorf("cannot rename: '%s' is not a name rename gives: a name starts with a letter or '_', then letters, digits or '_', and is not a keyword, a built-in function or class, NIL, Me, Base or Constructor", params.NewName)
+	}
+	if dataSource {
+		// A parameter renamed to another parameter's name, or to an
+		// `@name` the SQL already has, would become one with it.
+		word := lexer.GetWordAtPosition(content, line, column)
+		if word != "" && !strings.EqualFold(word, params.NewName) && providers.DataSourceNameTaken(stored, params.NewName) {
+			return nil, fmt.Errorf("cannot rename: '%s' is already used where this symbol is", params.NewName)
+		}
 	}
 	if providers.RenameMakesAMarkerANumber(content, line, column, params.NewName, cache.Procedures, cache.Variables) {
 		return nil, fmt.Errorf("cannot rename: this name stands in a ?name? placeholder of SQL, where SQLExecute reads '%s' as a number, not a variable", params.NewName)
@@ -1610,8 +1802,22 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 		return nil, nil
 	}
 
+	// SQL-mode data sources hold SQL below their SSL header: emit SSL parameter
+	// hints for :PARAMETERS default expressions in the header only, never inside
+	// SQL bodies or `--` comments (matching feature.signature_help A16).
 	version := s.documentVersion[uri]
-	cache := s.documents.ParseDocument(uri, version)
+	var tokens []lexer.Token
+	var procedures []parser.ProcedureInfo
+	if isDataSourceURI(uri) && providers.IsSQLModeDataSource(content) {
+		header, _ := providers.SplitDataSourceHeader(content)
+		if strings.TrimSpace(header) == "" {
+			return nil, nil
+		}
+		tokens = lexer.NewLexer(header).Tokenize()
+	} else {
+		cache := s.documents.ParseDocument(uri, version)
+		tokens, procedures = cache.Tokens, cache.Procedures
+	}
 
 	// Convert 0-based LSP range to 1-based internal range
 	startLine := int(params.Range.Start.Line) + 1
@@ -1619,8 +1825,8 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 
 	// Get inlay hints from provider
 	hints := providers.GetInlayHints(
-		cache.Tokens,
-		cache.Procedures,
+		tokens,
+		procedures,
 		startLine,
 		endLine,
 		s.settings.InlayHints,

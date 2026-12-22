@@ -28,7 +28,7 @@ func (s *SSLServer) classMemberSources(uri string, cache *DocumentCache, classNa
 		sources = append(sources, providers.ClassMemberSource{
 			Origin:  providers.ClassMemberOwn,
 			Name:    className,
-			Members: providers.ClassMembersFromParse(cache.Procedures, cache.Variables),
+			Members: providers.ClassMembersFromParse(providers.NonInlineProcedures(cache.Tokens, cache.Procedures), providers.NonInlineVariables(cache.Tokens, cache.Variables)),
 		})
 		sources = append(sources, s.includedMemberSources(uri, providers.ExtractIncludeTargets(cache.Tokens))...)
 	}
@@ -106,7 +106,7 @@ func (s *SSLServer) classFileViewOf(uri string) (classFileView, bool) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		return classFileView{
 			isClass:  providers.IsClassFile(cache.Tokens),
-			members:  providers.ClassMembersFromParse(cache.Procedures, cache.Variables),
+			members:  providers.ClassMembersFromParse(providers.NonInlineProcedures(cache.Tokens, cache.Procedures), providers.NonInlineVariables(cache.Tokens, cache.Variables)),
 			inherit:  inheritTarget(providers.ExtractClassSites(cache.Tokens)),
 			includes: providers.ExtractIncludeTargets(cache.Tokens),
 		}, true
@@ -136,7 +136,7 @@ func (s *SSLServer) scriptProcedureMembers(uri string) ([]providers.ClassMember,
 	if s.documents.IsOpen(uri) {
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		var members []providers.ClassMember
-		for _, proc := range cache.Procedures {
+		for _, proc := range providers.NonInlineProcedures(cache.Tokens, cache.Procedures) {
 			if proc.IsPrivate {
 				continue
 			}

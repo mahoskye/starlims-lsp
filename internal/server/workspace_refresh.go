@@ -33,6 +33,7 @@ type workspaceInputs struct {
 
 // workspaceInputsFor resolves the document's workspace inputs now.
 func (s *SSLServer) workspaceInputsFor(uri string, tokens []lexer.Token) workspaceInputs {
+	s.syncLiveProcedures()
 	var in workspaceInputs
 	resolver := liveResolver{s}
 	in.includeDeclared, in.includesResolved = resolver.includeClosure(tokens, uri)
