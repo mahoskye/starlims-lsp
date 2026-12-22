@@ -173,6 +173,13 @@ history:
       name, never a procedure (the SSL runner: "There is no script with
       name: Other among default categories"). Raised by an independent
       checker.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Dispatch completion after `Cat.Script.` now narrows unanchored
+      scripts by parent folder when matching (matching
+      `feature.cross_file_resolution/A33`) and reads open buffers live
+      instead of mixing stale disk procedures with unsaved renames (A9).
 issues: []
 ---
 
@@ -356,7 +363,7 @@ trigger policy:
   included in the response.
 - A7: Given the cursor inside `DoProc("")` with nothing typed, when completion is requested, then same-file procedures and workspace category names are offered (inside `ExecFunction("")` the categories alone: a one-part ExecFunction name is a script's) — workspace script names are NOT offered before a dot is typed (the categories-only noise floor).
 - A8: Given `ExecFunction("Cat.")` where `Cat` is a workspace category, when completion is requested, then the scripts in that category are offered, each with its own count of procedures; a data source is not offered, nor is a category that holds only data sources.
-- A9: Given `ExecFunction("Cat.Script.")` resolving to a workspace script, when completion is requested, then that script's procedures are offered, excluding `/*@private;` and `/*@protected;` ones; where `Script.` names two scripts, each procedure's detail names the script it is in.
+- A9: Given `ExecFunction("Cat.Script.")` resolving to a workspace script, when completion is requested, then that script's procedures are offered, excluding `/*@private;` and `/*@protected;` ones, reading open buffers live (never mixing old disk names with unsaved renames); outside the canonical layout, unanchored scripts whose parent folder matches `Cat` narrow the candidates just like `feature.cross_file_resolution/A33`; where `Script.` still names multiple scripts, each procedure's detail names the script it is in.
 - A10: Given `DoProc("Script.")` where `Script` matches a flat-layout script basename, when completion is requested, then that script's non-private procedures are offered.
 - A11: Given `aItems:` where aItems holds an SSL array, string, number, logical or date (no class, returns-object or CreateUdObject shape), when completion triggers, then no items are offered — in particular no SSL-object members (`GetProperty`, `IsProperty`, `AddProperty`, ...), which those values do not have, and no guessed .NET members, whose names are case-sensitive and unlisted (issue #267).
 - A12: Given two procedures each declaring locals (one name repeated with different casing) plus script-level and `:PUBLIC` declarations, when completion is requested inside the second procedure, then its locals, the script-level variables, and the publics are offered, the first procedure's own locals are not, and each name appears once.

@@ -64,7 +64,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `equals_vs_strict_equals` | String comparison with = is prefix matching | info | advisory | active | [diag.equals_vs_strict_equals](../../catalog/diagnostics/equals_vs_strict_equals.md) |
 | `error_handler_structure` | Empty :ERROR handler | error | authoritative | active | [diag.error_handler_structure](../../catalog/diagnostics/error_handler_structure.md) |
 | `execfunction_class_target` | ExecFunction targets a class file | error | authoritative | active | [diag.execfunction_class_target](../../catalog/diagnostics/execfunction_class_target.md) |
-| `execfunction_missing_quotes` | Unquoted namespace path in ExecFunction/DoProc | error | tool | active | [diag.execfunction_missing_quotes](../../catalog/diagnostics/execfunction_missing_quotes.md) |
+| `execfunction_missing_quotes` | Unquoted namespace path in ExecFunction/DoProc/RunDS/CreateUdObject | error | tool | active | [diag.execfunction_missing_quotes](../../catalog/diagnostics/execfunction_missing_quotes.md) |
 | `exitcase_after_return` | Unreachable :EXITCASE after a branch-level :RETURN | hint | tool | active | [diag.exitcase_after_return](../../catalog/diagnostics/exitcase_after_return.md) |
 | `exitcase_last_in_branch` | EXITCASE not the last statement directly in its branch | error | authoritative | active | [diag.exitcase_last_in_branch](../../catalog/diagnostics/exitcase_last_in_branch.md) |
 | `exitfor_in_finally` | :EXITFOR inside a :FINALLY block | error | authoritative | active | [diag.exitfor_in_finally](../../catalog/diagnostics/exitfor_in_finally.md) |
@@ -109,7 +109,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `missing_semicolon` | Last statement of the file has no semicolon | error | tool | active | [diag.missing_semicolon](../../catalog/diagnostics/missing_semicolon.md) |
 | `mixed_error_handling_families` | Legacy :ERROR/:RESUME mixed with :TRY/:CATCH in one procedure | warning | style_only | active | [diag.mixed_error_handling_families](../../catalog/diagnostics/mixed_error_handling_families.md) |
 | `mixed_type_operator` | Mixed operand types in a '+' operation | warning | authoritative | active | [diag.mixed_type_operator](../../catalog/diagnostics/mixed_type_operator.md) |
-| `named_sql_param_unsupported` | Named SQL parameter used with a positional-only function | error | tool | active | [diag.named_sql_param_unsupported](../../catalog/diagnostics/named_sql_param_unsupported.md) |
+| `named_sql_param_unsupported` | Named SQL parameter used with an unsupported SQL function | error | tool | active | [diag.named_sql_param_unsupported](../../catalog/diagnostics/named_sql_param_unsupported.md) |
 | `negative_logic` | Negated IF condition with an ELSE branch | info | style_only | active | [diag.negative_logic](../../catalog/diagnostics/negative_logic.md) |
 | `nested_iif` | IIF call nested inside another IIF call | info | style_only | active | [diag.nested_iif](../../catalog/diagnostics/nested_iif.md) |
 | `nil_in_operations` | NIL literal in an arithmetic or string operation | warning | authoritative | active | [diag.nil_in_operations](../../catalog/diagnostics/nil_in_operations.md) |

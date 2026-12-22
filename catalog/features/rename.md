@@ -1113,7 +1113,11 @@ issues: ["#43", "#125"]
   literals alone or whose spans hold a call, which it runs through
   ExecUdf; not Len), fetches its own (a call runs after its arguments:
   `SQLExecute(GetInlineCode("B", {"nA"}))` fetches it first) (the SSL runner: the last
-  registration wins, where the statement runs), and a new name that is a word of a body fetched with the
+  registration wins, where the statement runs); per **D24**, `GetInlineCode`
+  nested inside dynamic contexts (`ExecUdf`, code blocks, SQL `?...?` spans,
+  `:REGION`, or `:BEGININLINECODE` bodies) before a top-level `:DECLARE` is
+  conservatively refused rather than attempting flow-sensitive clobber proofs.
+  And a new name that is a word of a body fetched with the
   old name in its list is refused ("x 1 nA", then "x 1 1"). SQL markers
   are read as the compiler's SqlParamsSsl reads them, over the
   statement's whole `+` chain: `('[^']*')|(\?[^\?]+\?)` from the left, a

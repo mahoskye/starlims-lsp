@@ -117,6 +117,14 @@ history:
       Forty-seventh pass (C14): `o:q.r`, a member's member written
       with a dot, got no colon fix, the member taken for a variable
       the file does not have; Fix All left it for a second pass.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Unquoted namespace paths in `RunDS` and `CreateUdObject` (when the
+      path stands alone as the first argument and its first segment is not a
+      declared/assigned variable) are now exempted alongside `ExecFunction`
+      and `DoProc` and handled once by `execfunction_missing_quotes` with a
+      quoting quick fix.
 issues: []
 ---
 
@@ -142,10 +150,14 @@ It must NOT flag:
   terminating `;` is exempt (issue #149);
 - dots inside a `:CLASS` name (`:CLASS T.Kid;`), the whole statement
   through its `;` (the SSL runner runs the class: its method gives 42);
-- the first `.Name` of an unquoted dispatch path
-  (`ExecFunction(Module.Proc, ...)`, `DoProc(...)`) —
-  `diag.execfunction_missing_quotes` reports that defect with the quoting
-  fix, so it is reported once (issue #255);
+- any `.Name` segment of an unquoted namespace path in `ExecFunction`,
+  `DoProc`, `RunDS`, or `CreateUdObject`
+  (`ExecFunction(Module.Proc, ...)`, `RunDS(Orders.GetPending)`,
+  `CreateUdObject(Rules.DueRule)`) — `diag.execfunction_missing_quotes`
+  reports that defect once with the quoting fix (issue #255; a built-in
+  receiver such as `Me`/`Base`/`Request`/`Response` or a declared/assigned
+  variable receiver such as `RunDS(oCfg.Query)` /
+  `ExecFunction(oCfg.ProcName)` stays with `dot_property_access`);
 - dotted logical operators and boolean literals (`.AND.`, `.OR.`, `.T.`,
   `.F.`), which lex as operators, not unknown fragments;
 - numeric literals with decimal points;
@@ -159,10 +171,10 @@ It must NOT flag:
   lexed as SSL (issue #164, feature.diagnostics_pipeline).
 
 The fix writes the colon only when what stands before the dot is a
-variable the file declares or assigns, `Me`, or a call or subscript: an
-assignment `x.y := 5;` with no variable x sets a variable named `x.y`,
-which runs, and `x:y` fails ("Variable [x] is undefined!"). The finding
-stays.
+variable the file declares or assigns, `Me`, `Request`/`Response` (D4
+ambients), or a call or subscript: an assignment `x.y := 5;` with no
+variable x sets a variable named `x.y`, which runs, and `x:y` fails
+("Variable [x] is undefined!"). The finding stays.
 
 Like every SSL check, it does not run at all in SQL-mode data-source
 documents — plain-SQL `.ds` files are suppressed at the pipeline level

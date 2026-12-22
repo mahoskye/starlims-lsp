@@ -438,7 +438,11 @@ not restate them.
   keyword).
 - Embedded SQL hand-off: string literals that are the SQL argument of known
   SQL functions, the one value of a variable that is used for nothing but
-  such an argument (A21) — and, when `ssl.format.sql.detectSQLStrings` is
+  such an argument within the current file (A21; single-file scope is
+  intentional so LSP and CLI `--format` remain deterministic and procedures
+  making ordinary cross-file calls or `:INCLUDE`s keep SQL reflows; use
+  `ssl.format.sql.enabled: false` if raw SQL text is shared via dynamic
+  scope) — and, when `ssl.format.sql.detectSQLStrings` is
   on, any standalone string that reads as a SQL statement (A20) — are
   delegated to the
   SQL formatter under the `ssl.format.sql.*` options. Strings not

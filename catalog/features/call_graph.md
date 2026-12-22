@@ -87,6 +87,14 @@ history:
       included procedure `Total`: `ExecFunction("Total")` runs the
       script). Only a one-part DoProc names a procedure of the script.
       Raised by an independent checker.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      In document scope (`textDocument` set, `procedure` omitted), file
+      nodes added for reached procedures now count as reached before edge
+      filtering so file-level `:INCLUDE` and `:INHERIT` edges between two
+      returned file nodes are included (A25); procedure-scoped queries
+      keep container file nodes as metadata only (preserving A4).
 issues: []
 ---
 
@@ -182,7 +190,13 @@ names one, that procedure alone. The result is the nodes reachable from the
 scope within `depth` edges (omitted: no bound; 0: the scope alone),
 following edges in `direction`: `outgoing` (what the scope calls),
 `incoming` (what calls it) or `both` (the default); plus the file node of
-each procedure reached, and every edge between two reached nodes.
+each procedure reached, and every edge between two reached nodes. In
+document scope (`procedure` omitted), the file nodes added for reached
+procedures count as reached before edge filtering, so file-level edges such
+as `:INCLUDE` and `:INHERIT` between two returned file nodes are included.
+In procedure scope (`procedure` set), container file nodes are returned as
+enclosing-file metadata only so A4 keeps only the edges between the reached
+procedures.
 
 ## Acceptance
 
@@ -210,6 +224,7 @@ each procedure reached, and every edge between two reached nodes.
 - A22: Given `ExecFunction("Orders.Helpers." + sName)`, `ExecFunction("Orders.Helpers.Add" + sSuffix)` beside a procedure `Add`, `DoProc("Local" + sSuffix)` beside a procedure `Local`, `RunDS("Orders.Get" + sName)` and `CreateUdObject("Rules." + sName)`, when the graph is built, then none of them is an edge, there is no `unresolved` node for the first piece, and no edge points at `Add` or `Local`.
 - A23: Given `DoProc([LocalUp])`, `ExecFunction([Orders.Helpers.AddUp])`, `RunDS([Orders.GetOrders])` and `CreateUdObject([Rules.DueRule])`, when the graph is built, then each is an edge as its quoted form is, resolved the same way, located at the name with the brackets excluded.
 - A24: Given `Me: Name()`, `Me :Name()`, `Me:` with `Name()` on the next line, `Me` with `:Name()` on the next line, and the same on `Base` and on a variable created as a class, when the graph is built, then each is the `Method` edge `Me:Name()` written together is; the same call is followed by definition, hover and references, and judged by `diag.unknown_method` and `diag.unknown_procedure`.
+- A25: Given a document-scoped `ssl/callGraph` (`textDocument` set, `procedure` omitted) whose procedures reach procedures in two other scripts `B` and `C` where `B` has `:INCLUDE` or `:INHERIT` pointing to `C`, when the graph is built, then both file nodes `B` and `C` AND the `Include`/`Inherit` edge between them are returned; given a procedure-scoped request (`procedure` set), container file nodes remain metadata only and do not pull in unrelated file-level `:INCLUDE` edges (preserving A4).
 
 ## Rationale
 

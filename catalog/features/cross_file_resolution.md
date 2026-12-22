@@ -182,6 +182,14 @@ history:
       joins nothing (the SSL runner: "Invalid method" for a procedure it would
       bring in) and is no longer read as joining one, for every feature that
       follows includes.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Added dynamic `workspace/didChangeWorkspaceFolders` support (A34),
+      advertising `workspace.workspaceFolders` (`supported: true`,
+      `changeNotifications: true`), thread-safe root add/remove with lazy
+      index/watcher initialization and nested-root preservation. Codified
+      the read-only basename fallback vs write-safe A42 rationale.
 issues: []
 ---
 
@@ -363,6 +371,15 @@ dot-directory itself. A file among them that is open is left as the index
 has it, as for a Created event of its own. A Changed event for a folder is
 not read.
 
+**Dynamic workspace folders**: the server advertises
+`workspace.workspaceFolders` (`supported: true`, `changeNotifications: true`)
+and handles `workspace/didChangeWorkspaceFolders`. Adding a folder adds its
+root (lazily initializing the workspace index if the server started with no
+roots) and indexes SSL files beneath it on the background worker; removing a
+folder removes its root and purges indexed or in-flight files beneath it
+that are not indexable under any remaining root, then refreshes open-document
+diagnostics (A34).
+
 ## Acceptance
 
 - A1: Given a file at `Server Scripts/LIMS_UTILS/HELPERS.srvscr` (any component casing), when identity is derived, then category is `LIMS_UTILS`, script is `HELPERS`, and the file is anchored.
@@ -398,6 +415,7 @@ not read.
 - A31: Given a document opened under a spelling of its address that is not the canonical one (`(` unescaped, escapes in lower case, a drive letter as `C:`), when the server answers or notifies, then that document is named as the client spelled it: `publishDiagnostics` on open, after a change in another file and on close; definition, references and workspace symbol locations; the keys of rename's and a quick fix's `WorkspaceEdit`; the `uri` of `ssl/lexicalTokens` and `ssl/syntaxTree`; and the ids, containers, ends and locations of `ssl/callGraph` (`uri`, `uri#procedure`, `unresolved:uri#procedure`). A file the client has not open, and a document after it is closed, are named in the canonical form; text that holds an address (the code of an edit, a label) is not changed.
 - A32: Given a folder of scripts renamed outside the editor and reported as a Deleted event for the old folder and a Created event for the new one, when the events are handled, then the index holds the files under the new folder (those in its subfolders too) and none under the old, and a target that resolved into the old folder resolves into the new; a Created event for a dot-directory, a folder below one, a folder outside the workspace, a folder that is not there or a file that is no script adds nothing; and a file below a created folder that is open in the editor is left to its buffer.
 - A33: Given unanchored scripts `Orders/Helpers.ssl` and `Lab/Helpers.ssl` that both define `Total`, when `Orders.Helpers.Total` resolves, then the one candidate is the procedure in `Orders/Helpers.ssl`, and a rename of that procedure edits the call; `Helpers.Total`, which names no folder, has both as candidates and is left; and a target is still left when two folders named `Orders` each hold a `Helpers`, when it names a folder no `Helpers` is in or one further up the path, and when a script of the name stands in the canonical layout under that category, which is then the one meant.
+- A34: Given a running server, when `workspace/didChangeWorkspaceFolders` adds a folder (including on a server started with no initial roots), then SSL files beneath that folder are indexed asynchronously and become resolvable for navigation, workspace symbols, and diagnostics; when a folder is removed, then files beneath it that are not covered by any remaining root are purged from the index and no longer resolve (while files still under a remaining root stay indexed).
 
 ## Rationale
 
@@ -406,7 +424,13 @@ this entry gives it the identity layer that dispatch strings and
 `:INCLUDE` targets actually name. The degradation chain exists because
 the maintainer's real workspaces are frequently flat checkouts, not
 canonical STARLIMS export trees — the canonical anchors are authoritative
-when present, but resolution must not depend on them. The uniqueness gates
+when present, but resolution must not depend on them. Read-only
+navigation intentionally keeps basename degradation (A6, A11, A24) so
+partial or renamed-category checkouts still jump and hover (with hover
+naming the resolved category/script so any mismatch is immediately
+visible), whereas write operations (feature.rename A42) and missing-target
+diagnostics (`diag.unknown_procedure`) stay strict and never act on a
+cross-category guess. The uniqueness gates
 on the procedure-name fallback and the parent-folder reading, the
 truthful-null rule, and the candidate cap all guard the same value:
 navigation must never guess loudly. The parent-folder reading gives way to

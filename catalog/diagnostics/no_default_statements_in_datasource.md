@@ -54,8 +54,9 @@ history:
       runs :DEFAULT. Such a procedure's :DEFAULT is no longer flagged, and
       its inline default is reported by inline_default_outside_datasource.
       A :DEFAULT outside every procedure, or in the procedure that holds
-      the data source's :PARAMETERS, is still flagged: whether it is an
-      error there is the open question on ssl-style-guide#48.
+      the data source's :PARAMETERS, is still flagged per the authoritative
+      style guide (error severity; helper procedures and later :PARAMETERS
+      lists remain plain SSL).
   - date: 2026-12-18
     ref: "second audit round before v0.36"
     note: >-

@@ -61,9 +61,9 @@ issues: []
 
 ## Behavior
 
-Flags a file whose last statement does not end with `;`. Every SSL
-statement ends with one, the last of the file included, and the compiler
-refuses a file that stops before it. The range covers the last token of
+Flags a file whose last statement does not end with `;`. Every SSL statement ends with one, the last of the file included — `:ENDINLINECODE;`
+included, consistent with `diag.unclosed_block` and `feature.formatting` — and the
+compiler refuses a file that stops before it. The range covers the last token of
 the statement, after which the `;` belongs; the message is `Missing ';' -
 the last statement of the file is not ended`.
 

@@ -137,6 +137,17 @@ history:
       finding. Fix All needed two passes for `b AND.o.p` and `b
       OR.o.r.s`: the operator fix takes the dot of `.o.` too, and a
       name after `.o.` whose o the file has takes the colon.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Added preferred safe quick fixes for `execfunction_missing_quotes`
+      (quoting clean standalone unquoted namespace paths across
+      `ExecFunction`, `DoProc`, `RunDS`, and `CreateUdObject`, refusing
+      built-in/declared receivers and malformed dot segments) and
+      `scientific_notation` (`7e2` → `7.0e2`, `9E+1` → `9.0E+1`,
+      `.5e1` → `0.5e1`). Hardened `dot_property_access` colon fix to walk
+      back across preceding `.member` chains so undeclared `A.B .C` never
+      gets a colon fix, while allowing D4 ambients `Request`/`Response`.
 issues: []
 ---
 
@@ -162,6 +173,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   - `createudobject_builtin_misuse`: converts `CreateUdObject("BuiltIn")` to `BuiltIn{}` (and `CreateUdObject("BuiltIn", {args})` to `BuiltIn{args}` when the second argument is an array literal), where the reference lists a constructor taking that many arguments; `CreateUdObject("SSLExpando")` to `CreateUdObject()`.
   - `direct_procedure_call`: when NOT inside a `:CLASS` method, the diagnostic is an error and NOT a self-call inside a same-named procedure (refused even if `ssl.diagnostics.rules` overrides severity to `"error"`, since self-calls may wrap an uncataloged vendor built-in), and the callee matches a procedure defined in the same file, converts `Proc(args)` to `DoProc("Proc", {args})` (or `DoProc("Proc")` with no args).
   - `doproc_in_class`: inside a `:CLASS` method, converts single-part literal `DoProc("Method")` / `DoProc("Method", {args})` to `Me:Method()` / `Me:Method(args)`.
+  - `execfunction_missing_quotes`: wraps a clean single-line unquoted namespace path standing alone as the first argument of `ExecFunction`, `DoProc`, `RunDS`, or `CreateUdObject` in double quotes (`RunDS(Orders.GetPending)` → `RunDS("Orders.GetPending")`). Refused when the range spans multiple lines, contains whitespace/comments/quotes, or is followed by an expression rather than `,` or `)`.
+  - `scientific_notation`: replaces a malformed scientific-notation literal with the valid SSL form (`7e2` → `7.0e2`, `9E+1` → `9.0E+1`, `.5e1` → `0.5e1`).
 - **Explicit-intent quick fixes (`quickfix`, `isPreferred: false`):** offered
   when the repair changes behavior the author might have intended. Excluded
   from `source.fixAll`:

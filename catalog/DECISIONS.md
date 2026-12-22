@@ -4,6 +4,71 @@ Decisions that shape the whole catalog rather than any single entry.
 Per-entry decisions live in that entry's `history:` field. Release history
 lives in CHANGELOG.md. Newest first.
 
+## D24 — Conservative simplicity boundary for dynamic-scoping rename safety (2026-12-22)
+
+SSL's runtime resolves variable names dynamically up the call stack, allows
+arbitrary strings and code blocks to execute in the caller's scope (`ExecUdf`,
+`Eval`, `SQLExecute`, `LimsType`, `LCase`, `GetByName`, `SetByName`), and
+maintains request-wide mutable `:BEGININLINECODE` registrations. Deciding
+precisely whether an arbitrary multi-layer dynamic construct reads or clobbers
+a given name is statically undecidable (the same underlying reason D22 rejects
+call-site variable-existence diagnostics).
+
+Rename safety therefore favors **small, conservative, easy-to-verify rules**
+over deep flow-sensitive theorem proving:
+
+- **Safe refusal beats silent mis-rename — and simplicity beats precision in
+  meta-eval edge cases.** When a file mixes dynamic execution with unbound
+  reads, dynamic variable lookup, or dynamically built dispatch targets, a
+  conservative refusal is acceptable and preferred over fragile multi-pass
+  clobber or dataflow tracking.
+- **`GetInlineCode` self-ownership is top-level straight-line only.** Only a
+  direct top-level `GetInlineCode("Name", ...)` call registered before it at
+  top level (outside procedures and control flow, with no intervening clobber
+  or argument clobber, `ownInlineFetches`) is proven self-owned. Any
+  `GetInlineCode` appearing inside a nested dynamic context before a
+  top-level `:DECLARE` (`ExecUdf`/`LimsType`/`LCase` code strings,
+  `TokenCodeBlock` bodies, SQL `?...?` spans, `:REGION` bodies, or nested
+  `:BEGININLINECODE` bodies) is conservatively refused rather than attempting
+  to prove whether an outer or deferred call could clobber the registration.
+- **No unbounded static-analysis arms race.** QA and hardening must cover
+  real-world SSL patterns and unambiguous soundness bugs, but must not chase
+  ever-deeper synthetic multi-layer meta-eval puzzles (`ExecUdf` inside SQL
+  inside deferred blocks inside loops) by piling on ad-hoc analyzers. Where
+  tightening a dynamic-rename corner would require substantial flow-sensitive
+  machinery, either refuse conservatively in a few obvious lines or stop and
+  escalate to the maintainer.
+
+## D23 — `:BEGININLINECODE` bodies are stored text with standalone inline-code scope (2026-12-21)
+
+STARLIMS returns the text between `:BEGININLINECODE Name;` and `:ENDINLINECODE;`
+verbatim at run time via `GetInlineCode(Name)` (optionally substituting listed
+variable names), and callers either pass it to `ExecUdf` as standalone SSL or
+consume it as SQL/template text. Across features, `:BEGININLINECODE` bodies
+therefore follow one uniform contract:
+
+- **Formatting preserves every byte** between `:BEGININLINECODE Name;` and the
+  closing `:ENDINLINECODE;` (matching `:REGION` and `GetInlineCode()`,
+  feature.formatting). A `:ENDINLINECODE` without a trailing `;` is body text,
+  not the closer.
+- **Code actions never edit or insert suppression inside the body**
+  (feature.code_actions A15).
+- **Host-script symbols, navigation, index, and call graph treat the body as
+  opaque:** `:PROCEDURE`, `:DECLARE`, `:PUBLIC`, `:INCLUDE`, `:INHERIT`,
+  `:LABEL`, calls, and receiver assignments inside `:BEGININLINECODE` never
+  pollute the host script's outline, folding, workspace index, class
+  fields/methods, semantic tokens, hover, completion, definition, references,
+  document highlight, inlay hints, signature help, or `ssl/callGraph`, and
+  requests whose cursor stands inside the body answer empty/null.
+- **Diagnostics lex the body independently as its own inline-code scope**
+  (supporting standalone checks such as `parameters_first` #168,
+  `stray_block_keyword`, and `unclosed_block`) while isolating it from
+  host-script structural rules (`duplicate_procedure`, `unknown_method`,
+  `inherit_position`, `base_requires_inherit`, `branch_target_label`,
+  `undeclared_variable`, and `@ssl-disable` directives).
+- **Rename inspects bodies only through `GetInlineCode` substitution** (editing
+  or refusing when a fetched body names a renamed symbol, feature.rename).
+
 ## D22 — No rule judges from one call site whether a variable is there (2026-11-27, issue #372)
 
 Issue #372 asked for a diagnostic when a procedure reads a script-level

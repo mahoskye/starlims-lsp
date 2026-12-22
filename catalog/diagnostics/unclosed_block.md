@@ -52,7 +52,11 @@ Flags a block opener that is never closed. The tracked pairs are
 `:BEGINCASE`/`:ENDCASE`, `:BEGININLINECODE`/`:ENDINLINECODE`,
 `:TRY`/`:ENDTRY`, `:PROCEDURE`/`:ENDPROC`, `:REGION`/`:ENDREGION`.
 The range covers the opener and the message names the expected terminator
-(`Unclosed ':IF' - expected ':ENDIF'`).
+(`Unclosed ':IF' - expected ':ENDIF'`). For `:REGION` and `:BEGININLINECODE`,
+the closing keyword must be terminated by `;` (with only optional whitespace
+between the keyword and `;`), matching the SSL style guide and
+`feature.formatting` — a bare `:ENDINLINECODE` without `;` is treated as
+body text rather than the block closer.
 
 Two paths emit this code:
 

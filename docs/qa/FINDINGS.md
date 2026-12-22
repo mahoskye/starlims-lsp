@@ -9,6 +9,469 @@ mend is in, with a test and, for something a developer relies on, a break in
 or the command line, *report* comes from a checker's run and has only been
 compared with the code since.
 
+## Round of 2026-12-21, feature-assurance review across all 22 active features
+
+Established the repo-native feature-assurance skill
+(`.agents/skills/starlims-lsp-qa/`, pointed to from `AGENTS.md`), audited all
+22 active LSP/CLI features plus previously unchecked areas (multi-root
+workspaces, `--export-signatures`, pairwise non-default formatting and
+diagnostic settings, all 10 Go fuzzers, hostile inputs, and live JSON-RPC
+stdio sessions), and ran independent fresh-context `qa-evaluator` verification
+passes over the built `./bin/starlims-lsp` binary (`527 of 527` new mutation
+breaks `#1104..#1630` noticed, `1,630` total breaks; independent read-only D24
+sign-off returned **PASS**).
+
+- **Mended, each with a test that fails without the mend and a break (`#1104..#1630`):**
+  - `P1` formatting a keyword-named member on the next line with a glued sign
+    (`:Return+1;`, `:If`, `:While`, `:Case`, `:To`, `:Step`) or spaced postfix
+    `++`/`--` (`:Return ++;`) split the statement and changed runtime meaning
+    (resolved 2026-12-18 open `P1`);
+  - `P1` code-block formatting glued `a + ++b` into `a +++ b` and `! =` into
+    `!=`, and lowercase `.and.`/`.or.`/`.not.` stayed lowercase with
+    `operatorSpacing: false`;
+  - `P1` `:LABEL` formatting mutated dot operators, `Me:` receivers, and
+    built-in function casing inside label names;
+  - `P1` formatting dropped a second leading BOM separated by spaces or a
+    newline across `FormatDocument`, `FormatDocumentRange`, LSP formatting,
+    and CLI `--format`, and retained `\r\n` inside a CRLF multi-BOM prefix;
+    closed multi-BOM (`\ufeff\ufeff`) files also shifted line-0 cross-file
+    rename edits left;
+  - `P1` bare-CR documents ending in an unterminated string were rewritten to
+    LF on format, and multi-line code actions on bare-CR documents emitted LF;
+  - `P1` a `@ssl-disable-nextline foo, *;` mistyped prefix silenced the entire
+    file, and prose comments mentioning `@ssl-disable-next-line` were edited
+    as active suppression directives;
+  - `P1` same-line procedures shared one local/parameter scope across rename,
+    definition, references, completion, semantic tokens, and `unused_variable`;
+    same-line `:BEGININLINECODE` holding `:PROCEDURE` desynced `buildProcSpans`
+    and leaked rename edits across top-level and sibling procedure scopes;
+  - `P1` renaming a procedure mutated `:PROCEDURE` headers inside
+    `:BEGININLINECODE` bodies, renaming a top-level variable leaked into
+    unfetched `:BEGININLINECODE` bodies, and `prepareRename`/`rename` inside
+    `:BEGININLINECODE` were accepted;
+  - `P1` renaming a dotted `:PROCEDURE A.B;` (or `DoProc("A.B")`) partially
+    corrupted the header (`PrepareRename`/`Rename` now refuse cleanly);
+  - `P1` `takesTheBuilder` panicked on byte-slice out-of-bounds with invalid
+    UTF-8, and `forKeywordDue` in the lexer stalled quadratically on malformed
+    `:FOR` input (making `go test -race ./internal/parser` time out; now ~2.7s);
+  - `P1` non-ASCII text before repeated `:PARAMETERS` in a SQL data source
+    corrupted UTF-8, and single-line `:PARAMETERS x; SELECT` offered SQL
+    completion inside its SSL header;
+  - `P2` resolved all three 2026-12-18 open `P2` items: one-line and
+    multi-line `:BEGININLINECODE` bodies are now isolated by position
+    (`InlineBodyAt` / `NonInlineProcedures` / `NonInlineVariables`) across
+    diagnostics, includes, workspace index, class members/fields, outline,
+    folding, call graph, semantic tokens, hover, completion, definition,
+    references, documentHighlight, inlay hints, signature help, receiver
+    inference (`InferReceivers`), and `ownInlineFetches`; lone CR inside
+    `:BEGININLINECODE` is preserved byte-for-byte; and nested bracket defaults
+    holding `;` (`[a [y]; b]`) in SSL data sources now fire
+    `datasource_default_required`;
+  - `P2` unbalanced `:ENDPROC;` or unclosed `:PROCEDURE` inside
+    `:BEGININLINECODE` inside a `:PROCEDURE` popped the enclosing procedure and
+    emitted false block errors; `procedureEnd` also stopped at inline
+    `:ENDPROC;` and `ProcedureNameRange`/`procedureLocation` matched inline
+    same-named `:PROCEDURE` headers;
+  - `P2` same-file dotted `:PROCEDURE A.B;` + `DoProc("A.B")` now resolve
+    consistently in `definition` (including on header), `hover`, `references`,
+    `documentHighlight`, `ssl/callGraph`, and `semanticTokens/full` (full
+    dotted header + dispatch target);
+  - `P2` SQL-mode data sources emitted SSL inlay hints inside SQL bodies and
+    ignored SSL `:PARAMETERS` header defaults; `ssl/syntaxTree`,
+    `ssl/lexicalTokens`, and `ssl/callGraph` accepted malformed `null`/negative
+    params; `o:DoProc(...)` and `o:CreateUdObject(...)` member calls were
+    extracted as script/class call sites; `:PUBLIC` in a class was treated as
+    a class field; renaming a code-block parameter matching a class field or
+    including a 0-byte file falsely refused; cyclic `Base:` resolved back to
+    the calling class; nested dot-folder multi-root workspaces were skipped as
+    hidden; data-source helper procedures polluted workspace-unique script
+    resolution; cross-file dispatch hover ignored unsaved open buffers;
+    endpoint ambient hover broke inside code blocks; and dotted variable names
+    (`a.b[0]`) inside code blocks missed `zero_based_array_index`;
+  - `P2` CLI `--export-signatures` accepted unknown arguments (now exits 2),
+    `--format --ds` misclassified bare-CR SSL data sources with `--` comments
+    as SQL, and multi-file `--format` emitted spurious blank lines after empty
+    files or fused trailing `\r` + `\n` on bare-CR SQL data sources;
+  - `P3` resolved the 2026-12-18 open `P3` `:DEFAULT a, o\n:Default;` item
+    (`readsExpression` now includes `:DEFAULT`); fixed SQL expanded `CASE`
+    indentation & `maxLineLength: 0` inline `CASE`; multi-line region marker
+    duplicate folds & name spans; `selectionRange` adjacent-statement boundary
+    and unquoted string content; non-colon value literals in `ssl/lexicalTokens`;
+    `:INHERIT` snippet missing category prefix; multi-line viewport inlay hints;
+    signature help after multi-line strings and on `o:Email{`; single-quoted
+    `?sVar?` SQL placeholder hover; `includeDeclaration: false` top-level
+    shadowing; cursor-inside-`:BEGININLINECODE` guards; unterminated
+    `:BEGININLINECODE` head recovery; and test harness races/deadlocks in
+    `TestUnknownCalls_FollowADocumentOpenedWithUnsavedText` (Break #370) and
+    `TestDiagnostics_FollowTheWorkspace` (Break #1);
+  - **Catalog & follow-up corrections:** aligned `catalog/features/lexical_tokens.md`
+    A12 (permitting `SemanticFunction` dispatch targets inside `codeBlock`,
+    matching `semantic_tokens.md`) and A14 (ended `:REGION` body ends at
+    `:ENDREGION`, matching `lexical_tree_agree_test.go` and STARLIMS
+    `GetRegion()`); clarified `catalog/features/diagnostics_pipeline.md` A48
+    on bare-CR `Format Selection` LF output; aligned dotted `DoProc("A.B")`
+    cross-file precedence across `references`, `documentHighlight`,
+    `prepareRename`, and `rename`; accepted single-line
+    `/* Endpoint: ...;` markers (`diagnostics_pipeline/A8`); trimmed trailing
+    spaces on BOM-only lines before a second BOM under
+    `trimTrailingWhitespace`; broke multi-column `SELECT TOP` queries before
+    the first column under `sql.style: "expanded"`; and synced live open
+    buffers in `workspaceInputsFor` so turning an unsaved open file into
+    `:CLASS` immediately updates `execfunction_class_target` on open callers
+    (`diagnostics_pipeline/A49`, resolving the 2026-12-18 open item).
+  - **Waiting-decision & D24 simplification pass (`#1231..#1630`):**
+    - Extended `execfunction_missing_quotes` (and `dot_property_access` /
+      `undeclared_variable` exemptions) to adjacent unbound unquoted namespace
+      paths in `RunDS` and `CreateUdObject` (`RunDS(Orders.GetPending)`,
+      `CreateUdObject(Rules.DueRule)`, including digit/underscore segments like
+      `Orders.V2`, `Orders.V2e3`, and `Orders.Sub_1.GetPending`), keeping
+      built-in receivers (`Me`/`Base`/`Request`/`Response`), declared/assigned
+      variables (including assigned-only and digit/underscore dotted variables
+      like `a.b := "Orders.Run"; ExecFunction(a.b);`, `a.v2`, `a.sub_1`,
+      `a.v2.c`, `RunDS(a.b)`, `DoProc(a.b)`, `CreateUdObject(a.b)`, scoping
+      code-block parameters per block across both `checkCodeBlockBodies` and
+      `checkZeroBasedArrayIndex` so `{|a.b| a.b[0]}` / `{|a.v2| a.v2[0]}` still
+      flag `zero_based_array_index` without splitting dotted parameters in
+      `readCodeBlock`/`occurrences.go`/`code_block_context_rules.go` (including
+      `?a.b?`/`?a.v2_3?`/`?a.AND + 1?` SQL placeholders including variable-held
+      SQL, `:REGION` bodies (`readsAsExpression`), and `useInText`
+      `declaredDotted`, top-level `a.v2_3` and 3-segment
+      `a.b.AND`/`a.b.OR`/`a.b.NOT` occurrences, `{|a.AND| a.AND + 1}` and
+      commented headers `{|a.AND /* note; | ...}` under `--strict` and rename,
+      rejecting `TokenUnknown` (`.AND`/`.OR`/`.NOT`/`.T`/`.foo`/`.IF`),
+      dot-glued tails (`o.b.AND + 1`, `o.t.AND c`, `o.p.AND.T.`, `o.b.NIL`,
+      `o.t.NIL`, `o.t.a.b`, `o.t.a.v2_3`, `?o.b.AND + AND?`), and unknown colon
+      keywords (`:FOO`, `:Len`, `:ENDFOR`, `:LABEL1`, `:MyProc`, `:NIL`) in
+      `wordInKeywordOrOperatorToken`/`GetHover`/`dottedIdentifierIn`/`occurrences.go`,
+      fixing endpoint ambient `Request`/`Response` hover on offset 0 (`R`),
+      inside parameterized code-block calls/instantiations (`{|y| Request()}`,
+      `{|y| Request{}}`, `{|y| Response()}`, `{|y| Response{}}` via
+      `CodeBlockPosition.Role`), on locally shadowed or undeclared-reassigned
+      `Request`/`Response` bare hover, member hover, and member completion
+      (including workspace `SettledClass` precedence, D23 `:BEGININLINECODE`
+      isolation and `atStatementStart` LHS guarding in `variableClasses`,
+      `atStatementStart` colon-keyword + dot-glued guards in `buildShapes` so
+      `oOuter:Request := CreateUdObject(...)` and `o.t.oTarget := ...` never
+      poison variables or file-wide `Request`, standalone receiver guards
+      `IsStandaloneReceiver`/`IsStandaloneCompletionReceiver` across
+      `MemberAccessAt`/`contextAwareCompletions`/`SettledClass`/`memberSiteAt`
+      for chained and dot-glued receivers like `oOuter:Request:`/`oOuter:oMail:`/
+      `oOuter:oObj:`/`oOuter:Me:`/`oOuter:Base:`/`o.2Request:`/`o.AND.Request:`
+      (preserving multi-line incomplete `Me:\n\toRule:` completion),
+      `endsReceiverAt`/`typingMemberName` dotted/code-block/glued/dot-number receiver
+      completion suppression (`a.b:`, `a.v2:`, `o.2.Request:`, `{|a| a}:`,
+      `{|a| a}:Su`, `o.2:`, `o.b.:`, `o.t.:`, `o.AND.:`, `o.b.2:`, `o.b.2.:`,
+      `o.b.2.5:`, `o.t.2:`, `o.AND.2:`, `o.v2.3:`, `GetObj().2:`, `a[1].2:`,
+      `{|a| a}.2:`, `Email{}.2:`, `NIL.2:`, `o.b.2e+3:`, `o.2e-1:`,
+      `GetObj().2e+3:`, `o.b.2.e+3:`, `o.b.2e+:`, `o.2e-:`, and `:Su` forms), `IsDotGluedName`
+      call-site guards across `ExtractCallSites`, `ExtractLooseTargets`,
+      `createdClassAt`, `isDispatchTargetMatch`, `dispatchCallee`,
+      `signaturehelp.go` (`Email{` & `calleeBefore`), `inlayhints.go`,
+      `textArgument`, `sqlTextArgument`, `cutCall`, `markChainLiterals` (exact
+      `c.at` literal tracking across all 6 `sqlChain` loops so nested SQL `?...?`
+      strings inside `+` expression operands are never skipped), `inlineFetches`
+      (joined `sqlChain` + `:REGION` `?...?` spans with exact `chainBytePos`
+      entry mapping),
+      `ownInlineFetches` (falling through on member `o:GetInlineCode` calls/reads
+      to clear `registered`), `builtinBuildsText`, `namesInDepth`,
+      `markerInnerBlockParams`, `sqlBlockParamDecls`, `BlockParameter`, &
+      `conflictsWith` (`blockHolders` + `hasDeferredUnkept` for same-procedure
+      and script-level deferred/stored-block capture including cross-procedure
+      `Sender -> Runner`, sibling `Entry`, and top-level orchestrator joins,
+      common-caller joins in `capturesAFreeRead`,
+      `TokenCodeBlock` position origin, `callGraph` & `scriptCalls` coalesced
+      top-level token runs, non-literal `LimsType`/`LCase` with member/dot-glued
+      guards, single-string `ExecUdf`, nested `ExecUdf`/`LimsType`/`LCase`/SQL/
+      `:REGION`/bottom-defined fetched `:BEGININLINECODE` calls and D23
+      `InlineBodyAt` isolation in `scriptCalls`, `scanInlineBody` for plain-SSL
+      fetched inline bodies,
+      SQL/joined-SQL `?...?` dynamic `DoProc` spans, fetched `:BEGININLINECODE`
+      / `:REGION` SQL calls, top-level and procedure-returned SQL/`:REGION`/inline
+      bodies propagated into joined passed-SQL procedures,
+      and `topLevelCaller` joins, fetched `:BEGININLINECODE` plain
+      SSL & SQL (including comment-masked) code-block parameter declarations,
+      nested SQL-in-`ExecUdf`-in-SQL, unspelled concatenated `ExecUdf`, and D23
+      inline isolation), `runsPassedCodeDepth` (joined
+      `sqlChain`, `:REGION`, and non-single-literal `ExecUdf`/`LimsType`/`LCase`
+      including concatenated and parenthesized strings), `markerBuildsName`
+      (variable-held SQL `c.call == ""` dynamic `spanBuildsText`, fetched
+      `:BEGININLINECODE` SQL `?GetByName(sKey)?` spans, and closed
+      `m.built` placeholders with dot-glued call-arg exclusion, plus `:REGION`),
+      `UnboundNames` (fetched `:BEGININLINECODE` SQL `?...?` placeholder reads
+      when `RunsPassedCode` is true and `UnboundPassed` for returned SQL inline
+      templates), `markerMayBuild`, `seenDoes`
+      (`does(filtered) || RunsPassedCode(filtered)`
+      for file-level `:REGION` bodies, top-level SQL strings, caller-passed
+      regions, and top-level code blocks), `runsWhereRun` (`TokenRegionBody`
+      lines for procedure-local `:REGION` unnamed runs), `BuiltTextWords`,
+      `InlineBlocksNaming`, `InlineBlockNames` / `FileSymbols.InlineBlocks`,
+      `InlineBlocksWithUnnamedRuns` (including non-literal
+      `?ExecUdf(sCode)?` inline spans), `InlineBlocksWithBlockParam`,
+      `InlineBlocksBuildingText`, `fetchedInlineMayName`
+      (`BuildsText || RunsPassedCode`
+      with `FetchesInlineAsText`), `readByAFileRun`, `unnamedRunReader`,
+      `passedOut` (including `owner == uri` fetched by peers),
+      `textRunWhereSeen`/`textReaching` (including caller-handed keys when `uri`
+      fetches an external dynamic-lookup inline block), &
+      `variableNameTakenByInclude`
+      (sibling-procedure `filesRunByProcedure(uri, cache, nil)` data flow for
+      returned `UnboundPassed` SQL/code-block templates, `GetByName` keys, and
+      passed-SQL `UnnamedRuns`,
+      `:INCLUDE`d script `UnnamedRuns` & `hasGroupInlineUnnamed` in
+      `unnamedRunReader`/`hasUnnamed`,
+      2- and 3-file
+      cross-file `buildsText && stringsMayName` dynamic lookup chains for both
+      old and new names, plus cross-file `:INCLUDE`/called/3-file/workspace-owner
+      (respecting `ownInlineFetches` vs same-named external overrides)
+      `:BEGININLINECODE` fetches propagating naming, unnamed runs, dynamic
+      lookups, code-block parameter capture, and new-name captures including
+      via `UnnamedRuns`; recursing into `TokenCodeBlock`,
+      `TokenString`, `TokenComment` raw SQL `/* hint */ ?...?` markers, and
+      concatenated names inside fetched `:BEGININLINECODE` bodies while skipping
+      unfetched D23 bodies in `sides()`, `capturesAFreeRead()`, `VariableLines`,
+      `definitionFileSymbols`, `BlockParameter`, `UnboundNames`, `StringNamesOf`,
+      `runsUnspelledCode`, `UnnamedRuns`, `piecesRun`, and `callsForeign`),
+      `spanBuildsTextDepth`, `StringNamesOf`/`StringNames.read` (fetched
+      `:BEGININLINECODE` SSL code words and SQL spans, recursing into nested strings
+      even when outer strings contain `?`, plus SQL `/* ... */` comment-masked
+      marker scanning in `:REGION` bodies, joined SQL literal chains, and at any
+      depth), and multi-line closed strings via `closedStringContent` across
+      `ExtractLooseTargets` (recursive `TokenCodeBlock` joined SQL),
+      `codeStringTargets`, `UnnamedRuns` (broadened to `(:`, `:REGION`,
+      fetched `:BEGININLINECODE` SQL `?oObj:DoWork()?` / `?ExecInternal(...)?`,
+      `IsDotGluedName` guard, joined SQL inside code blocks & `ExecUdf`, and
+      passing `fileTokens` into `piecesRun`), `piecesRun` (`GetInlineCode`
+      bodies, `GetRegion`/`GetInlineCode` RHS propagation, `-=`, and D23
+      `InlineBodyAt` guard), `callsForeign` (deadlock-free `joinedLiteralChain`,
+      `:REGION`, fetched `:BEGININLINECODE` SQL/code including inside
+      `TokenCodeBlock` and nested SQL `?...?` spans via `inlineCodeCallsForeign`,
+      and `IsDotGluedName` guard),
+      `scriptCallsDepth` / `scriptCallsBlockRefs` / `ownInlineFetches`
+      (preserving D23 `InlineBodyAt` and member/dot-glued guards, multi-token
+      `DoProc`/`ExecFunction`/`ExecUdf` targets before `:DECLARE`,
+      `TokenCodeBlock` `fileTokens` lookup for `:REGION` and `:BEGININLINECODE`,
+      top-level `codeBuiltins` passed SQL/code execution, `ownInlineFetches`
+      own-argument clobber guard via `hasClobberBefore` + `literalSQLWithoutCalls`
+      `?oObj:Prop?` property clobbers, and **D24** conservative refusal for any
+      nested `GetInlineCode` inside `ExecUdf`/code-block/SQL/`:REGION`/inline
+      bodies before `:DECLARE`, deleting 336 lines of ad-hoc nested clobber
+      tracking), `StringNames.read` (`-` with trailing-space trim, `+=`, `-=`),
+      `ExtractLooseTargets` & `UnnamedRuns` (`looseTargetsWith` merging inner
+      `heldTargets` without outer shadowing, `foldWith` (`splitConcatOps`) &
+      `heldTargets` supporting SSL `-`, `-=`, and parenthesized `(sTarget) - "Run"`
+      self-concatenation via `selfConcatRHS`, `heldTargets`/`collectGivenInFile`
+      recursing via `eachNestedCodeTokens` into `ExecUdf`/`LimsType`/`LCase`/
+      code-block/SQL/parenthesized-or-`+`/`-`-concatenated-`ExecUdf`/fetched-
+      `:BEGININLINECODE`/`runsUnspelledCode` `:REGION` & string-assigned bodies
+      while skipping D23 unfetched `:BEGININLINECODE` bodies and guarding
+      member/dot-glued `oDict:SetByName`/`oList:AAdd`, `UnnamedRuns` honoring
+      literal and non-literal `AAdd` (including `ArrayNew(0)` + file-given vars
+      via fixpoint `givenInFile`), literal and dynamic `SetByName(sVar, ...)`,
+      unfoldable file-constructed string built-ins (`hasUnfoldedFileBuilt` /
+      `isFileBuiltStringExpr` across `StrTran`, `Left(sFull, 15)`, mixed
+      `IIf`/array literals, and empty/whitespace-trimmed `-` prefixes), and
+      alias chains via `mutatedAliasVars` even when `held(arg)` is non-empty,
+      plus `flatPrefixMatches` multi-segment & basename-degraded prefix matching
+      in `ResolveTargetPrefix`), `syncLiveProcedures`/`SyncLiveProcedures`
+      syncing live unsaved `:INCLUDE` targets and real `NameRange`s from open
+      buffers with synchronous `RevertLive` on unsaved `handleDidClose`,
+      synchronous `IndexFile` on brand-new `handleDidSave` and saved or
+      `diskDirtyOpen` `handleDidClose`, `isProcedureRenameCursor` preventing
+      same-named `:PROCEDURE` (or inline `:PROCEDURE`) from bypassing variable
+      safety checks while preventing caller-side variable checks from blocking
+      dotted dispatch procedure renames, symmetric open-unsaved
+      `UnboundRead|UnboundPublic` guards for both old and new names, D23
+      `NonInlineProcedures` filtering in open-file `overlayResolutions`,
+      `renderResolutionHover`, `fileProceduresOf`, and `procedureNames`, sibling
+      `passedRunWhereSeen` widening across `readByAFileRun`,
+      `nameTakenBySiblingFiles`, `hasUnnamed`,
+      `unnamedProc`, and same-file sibling
+      `textRunWhereSeen`/`fetchesInlineBuildingTextWhereSeen`, `:INCLUDE`r
+      caller traversal via `runThroughIncluders` in `variableSharedByInclude`,
+      `textReaching`, `blocksCross`, and `passerReaching`, `callersReaching` /
+      `runFromElsewhere` / `runThroughIncluders` unsettled `:CLASS` method &
+      `ExecInternal` caller resolution, `stringsMayName` external fetched
+      `:BEGININLINECODE` key resolution (`fetchedInlineMayName`), and 3-file
+      common-caller factory traversal in `passerReaching` and
+      `passedTextReaching` (inspecting all matched builders, external unfetched
+      `:BEGININLINECODE` templates in `passers`, owner strings in
+      `fetchedGroupInlineBuilds`, and falling through from `textReaching` to
+      `passedTextReaching` when `Worker` also has an unrelated `BuildsText`
+      procedure), and `textRunWhereSeen`/`fetchesInlineBuildingTextWhereSeen`
+      across `:INCLUDE`d and called scripts,
+      `runsUnspelledCode` (`LimsType`, SQL/`:REGION` spans, and member/dot-glued/D23
+      guards), `BuiltTextWords`, `textCodeInnerTokens`, and `StringNames.read`
+      (recursing into `TokenCodeBlock` bodies, SQL `?...?` spans, `:REGION`
+      bodies, nested strings/code blocks inside built-text strings, and
+      `textCode` literal strings `ExecUdf`/`LCase`/`LimsType` so
+      `AEval(aCols, {|sCol| GetByName(sCol)})`, `Eval({|| IsDefined(sKey)})`,
+      `Eval({|| "n" + "Total"})`, `Eval({|| SQLExecute("SELECT ?" + sCol + "?")})`,
+      `Eval({|| GetInlineCode(...)})`, single- and multi-line
+      `ExecUdf("GetByName(sKey)")`, `ExecUdf("Eval(fnBlk)")`,
+      `ExecUdf("Eval(" + "fnBlk)")`, `ExecUdf(("Eval(fnBlk)"))`,
+      `ExecUdf("GetInlineCode(...)")`, `ExecUdf("sUrl := 'a?b'; GetByName('n' + 'Total')")`,
+      `sCode := "GetByName('nTotal')"` / `"Eval({|| nTotal})"`,
+      `sCode := "Eval(fnBlk)"; ExecUdf(sCode)`,
+      `SQLExecute("SELECT ?Eval({|nOther| nTotal + nOther}, 1)?")`,
+      `SQLExecute("SELECT ?Eval(" + "fnBlk)?")`,
+      `SQLExecute("SELECT ?GetInlineCode(" + "'Tpl', {'nTotal'})?")`,
+      `sSQL := "SELECT ?" + sCol + "?"`, `sSQL := "SELECT ?GetByName(sKey)?"`,
+      and fetched `:BEGININLINECODE` bodies with `Eval({|| nTotal})` /
+      `GetByName("nTotal")` / `GetByName("n" + "Total")` / SQL comments preserve
+      rename safety while skipping member `:` calls, dot-glued calls, and
+      unfetched D23 `:BEGININLINECODE` bodies/URLs),
+      `checkCreateUdObjectBuiltinClassMisuse`, `checkRunSQLNonDML`,
+      `checkNamedSQLParamsWithWrongFunction`, `forEachUnquotedTargetPath`,
+      `checkBranchTargetLabels`, `checkSQLConcatenationInjection`,
+      `checkDoProcArgsNotArrayLiteral`, `checkBuiltinExcessArguments`, and
+      `semantic_tokens.go` (`o.AND.DoProc`, `o.b.DoProc`, `o.AND.CreateUdObject`,
+      `o.AND.Email{`, `o.AND.Left(`, `o.AND.IsDefined`, `o.AND.RunSQL`,
+      `o.AND.LSelect`, `o.AND.Branch`, `o.AND.ExecFunction`, `o.AND.SQLExecute`),
+      `collectArgIdentifiers`
+      skipped-comma (`{sA,, oSrc}`) and compound-expression plus standalone
+      `DoProc` receiver (`propagateShapesAcrossProcedures`) shape-propagation
+      accuracy, and column-accurate `InferReceivers` / `scopedKey` across
+      same-line procedures), and guarding dot-glued/out-of-scope/parity-shifted
+      dotted receivers, malformed trailing/double-dot chains (`o.b.;`,
+      `o.b.t.;`, `o.b..c;`, `o.v2.;`, `Request.b.;`, `o.b..AND.c`,
+      `Request.b..AND.Response`, `o...AND.c`, `o.AND..NOT.c`, `o.t..AND.*`,
+      `o.f..OR.*`, `o.b.2.5.AND.*`, `o.t.2.5.AND.*`, `o.AND.2.5.AND.*`,
+      `o.2.5.AND.*`, `o.v2.5.AND.*`, `o.b.2e+3.5.AND.*`, `o.b.c.t.d`,
+      `o.b.c.2`, `o.b.c.AND.c`, `o.b.c.AND d`, `o.b.c.OR d`, `o.b.c.NOT d`,
+      `o.AND d`),
+      line/column-adjacent `gluedLogicalOperator` / `dotAfterKeyword`
+      (preserving valid `{|x|.NOT.x}`, `{|x|.NOT.b}`, `{|x|.NOT.Empty(x)}`,
+      `{|x|.NOT.Request}`), `hasGluedLogicalOrBareDotAfter` /
+      `hasUnclosedLogicalOpAfter` (`o.AND.b`, `Request.;`, `o.b.c.AND.c`,
+      `Request.b.c.AND d`), and glued invalid token hovers
+      (`IsDottedOrDotGluedAt`, `hasAdjacentDotNumber`,
+      `isGluedDotBooleanToken`/`isGluedInvalidToken`/`tokenAtGluedInvalid` in
+      `tokenHover`/`GetHover`, `o.t.a`, `GetObj().t.a`, `o.v2.t.a`,
+      `Email{}.t.`, `"abc".t.`, `o.b..t.`, `o .t.NIL`, `NIL.t.`, `NIL.b`,
+      `{|a| a}.t.`, `o .t..b`, `:RETURN.T.`, `:IF.NOT.b`, `o.AND..t.`,
+      `.T..f.`, `Request.t.a`, `Request.f.a`, `Request.2_3`), recognizing digit-continued dot-property,
+      number-glued (`GetObj().t.2_3`, `o.2_3`, `7e2`, `2_3`), and logical
+      segments (`.AND2_3`, `.OR2_3`, `.NOT2_3`, `o.AND2`,
+      `ExecFunction(Cat.AND2)`, `GetObj().v2_3`, `aRows[1].AND2_3`,
+      `o .AND2_3`) via `hasAdjacentIntSuffix`, `dotGluedIdent`, and token
+      adjacency in `dottedNameFromOpt` (`{|a|.b}`),
+      passing `cache.Tokens` into `CodeBlockPosition.SymbolsIn` for
+      `{|a| a.AND + a}` hover scoping, using `tokenCovering` in
+      `GetDocumentHighlights` for multi-line strings inside code blocks, and
+      resolving hover /
+      definition / references (with multi-line and same-line procedure
+      scoping, shadowing, `includeDeclaration: false`, and nil on undeclared
+      `o.prop` typos) / highlights (with `Write` classification on `a.b := 1;`
+      and `a.b++;`) on any segment of dotted `a.b` to `a.b` while refusing
+      `prepareRename`/`rename` cleanly so outer `a`/`b`/`_3`/`AND`/`OR`/`NOT`
+      keep `.NET` `SeverityInfo`, rename/hover/definition, and `--strict`
+      `undeclared_variable`), preserving `:Member` lexing and both
+      statement and code-block formatting on digit-bearing dotted receivers and
+      colon boundaries (`a.v2:ToUpper()`, `a.sub_1:Prop`, `a.v2 : Prop;`,
+      `a.v2\n:Prop;`, `{|a.v2| a.v2:Prop}`, `{|a.v2| a.v2[1]}`,
+      `{|a.v2.c| a.v2.c == 1}`, `a.v2++` / `a.b++` semicolon enforcement,
+      postfix attachment, and binary `+/-` spacing (`a.v2++ + 1`) via
+      `planUnparsed` / `attachesUnary` / `isPostfixIncDecAt`, spaced-colon
+      preservation before `LABEL*`, `:FOR` `:To`/`:Step`, newline keywords
+      including case-insensitive `: LabelX`, orphan colons `{|x| 123: Prop}`,
+      and `{|a.v2| a.v2 : = 1}`, plus `:FOR i := a.v2:Step :TO 5;`),
+      and excluding member assignments like `o:x := 1;` / `o:Orders := 1;`,
+      `.ds` `:PARAMETERS` default expressions including nested commas like
+      `:PARAMETERS a := IIf(.T., 1, OR), b := 1;` in both `namesBoundIn` and
+      `parser.CollectDeclarations`, and `:BEGININLINECODE` declarations per
+      D23) on `dot_property_access` across all four calls, leaving malformed trailing/double dots (`Orders.`, `Orders.GetPending.`,
+      `o.prop.`, `o.A.B.`, `Orders.Sub.GetPending.`, `Orders.Sub1.GetPending.`,
+      `Orders..GetPending`, `Orders.Sub.Mid..GetPending`, `A..B.C`) on
+      `unknown_token` alone, hardening `dot_property_access`,
+      `bare_logical_operator`, `notOperandStart`, `namesBoundIn`,
+      `logicalWordBefore` (including colon-accessed members named `OR`/`AND`/`NOT`
+      such as `o:OR.c`, `o:AND.c`, `o:NOT.c`, `Me:OR.c`, `o.p:NOT.c`, D23
+      `:BEGININLINECODE` isolation, parenthesizing glued `NOT.<expr> <cmp> <rhs>`
+      comparisons like `NOT.n == 1`, `NOT.o.p == 1`, `NOT.a[1] == 1`,
+      `NOT.Today() == 1`, and `NOT.r.s.t.u == 1`, and spacing multi-operator
+      glued binary chains like `b OR.o.p.q.AND.r.AND.c` and
+      `o.p.AND.r.AND.s.AND.c`), `negatedComparisonEnd` (treating `:OR`/`:AND`
+      members and host-declared `OR`/`AND` variables as operands on both LHS and
+      RHS in `NOT o:OR == 1`, `NOT o:x == o:OR`, `NOT OR == 1`, `NOT x == OR`,
+      while stopping at unclosed `.OR`/`.AND` boundaries without wrapping
+      trailing branches inside `.NOT. (...)`), and
+      `dottedNameFrom`/`dottedNameAround` so receiver walk-back never crosses
+      glued logical words (`o.p.OR.x1.q`, `o.p.OR.x .y`) or parity-shifted
+      `.t.`/`.f.` (`b OR.r.s.t.u.v`, `b OR.t.u.v`, `NOT.t.u.v == 1`,
+      `NOT.f.u.v == 1`), postfix/grouped/chained expressions ending in infix
+      `NOT` (`o.p.NOT.c`, `o.p.q.NOT.c`, `NOT.o.p.NOT.c`, `b OR.r.s.t.NOT.c`,
+      `b OR.r.s.NOT.c`, `b OR.o.p.q.AND.r.NOT.c`, `b OR.o.p.q.AND.r.OR.s.NOT.c`,
+      `o.p:q.NOT.c`, `(o.p).NOT.c`, `(o.p + 1).NOT.c`, `f(o.p, 1).NOT.c`,
+      `o.p + 1 .NOT. c`, `o.p[1].NOT.c`, `o.p().NOT.c`, `o.p.q NOT.c`,
+      `o.p NOT c`) and missing-closing-dot logical operators (`o.p.AND c`,
+      `o.p.NOT c`, `o.p.q.AND c`, `o.p.q.r.AND c`, `o.p.AND.r.s.t.OR c`,
+      `b OR.t.OR c`, `b OR.Request.AND.c`) never emit `..`, `:AND`/`:OR`, or
+      binary `.NOT.`, enforcing `feature.code_actions/A13` directly on
+      `dot_property_access`, `bare_logical_operator`, `source.fixAll` (up to
+      512 KB and with `.ds` options wired), and workspace `:CLASS` targets in
+      `ExecFunction(Rules.MyCls)` (withholding the quoting quick fix so
+      `execfunction_class_target` is never introduced while `CreateUdObject`
+      still quotes cleanly), and declared/bound dotted chains (including
+      `.NOT.r.s.OR c`, op-named `o.p.AND + 1`, `:DECLARE o.AND /* note; ;`,
+      `b OR.o.p.AND + 1`, `b OR.o.p.q.AND.c`, and parity-shifted `.t.`/`.f.`
+      chains like `b OR.t.u.v`, `b OR.r.s.t.u`, `b OR.r.s.t.u.v`,
+      `b OR.r.s.t.u.v.AND.c`, and `o.p.AND.r.s.t.OR c`) converge cleanly without
+      Pass-1 or single-quickfix `A13` error increases, plus adding a preferred
+      quoting quick fix covered by `TestCodeActions_EveryFixLeavesNoNewError`
+      (`feature.code_actions/A13`);
+    - Tightened `scientific_notation` matching to strictly `e<digits>` /
+      `e±<digits>` (rejecting glued preceding tokens like `o.v2e3`, `o.v2e+3`,
+      `foo.5e1`, `(1).5e1`, `{|a| a}.5e1`, `x++.5e1`, `Orders.V2e3`, glued
+      trailing tokens like `9E+1AND`, `7e2.5`, `1e5.AND.b`, `1e5.T.`, `7e2(1)`,
+      `7e2"a"`, `7e2{|a| a}`, `7e2{1}`, `7e2!1`, `7e2:=1`, `7e2++`, and broken
+      double-exponents like `9E+1e2`) shared with `unexpected_token` deferral
+      and `undeclared_variable` (so `x := 2e;`, `x := 1e0AND;`, `.5evil`, and
+      `9E+nVar` report `unexpected_token` instead of validating clean or
+      suggesting `1.0e0AND`), added a preferred quick fix guarded against
+      introducing any new `SeverityError` both solo (`7e2 := 1`, `7e2 ! 1`,
+      `7e2 .NOT. .T.`, `:IF 7e2;`, `7e2 .OR. b`, `:IF 7e2 OR b;`, `b OR.5e1`)
+      and combined in `source.fixAll` (`o.a[1e-1]`, `GetArr(o.x)[1e-1]`)
+      covered by `A13`, and removed the stale `#291` Known gap in
+      `catalog/diagnostics/scientific_notation.md`;
+    - Unified `GetSSLDataset` into SQL diagnostics (`constants.NamedAtSQLFunctions`
+      + `IsSQLFunction` + `@name` guidance in `named_sql_param_unsupported`,
+      SQL advisories, and `sql_injection`);
+    - Implemented dynamic `workspace/didChangeWorkspaceFolders` support
+      (advertising `workspace.workspaceFolders`, thread-safe `AddRoot` /
+      `RemoveRoot`, lazy index/watcher init, and nested-root preservation;
+      `feature.cross_file_resolution/A34`);
+    - Included file-to-file edges (`:INCLUDE`, `:INHERIT`) between returned
+      file nodes in document-scoped `ssl/callGraph` while preserving
+      procedure-scoped container metadata (`feature.call_graph/A25`);
+    - Narrowed flat-layout `"Orders.Util."` dispatch completion by parent
+      folder (matching `A33`) and read open buffers live in dispatch
+      completion & script-entry hover (`feature.completion/A9`), eliminating
+      stale disk/buffer double-counting;
+    - Codified all remaining policy calls in `catalog/`: `DECISIONS.md` **D23**
+      (`:BEGININLINECODE` body contract across all features) and **D24**
+      (conservative simplicity boundary for dynamic-scoping rename safety,
+      paired with a hard 3-pass cap and D24 decidability circuit breaker in
+      `.agents/skills/starlims-lsp-qa/SKILL.md`), `:ENDINLINECODE;`
+      semicolon requirement (`unclosed_block.md`, `missing_semicolon.md`),
+      single-file `feature.formatting/A21` scope, read-only basename
+      degradation vs write-safe `A42` (`cross_file_resolution.md`), closing
+      `#255` (`nil_in_operations` stays `warning` per authoritative style
+      guide and D16) and `#48` (`no_default_statements_in_datasource`), and
+      reaffirming D17 (STARLIMS 11/12 & Designer intersection) and D10/D22
+      (`unknown_procedure` silence on includer-defined procedures).
+
+- **Not checked in this round:**
+  - Full 1,630-break run over untouched older breaks in `follow`/`rename`
+    (ran all 527 new breaks `#1104..#1630`, all shifted/touched breaks, plus full task
+    runs for `open`, `stay-current`, `cli`, `structure`, `settings`, `class`,
+    `format`, `fix`, `problems`, `data-source`);
+  - Speed of rename beside `Eval` nested 300 deep (remains open below);
+  - Windows build/execution (`GOOS=windows`) and drive-letter URI handling;
+  - Real VS Code / SSL Studio UI client rendering (verified via live JSON-RPC
+    stdio sessions instead);
+  - Private work corpus and live STARLIMS 11/12 runtime verification (synthetic
+    SSL and public fixtures only).
+
 ## Round of 2026-12-18, the second before the release after v0.35.0
 
 Four checkers on one snapshot, none told what the others looked for: one
@@ -368,29 +831,8 @@ areas around them.
 
 ### Open at the end of the round
 
-Found by the last pass's checker on problems and formatting (C20) and not mended when the round stopped; each was checked against the SSL runner.
+Found by the last pass's checker on problems and formatting (C20) and not mended when the round stopped; each was checked against the SSL runner. (The five correctness findings from this section — glued-sign `:Return+1;` formatting, one-line `:BEGININLINECODE`, lone CR in `:BEGININLINECODE`, nested bracket data-source default `[a [y]; b]`, and `:DEFAULT a, o\n:Default;` — were mended in the 2026-12-21 round above.)
 
-- `P1` formatting changes the result of a keyword-named member after a
-  value when a sign is glued to it: `x := o` then `:Return+1;` gives 22;
-  formatted it becomes `x := o;` and `:RETURN +1;`, which gives 1.
-  `:If`, `:While`, `:Case`, `:To` and `:Step` break the same way. The
-  lexer reads the glued sign as going on from a member, operator spacing
-  adds a space, and the next reading takes `:Return +1` for the keyword.
-- `P2` an inline-code body on the same line as its head or closer
-  (`:BEGININLINECODE I1;:PROCEDURE P;:ENDPROC;:ENDINLINECODE;`) is read
-  as code: a false `duplicate_procedure`, in scripts, classes, data
-  sources and through :INCLUDE, and no `branch_target_label` for a
-  `:LABEL` there, which the runner rejects.
-- `P2` formatting turns a lone CR inside an inline-code body into LF,
-  which changes what GetInlineCode gives; a :REGION body is kept byte
-  for byte.
-- `P2` an SSL data source default that is a nested bracket string
-  holding `;` (`sE := [a [y]; b], nB := 2`) gets no finding, but RunDS
-  fails: the builder ends the string at the first `]`.
-- `P3` a keyword-named member inside a `:DEFAULT` value (`:DEFAULT a, o
-  :Default;`) gets `keyword_uppercase` and `unexpected_token`, and
-  formatting the next-line form cuts the statement: readsExpression does
-  not list `:DEFAULT`.
 - `P3` speed: rename beside Eval nested 300 deep takes about half a
   second to prepare; the reading is still about quadratic in the depth.
 
@@ -444,15 +886,12 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   edit the server unwraps (40); the document version is a parameter
   every caller passes from one map (30); the format and the caret
   requests keep two lex memos (20), and `runsql_non_dml` lexes again
-  what the SQL advisories lexed (20). Two lists of SQL functions
-  disagree on `GetSSLDataset`, so its query is formatted as SQL and no
-  SQL rule reads it; what it takes for parameters decides which rules
-  apply, and that needs a runner check first.
-- **Navigation still finds a script by its name when the named category
-  has none** (cross-file A6, A11, A24): hover on `"Reports.Helpers.Total"`
-  says "defined in `Core.Helpers`". Rename no longer writes on that guess
-  (A42); whether reading should stop guessing too is the maintainer's
-  call.
+  what the SQL advisories lexed (20). (`GetSSLDataset` was unified with SQL
+  diagnostics in the 2026-12-21 decision pass above.)
+- **Navigation read-only basename fallback decided (2026-12-21):**
+  Read-only navigation keeps A6/A11/A24 basename degradation (with hover
+  naming the resolved category/script), while rename writes (A42) and
+  `unknown_procedure` stay strict (`catalog/features/cross_file_resolution.md`).
 
 ### P3
 
@@ -476,10 +915,6 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   by:* server, runner (checker).
 - **A comment inside a statement is moved to the end of its line** by
   formatting. *Seen by:* report.
-- **Workspace folders cannot be added or removed while the server runs;**
-  a folder added is never read, and one removed keeps answering. The
-  catalog is silent; restarting the server is the way round. *Seen by:*
-  server (checker).
 - **After an open file is moved to another category,** a call to its new
   path goes to a like-named script elsewhere until the file is saved or
   closed: the move's Created event is dropped while the file is open.
@@ -512,15 +947,6 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   variable. The runner runs such code. References, highlight and semantic
   tokens tell them apart. *Seen by:* server, runner (checker, fourth
   pass).
-- **Dispatch completion in an open file reads the disk and the buffer
-  together:** a procedure renamed in the buffer and not saved is offered
-  under both names, and the script is labelled with both lists' count.
-  *Seen by:* server (checker, fourth pass).
-- **Formatting lays out a SQL string whose variable another script
-  reads** (through `:INCLUDE` or `ExecFunction`), and that script then
-  gets the new text. A21 checks this file only; widening it to every
-  call out of the file would stop most reflows, so the maintainer
-  decides. *Seen by:* server, runner (checker, sixth pass). `P2`.
 - **The rules that read the expression tree skip a data source's inline
   defaults:** `nFirst := aIds[0]` there gets no `zero_based_array_index`,
   nor `aIds[1.5]`, `DoProc("H", 1)` or `Upper("a", 1, 2, 3)` their
@@ -532,17 +958,11 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   bare `AND`/`OR`/`NOT` until it is mended:** `.T. AND aA[0] == 1` gets
   `zero_based_array_index` only after Fix All. *Seen by:* server, runner
   (checker, eleventh pass). `P3`.
-- **A class typed into a file empty on disk** does not move the other
-  open files' problems until it is saved (pipeline A49); navigation
-  follows it. *Seen by:* server (checker, ninth pass).
 - **Semantic tokens give no token to names inside a code block.** *Seen
   by:* server (checker, ninth pass).
 - **A bracket-string default holding `--` in an SSL data source**
   (`nA := [a--b]`) gets a false `unterminated_string`; `RunDS` returns
   `a--b`. *Seen by:* server, runner (checker, seventh pass).
-- **Dispatch completion after `"Orders.Util."`** offers the procedures of
-  every script named `Util`, where definition settles on the one in
-  `Orders` (completion A9). *Seen by:* server (checker, seventh pass).
 - **A rename less than 10 ms after a watched-file event** for a new
   includer is accepted before the file is read (5 of 6 tries at 0 ms).
   *Seen by:* server (checker, seventh pass).
@@ -551,18 +971,6 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   *Seen by:* server, runner (checker, sixth pass).
 - **`--validate` passes a Latin-1 string** that `--format` refuses as not
   UTF-8. *Seen by:* command line (checker, sixth pass).
-- **`x := 2e;` and `1e0AND`** get no error, or the wrong one
-  (scientific_notation suggests `1.0e0AND`); the runner fails both. The
-  catalog covers `e<digits>`, `e+` and `e-` only. *Seen by:* server,
-  runner (checker, fifth pass).
-- **The dot_property_access fix on a `RunDS` or `CreateUdObject` target**
-  gives `T:Q`, which still fails; quoting runs. The catalog exempts only
-  `ExecFunction`/`DoProc` targets, and `execfunction_missing_quotes` has
-  no fix Fix All applies. *Seen by:* server, runner (checker, fifth
-  pass).
-- **`:ENDINLINECODE` without `;`** is an error to the server; the runner
-  accepts it. A legacy construct; the catalog is silent. *Seen by:*
-  server, runner (checker, fifth pass).
 - **SQL style `expanded`** keeps a subquery in the select list on the
   line of the item before it. *Seen by:* server (checker, fifth pass).
 - **Formatting `x := 1.5` followed by a line `e1;`** adds a `;`, as with
@@ -590,9 +998,6 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   (its `== "NUM" + "ERIC"` mended, thirty-eighth pass); `branch_literal_target` reports
   `Branch(("LABEL SKIP"))`, which jumps. *Seen by:* server, runner
   (checker, fourth pass).
-- **The call graph of one document leaves out the `:INCLUDE` edges between
-  two file nodes it returns.** Whether a file node counts as reached is not
-  clear from the catalog. *Seen by:* server (checker).
 
 ### Requests
 
@@ -1598,10 +2003,12 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   header default in double quotes holding `--` or `/*`, pass the server
   and fail the builder; `Me:Get2` without `()` on a method fails at run
   time and no rule reports it (checker, seventh pass).
-- **The body of `:BEGININLINECODE` is checked as SSL,** and the runner
-  returns it as written text: SQL or prose there gets errors, Suppress
-  writes into it, and a `:PROCEDURE` in it counts as a method. The
-  catalog is silent on what the body is (checker, sixth pass).
+- **The body of `:BEGININLINECODE` is checked as SSL:** decided and
+  codified in `catalog/DECISIONS.md` **D23** (2026-12-21): formatting
+  preserves bytes verbatim, code actions never edit or insert suppression
+  inside the body, host-script symbols/methods/navigation/index/call-graph
+  isolate the body, and diagnostics keep standalone inline-code scope checks
+  (`parameters_first`, `stray_block_keyword`, `unclosed_block`).
 - **`Branch(s)` with a computed `s` jumps in the runner,** where
   `branch_literal_target` says it never does; `a[00]`, `a[-0]` and
   `Upper(s)[0]` fail and get no `zero_based_array_index`, which reads a
@@ -1611,17 +2018,13 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   Completion offers no script after `:INCLUDE` or `:INHERIT`, and no
   variable an included script declares; definition and hover on such a
   variable answer nothing (checker, sixth pass).
-- **The runner accepts what these rules report as errors,** which stand on
-  earlier Designer runs, as `keyword_uppercase` does: `7e2`, `9E+1` and
-  `.5e1` (`scientific_notation`); `:PARAMETERS` or `:INHERIT` after a
-  `:DECLARE` (`parameters_first`, `inherit_position`); `DoProc("H")` in a
-  class method (`doproc_in_class`); `LimsTypeEx(Base)`
-  (`base_standalone`); a `:BEGINCASE` holding only `:OTHERWISE`; `:RESUME`
-  with no `:ERROR`, and an empty `:ERROR` at the end of a procedure; an
-  unnamed or numbered `:BEGININLINECODE`; a `:DEFAULT` after an inline
-  default at the top of an SSL data source (ssl-style-guide#48); and
-  `nÄ` and `1.`, reported as `unknown_token`. Which source is right is
-  open. *Seen by:* runner (checker).
+- **The runner accepts what these rules report as errors** (`keyword_uppercase`,
+  `scientific_notation`, `parameters_first`, `inherit_position`,
+  `doproc_in_class`, `base_standalone`, `:BEGINCASE` with only `:OTHERWISE`,
+  `:RESUME` without `:ERROR`, unnamed `:BEGININLINECODE`, `:DEFAULT` in a
+  data source's own `:PARAMETERS` scope): decided per **D17** (2026-12-21) —
+  these authoritative rules stand on the STARLIMS 11/12 & Designer strict
+  intersection so checked SSL works on both Designer and runtime.
 - **SSL has a `//` comment to the end of the line,** which the server
   does not know: `x := 5; // a note` and a line starting with `//` run in
   the runner (the compiler's lexer), and the server reports
@@ -1630,11 +2033,10 @@ Found by the last pass's checker on problems and formatting (C20) and not mended
   needs the lexer, and the formatter's `;` at a line end must not land in
   such a comment, so it is left for its own change and check. *Seen by:*
   runner, server (third pass).
-- **An included script cannot call a procedure of the script that
-  includes it** in the runner ("Script 'Fmt' was not found"), where
-  `unknown_procedure` leaves such a call alone on the corpus's evidence
-  of one such call. Which is right is open. *Seen by:* runner (checker,
-  third pass).
+- **An included script calling a procedure of its includer:** decided per
+  **D10**/**D22** (2026-12-21) — `unknown_procedure` intentionally stays
+  silent on procedures defined in an including script to avoid false
+  positives on real `:INCLUDE` libraries.
 - **The runner and the catalog differ on `Branch`, `:TRY` and the second
   `:PARAMETERS`:** the runner does not jump for `Branch([LABEL SKIP])`,
   refuses a label text with other spacing (`branch_target_label` folds
@@ -1940,9 +2342,9 @@ The catalog describes each of these, so none is a defect.
   apart). No corpus file has it. Giving the lexer the formatter's reading
   would mend it for every feature. *Seen by:* `--validate`, runner.
 - **`keyword_uppercase` is an error, and the runner accepts `:if`,
-  `:EndIf` and `:Return`.** The rule stands on earlier Designer runs, and
-  the runner disagrees with them; which of the two is right about
-  lower-case keywords is open. *Seen by:* report.
+  `:EndIf` and `:Return`.** Decided per **D17** (2026-12-21): kept as an
+  authoritative rule so checked SSL works in STARLIMS Designer as well as
+  the runtime.
 - **A comment with no `;` that takes a call with it is not reported**
   (`/* send the feed` then `DoProc("Send");`): `comment_runs_into_code`
   reports a swallowed keyword or assignment only, since comments that end

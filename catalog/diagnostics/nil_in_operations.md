@@ -124,8 +124,7 @@ NIL operand can never be intentional working code. The literal-only scope
 keeps the false-positive rate at zero at the cost of missing NIL-bearing
 variables. Introduced in the 2026-03-21 alignment pass (history).
 
-Open question (#255): by the severity-encodes-kind rule, an operand that
-is the NIL literal itself is a guaranteed runtime failure, which argues
-for `error`. The entry stays at `warning` — the style guide record's
-severity — until that is decided, because a severity change is breaking
-for consumers that gate on it.
+Decision (2026-12-21, closing #255): `default_severity` stays `warning`
+to match the authoritative upstream `ssl-style-guide` record and preserve
+`--validate` compatibility under D16; consumers requiring error severity
+can promote `nil_in_operations` via `ssl.diagnostics.rules`.

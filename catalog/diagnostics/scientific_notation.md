@@ -53,6 +53,16 @@ history:
       unexpected_token error — so as a warning the glued form validated as
       `valid: true` for code that cannot compile. Production cost: none
       (0 findings in 6,228 files). Breaking for --validate consumers.
+  - date: 2026-12-21
+    ref: "feature-assurance decision pass"
+    note: >-
+      Exponent matching tightened to strictly `e<digits>` or `e±<digits>`
+      and shared with `unexpected_token` deferral and `undeclared_variable`:
+      bare `2e;` and trailing non-digits like `1e0AND` or `.5evil` no longer
+      emit bogus suggestions or validate clean — they fall through to
+      `unexpected_token`. Added a preferred quick fix in
+      `feature.code_actions`, and removed the stale Known gaps entry for
+      #291.
 issues: ["#47", "#246", "#291"]
 ---
 
@@ -62,19 +72,22 @@ Flags number literals that look like scientific notation but are not valid
 SSL numbers, in three token shapes (SSL requires a digit, a decimal point,
 then the exponent — `7.0e2`, `1.2e-3`). Because the lexer cannot join these
 malformed forms into one number token, they surface as a number token
-immediately followed (no whitespace) by an identifier:
+immediately followed (no whitespace) by an exponent identifier:
 
-- **Missing decimal point**: a number without `.` directly followed by an
-  identifier `e<digits>`, `e+…`, or `e-…` (e.g. `7e2` lexes as `7` + `e2`).
-- **Missing decimal point, split exponent sign**: a number without `.`
-  directly followed by a bare `e`/`E` identifier and then a `+`/`-`
-  operator (e.g. `9E+1` lexes as `9` + `E` + `+` + `1`).
-- **Missing leading digit**: a number starting with `.` directly followed
-  by an `e…` identifier (e.g. `.5e1` lexes as `.5` + `e1`).
+- **Missing decimal point**: an integer token (no `.`) directly followed by
+  an identifier consisting strictly of `e`/`E` plus one or more ASCII digits
+  (e.g. `7e2` lexes as `7` + `e2`).
+- **Missing decimal point, split exponent sign**: an integer token (no `.`)
+  directly followed by a bare `e`/`E` identifier, then `+`/`-`, then integer
+  digits, all adjacent (e.g. `9E+1` lexes as `9` + `E` + `+` + `1`).
+- **Missing leading digit**: a number starting with `.` directly followed by
+  strictly `e<digits>` or bare `e`/`E` + `+`/`-` + integer digits (e.g.
+  `.5e1` lexes as `.5` + `e1`, `.5e-2` as `.5` + `e` + `-` + `2`).
 
 The range covers the number token; severity is error for all three
 shapes, and the message shows the corrected literal, keeping whatever
-exponent sign the author wrote (`9E+1` suggests `9.0E+1`).
+exponent sign the author wrote (`9E+1` suggests `9.0E+1`). A preferred quick
+fix applies the exact replacement (`feature.code_actions`).
 
 It must NOT flag:
 
@@ -82,6 +95,10 @@ It must NOT flag:
   signed forms `9.0E+1` and `1.5e+3` — either exponent sign is valid
   (issue #246), so the lexer folds them into one number token and there
   is nothing glued to report;
+- malformed tokens that are not missing-decimal scientific notation, such as
+  bare `2e;` (no exponent digits), `1e0AND` (trailing non-digits), or
+  `9E+nVar` — `unexpected_token` does not defer those and reports the error
+  directly instead of suggesting invalid SSL like `1.0e0AND`;
 - a number separated from a following identifier by whitespace or an
   operator — adjacency is the signal;
 - ordinary identifiers that merely start with `e`.
@@ -137,6 +154,16 @@ nD := 1.5e+3 * 2;
 :ENDPROC;
 ```
 
+### Does not flag
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE nA, nB;
+nA := 2e;
+nB := 1e0AND;
+:ENDPROC;
+```
+
 ## Rationale
 
 The schema's numbers section (`require_decimal_for_scientific: true`) lists
@@ -153,15 +180,3 @@ explicit `+` exponent sign turned out to be valid (issue #246), contrary
 to the schema clause this entry transcribed, so suggestions keep the sign
 the author wrote: `9E+1` suggests `9.0E+1`. The schema correction is
 ssl-style-guide#73.
-
-## Known gaps
-
-- Severity is proposed to change from warning to error (issue #291). The
-  style-guide grammar defines a number literal as
-  `IntegerPart [DecimalPart [Exponent]]`, so `7e2` is a number followed by
-  a bare identifier, which no statement production accepts. The spaced
-  form `7 e2` is reported as a `diag.unexpected_token` error. The glued
-  form is handed to this rule, so a statement that does not parse is
-  reported as a warning, and `--validate` returns `valid: true` for it.
-  Changing the severity is breaking for CLI consumers, so it is tracked
-  separately rather than made here.
