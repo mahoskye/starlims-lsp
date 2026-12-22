@@ -46,11 +46,12 @@ type IndexedProcedure struct {
 
 // FileSymbols stores the indexed symbols for a single file.
 type FileSymbols struct {
-	URI          string
-	Procedures   []IndexedProcedure
-	IsClass      bool
-	IsDataSource bool
-	ModTime      time.Time
+	URI             string
+	Procedures      []IndexedProcedure
+	IsClass         bool
+	IsDataSource    bool
+	IsSQLDataSource bool
+	ModTime         time.Time
 	// Script identity (spec feature.cross_file_resolution/A1-A3):
 	// ScriptName is the basename minus SSL extension; Category comes from
 	// a canonical export-tree anchor ("" without one); HasLayoutAnchor
@@ -257,6 +258,19 @@ type WorkspaceIndex struct {
 	byCategory   map[string]map[string][]string // category -> script -> URIs
 	byProcName   map[string][]string            // procedure name -> URIs
 	byPublic     map[string][]string            // name declared :PUBLIC -> URIs
+
+	// version increments on every lookup table mutation so per-document
+	// caches (such as server diagnostic cache) invalidate even when a
+	// caller updates the index directly without an onChange hook.
+	version atomic.Int64
+}
+
+// Version returns the monotonic mutation counter of the workspace index.
+func (wi *WorkspaceIndex) Version() int64 {
+	if wi == nil {
+		return 0
+	}
+	return wi.version.Load()
 }
 
 // indexWorkers bounds concurrent file parses.
@@ -835,6 +849,7 @@ func (wi *WorkspaceIndex) indexFile(uri string, gen uint64) error {
 		fs := &FileSymbols{
 			URI:             uri,
 			IsDataSource:    true,
+			IsSQLDataSource: true,
 			ModTime:         info.ModTime(),
 			ScriptName:      scriptName,
 			Category:        category,
@@ -1032,6 +1047,7 @@ func (wi *WorkspaceIndex) addToLookupsLocked(fs *FileSymbols) {
 			wi.byPublic[name] = appendUnique(wi.byPublic[name], fs.URI)
 		}
 	}
+	wi.version.Add(1)
 }
 
 // PublicDeclarers returns the URIs of the files that declare name, in
@@ -1075,6 +1091,7 @@ func (wi *WorkspaceIndex) removeFromLookupsLocked(fs *FileSymbols) {
 			}
 		}
 	}
+	wi.version.Add(1)
 }
 
 func appendUnique(list []string, v string) []string {

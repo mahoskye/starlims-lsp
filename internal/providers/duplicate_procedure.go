@@ -2,7 +2,9 @@ package providers
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 
 	"starlims-lsp/internal/lexer"
 	"starlims-lsp/internal/parser"
@@ -78,11 +80,36 @@ func InlineCodeLines(tokens []lexer.Token) func(line int) bool {
 	}
 }
 
+type keptInlineBody struct {
+	tokens []lexer.Token
+	fn     func(Position) bool
+}
+
+var inlineBodyMemo struct {
+	sync.Mutex
+	kept []keptInlineBody
+}
+
+func neverInline(Position) bool { return false }
+
 // InlineBodyAt reports whether a 0-based position stands in a
 // :BEGININLINECODE body: after the `;` that ends its :BEGININLINECODE head
 // and before its :ENDINLINECODE, including on the same line as the head or
 // closer (`:BEGININLINECODE I1;:PROCEDURE P;:ENDPROC;:ENDINLINECODE;`).
 func InlineBodyAt(tokens []lexer.Token) func(Position) bool {
+	if len(tokens) == 0 {
+		return neverInline
+	}
+	inlineBodyMemo.Lock()
+	for k, kept := range inlineBodyMemo.kept {
+		if len(kept.tokens) == len(tokens) && &kept.tokens[0] == &tokens[0] {
+			inlineBodyMemo.kept[0], inlineBodyMemo.kept[k] = kept, inlineBodyMemo.kept[0]
+			inlineBodyMemo.Unlock()
+			return kept.fn
+		}
+	}
+	inlineBodyMemo.Unlock()
+
 	var spans [][2]Position
 	from := Position{Line: -1}
 	head, sawName := false, false
@@ -106,14 +133,33 @@ func InlineBodyAt(tokens []lexer.Token) func(Position) bool {
 	if from.Line >= 0 {
 		spans = append(spans, [2]Position{from, {Line: 1 << 30}})
 	}
-	return func(p Position) bool {
-		for _, s := range spans {
-			if !positionBefore(p, s[0]) && positionBefore(p, s[1]) {
-				return true
+	var fn func(Position) bool
+	switch {
+	case len(spans) == 0:
+		fn = neverInline
+	case len(spans) <= 8:
+		fn = func(p Position) bool {
+			for _, s := range spans {
+				if !positionBefore(p, s[0]) && positionBefore(p, s[1]) {
+					return true
+				}
 			}
+			return false
 		}
-		return false
+	default:
+		fn = func(p Position) bool {
+			idx := sort.Search(len(spans), func(i int) bool { return positionBefore(p, spans[i][0]) })
+			if idx == 0 {
+				return false
+			}
+			s := spans[idx-1]
+			return !positionBefore(p, s[0]) && positionBefore(p, s[1])
+		}
 	}
+	inlineBodyMemo.Lock()
+	inlineBodyMemo.kept = append([]keptInlineBody{{tokens, fn}}, inlineBodyMemo.kept[:min(len(inlineBodyMemo.kept), 7)]...)
+	inlineBodyMemo.Unlock()
+	return fn
 }
 
 func nonInlineTokens(tokens []lexer.Token) []lexer.Token {

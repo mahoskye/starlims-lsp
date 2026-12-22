@@ -704,6 +704,9 @@ func (s *SSLServer) passedOut(uri, content string, cache *DocumentCache, line, c
 		}
 	}
 	for _, other := range s.filesRunByProcedure(uri, cache, nil) {
+		if s.isSQLDataSource(other) {
+			continue
+		}
 		for _, name := range []string{word, newName} {
 			if name != "" && s.hasVariable(other, name) {
 				return fmt.Errorf("cannot rename: a code block or `?name?` string here reads '%s' and may be passed to %s, which has a variable '%s' that it would read there; rename does not edit that script", word, s.scriptName(other), name)
@@ -732,6 +735,24 @@ func (s *SSLServer) passedOut(uri, content string, cache *DocumentCache, line, c
 		}
 	}
 	return nil
+}
+
+// isSQLDataSource reports whether uri is a SQL-mode data source file: one
+// that executes SQL directly rather than SSL code, so it cannot evaluate a
+// passed SSL code block or `?name?` SQL string in SSL scope.
+func (s *SSLServer) isSQLDataSource(uri string) bool {
+	if !isDataSourceURI(uri) {
+		return false
+	}
+	if content, open := s.documents.GetDocument(uri); open {
+		return providers.IsSQLModeDataSource(content)
+	}
+	if s.workspaceIndex != nil {
+		if fs, ok := s.workspaceIndex.FileSymbolsFor(uri); ok {
+			return fs.IsSQLDataSource
+		}
+	}
+	return false
 }
 
 // hasVariable reports whether the script at uri has a variable named word

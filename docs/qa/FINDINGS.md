@@ -9,6 +9,67 @@ mend is in, with a test and, for something a developer relies on, a break in
 or the command line, *report* comes from a checker's run and has only been
 compared with the code since.
 
+## Round of 2026-12-22, holistic QA, latency/scalability, and dead-weight audit
+
+Ran one bounded holistic verification loop (2 passes, independent read-only
+`qa-evaluator` returned **PASS**) across all three axes: everyday completeness
+under D24, live LSP/CLI latency on 2k/10k/20k-line files and 204-file
+workspaces, and dead-weight/static analysis cleanup (`1,633` total breaks;
+`#1631..#1633` added and 21/21 touched+new breaks 100% noticed; `go vet ./...`
+and `staticcheck ./...` exit `0` with 0 findings).
+
+- **Mended — correctness (`P2`, breaks `#1631..#1633`):**
+  - `P2` `unknown_procedure` (`internal/server/reached_procedures.go`): added
+    the unanchored flat-layout fallback in `scriptLacksProcedure`
+    (`!found && len(parts) == 3`, matching `inNamedCategory` / `A33`), so
+    3-part `ExecFunction("FlatCat.Helpers.Missing", {1})` calls in flat
+    workspaces now report `unknown_procedure` while existing procedures and
+    other folders stay silent;
+  - `P2` `code_actions` (`internal/providers/code_actions.go`): replaced the
+    stale duplicate `inlineBodyAt(tokens)` (which lacked header-recovery on
+    unterminated `:BEGININLINECODE Broken` lines and dropped all subsequent
+    quick fixes and `source.fixAll`) with `InlineBodyAt(tokens)` and deleted
+    the duplicate;
+  - `P2` `rename` (`internal/server/workspace_index.go`,
+    `internal/server/rename_includes.go`): recorded `IsSQLDataSource` on
+    `FileSymbols` and added `(s *SSLServer) isSQLDataSource(uri)` (checking
+    live open buffers first, then index), skipping SQL-mode data sources in
+    `passedOut` so renaming a local variable used in `SQLExecute(sSql)` succeeds
+    when calling `RunDS` on a SQL-mode `.ds` with a same-named `:PARAMETERS`
+    entry (while still conservatively refusing SSL-mode data sources).
+- **Mended — latency & scalability (20.7k-line realistic SSL file, all now ~2.0× linear):**
+  - **Formatting / range formatting / CLI `--format`:** computed
+    `StringNamesOf(tokens)` lazily once in `sqlStringsByUse` (instead of per
+    candidate variable) and deduplicated `endsOf`/`startsOf`/`cuts`, plus
+    memoized `allInlineBlocks` and `inlineFetches` — LSP `formatting` dropped
+    from `>35 s` to **848 ms** (`>41×`), `rangeFormatting` (25L) from `>25 s`
+    to **187 ms** (`>133×`), CLI `--format` from `>45 s` to **894 ms** (`>50×`);
+  - **Local SQL `prepareRename` / `rename`:** eliminated $O(P^3)$ / $O(P^2)$
+    reachability walks in `callGraph()`, `splitsABinding()`, and
+    `capturesAFreeRead()`, switched read-only `lexText` callers to `lexShared`,
+    and shared `providers.LexShared` with `DocumentCache` — 20.7kL
+    `prepareRename_local` / `rename_local` dropped from `>25 s` timeouts to
+    **1.40 s / 2.93 s** (strictly linear `2.09×` from 10.6kL to 20.7kL);
+  - **Document symbols & semantic tokens:** added an 8-entry pointer-keyed memo
+    to `InlineBodyAt`, indexed `spanByProc` in `buildDocumentSymbols`,
+    pre-indexed `localProcs` in `resolvedDispatchSites`, and replaced linear
+    `findProcSpan` with `sort.Search` — `documentSymbol` dropped from `882 ms`
+    to **37.4 ms** (`23.6×`), `semanticTokens/full` from `990 ms` to
+    **110.7 ms** (`8.9×`), and `ssl/callGraph` from `62.8 ms` to **16.9 ms**;
+  - **Cursor-move `codeAction` & `inlayHint`:** cached uncapped diagnostics in
+    `s.cachedDiags` keyed on content, `inputsEpoch`, post-sync
+    `workspaceIndex.Version()`, and diagnostic/endpoint settings, and added
+    early `break` past `endLine` in `findFunctionCallsFiltered` — `codeAction`
+    on unchanged 20.7kL files dropped from `422 ms` to **5.4 ms** (`78×`).
+- **Mended — dead weight & static analysis (`staticcheck ./...` exit `0`, 0 unused funcs):**
+  - Deleted unused `codeBlockHints` (`U1000`), unused exported
+    `VisibleVariables`, stale duplicate `inlineBodyAt`, redundant second
+    `procedureRenameRefused` block in `handler.go`, duplicate branch in
+    `hasGluedLogicalOrBareDotAfter`, and double declaration scan in
+    `isBareLogicalWord`/`logicalWordBefore`; fixed dead `SA4004` loop in
+    `cmd/starlims-lsp/export.go`, `S1003` in `code_actions.go`, and `S1011` in
+    `crossfile.go`.
+
 ## Round of 2026-12-21, feature-assurance review across all 22 active features
 
 Established the repo-native feature-assurance skill

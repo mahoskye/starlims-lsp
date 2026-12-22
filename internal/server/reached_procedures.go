@@ -283,11 +283,7 @@ func (s *SSLServer) scriptLacksProcedure(target string) bool {
 		}
 	}
 	category, script, procedure := strings.Join(parts[:len(parts)-2], "."), parts[len(parts)-2], parts[len(parts)-1]
-	found := false
-	for _, fs := range s.workspaceIndex.ScriptsInCategory(category) {
-		if fs.IsDataSource || !strings.EqualFold(fs.ScriptName, script) {
-			continue
-		}
+	lacksProc := func(fs *FileSymbols) bool {
 		f, ok := s.fileProceduresOf(fs.URI)
 		if !ok || f.isClass || len(f.includes) > 0 {
 			return false
@@ -297,7 +293,28 @@ func (s *SSLServer) scriptLacksProcedure(target string) bool {
 				return false
 			}
 		}
+		return true
+	}
+	found := false
+	for _, fs := range s.workspaceIndex.ScriptsInCategory(category) {
+		if fs.IsDataSource || !strings.EqualFold(fs.ScriptName, script) {
+			continue
+		}
+		if !lacksProc(fs) {
+			return false
+		}
 		found = true
+	}
+	if !found && len(parts) == 3 {
+		for _, fs := range s.workspaceIndex.ScriptsNamed(script) {
+			if fs.IsDataSource || fs.HasLayoutAnchor || !strings.EqualFold(fs.ParentFolder, category) {
+				continue
+			}
+			if !lacksProc(fs) {
+				return false
+			}
+			found = true
+		}
 	}
 	return found
 }

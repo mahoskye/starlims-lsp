@@ -7785,3 +7785,153 @@ func TestDecisionPass_Round46EverydayRenameAndOpenInlineIsolation(t *testing.T) 
 		}
 	}
 }
+
+func TestHolisticQA_FlatUnknownProcSQLDSRenameAndDiagCache(t *testing.T) {
+	// C1: 3-part ExecFunction("FlatCat.Helpers.Missing", {1}) in a flat
+	// (non-canonical, unanchored) workspace must report unknown_procedure,
+	// while existing procedures and scripts in other folders stay silent.
+	{
+		dir := t.TempDir()
+		flatCatDir := filepath.Join(dir, "FlatCat")
+		otherCatDir := filepath.Join(dir, "OtherCat")
+		if err := os.MkdirAll(flatCatDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(otherCatDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		helpersPath := filepath.Join(flatCatDir, "Helpers.ssl")
+		callerPath := filepath.Join(flatCatDir, "Caller.ssl")
+		helpersSrc := ":PROCEDURE Present;\n\t:PARAMETERS nX;\n\t:RETURN nX;\n:ENDPROC;\n"
+		callerSrc := ":PROCEDURE Run;\n\tExecFunction(\"FlatCat.Helpers.Missing\", {1});\n\tExecFunction(\"FlatCat.Helpers.Present\", {1});\n\tExecFunction(\"OtherCat.Helpers.Missing\", {1});\n:ENDPROC;\n"
+		if err := os.WriteFile(helpersPath, []byte(helpersSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(callerPath, []byte(callerSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := NewSSLServer()
+		wi := NewWorkspaceIndex([]string{pathToURI(dir)})
+		if err := wi.IndexFile(pathToURI(helpersPath)); err != nil {
+			t.Fatal(err)
+		}
+		if err := wi.IndexFile(pathToURI(callerPath)); err != nil {
+			t.Fatal(err)
+		}
+		s.workspaceIndex = wi
+		callerURI := canonicalURI(pathToURI(callerPath))
+		openDocument(s, callerURI, callerSrc)
+		_, _, diags, _, ok := s.computeDiagnostics(callerURI)
+		if !ok {
+			t.Fatal("computeDiagnostics failed")
+		}
+		var unknownLines []int
+		for _, d := range diags {
+			if d.Code == "unknown_procedure" {
+				unknownLines = append(unknownLines, d.Range.Start.Line)
+			}
+		}
+		if len(unknownLines) != 1 || unknownLines[0] != 1 {
+			t.Errorf("C1 flat unknown_procedure lines = %v, want [1] (all diags: %+v)", unknownLines, diags)
+		}
+
+		// S4: verify diagnostic cache invalidation when workspace index or settings change.
+		if err := os.WriteFile(helpersPath, []byte(helpersSrc+":PROCEDURE Missing;\n\t:PARAMETERS nX;\n\t:RETURN nX;\n:ENDPROC;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := wi.IndexFile(pathToURI(helpersPath)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, diagsAfterIndex, _, _ := s.computeDiagnostics(callerURI)
+		for _, d := range diagsAfterIndex {
+			if d.Code == "unknown_procedure" {
+				t.Errorf("S4 diag cache failed to invalidate after workspaceIndex.IndexFile: %+v", d)
+			}
+		}
+		s.settings.Diagnostics.RuleOverrides = map[string]string{"keyword_uppercase": "off"}
+		_, _, _, _, _ = s.computeDiagnostics(callerURI)
+	}
+
+	// C3: renaming a local variable used in `SQLExecute(sSql)` with `?sStatus?`
+	// must succeed when the script calls `RunDS` on a SQL-mode data source whose
+	// `:PARAMETERS` happens to declare `sStatus`, while still refusing for an
+	// SSL-mode data source that declares `sStatus`.
+	{
+		dir := t.TempDir()
+		dsDir := filepath.Join(dir, "Data Sources", "Orders")
+		scDir := filepath.Join(dir, "Server Scripts", "Orders")
+		if err := os.MkdirAll(dsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(scDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sqlDSPath := filepath.Join(dsDir, "GetPending.ds")
+		sslDSPath := filepath.Join(dsDir, "RunDynamic.ds")
+		callerSQLPath := filepath.Join(scDir, "CallerSQL.ssl")
+		callerSSLPath := filepath.Join(scDir, "CallerSSL.ssl")
+
+		sqlDSSrc := ":PARAMETERS sStatus;\nSELECT ORDER_ID FROM ORDERS WHERE STATUS = ?sStatus?\n"
+		sslDSSrc := ":PARAMETERS sStatus;\n:DECLARE aRows;\naRows := {};\n:RETURN aRows;\n"
+		callerSQLSrc := ":PROCEDURE Run;\n\t:DECLARE sStatus, sSql, aRows;\n\tsStatus := \"OPEN\";\n\tsSql := \"SELECT * FROM ORDERS WHERE STATUS = ?sStatus?\";\n\taRows := SQLExecute(sSql);\n\tRunDS(\"Orders.GetPending\", {sStatus});\n\t:RETURN aRows;\n:ENDPROC;\n"
+		callerSSLSrc := ":PROCEDURE Run;\n\t:DECLARE sStatus, sSql, aRows;\n\tsStatus := \"OPEN\";\n\tsSql := \"SELECT * FROM ORDERS WHERE STATUS = ?sStatus?\";\n\taRows := SQLExecute(sSql);\n\tRunDS(\"Orders.RunDynamic\", {sStatus});\n\t:RETURN aRows;\n:ENDPROC;\n"
+		for p, src := range map[string]string{
+			sqlDSPath:     sqlDSSrc,
+			sslDSPath:     sslDSSrc,
+			callerSQLPath: callerSQLSrc,
+			callerSSLPath: callerSSLSrc,
+		} {
+			if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		s := NewSSLServer()
+		wi := NewWorkspaceIndex([]string{pathToURI(dir)})
+		for _, p := range []string{sqlDSPath, sslDSPath, callerSQLPath, callerSSLPath} {
+			if err := wi.IndexFile(pathToURI(p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.workspaceIndex = wi
+
+		callerSQLURI := canonicalURI(pathToURI(callerSQLPath))
+		openDocument(s, callerSQLURI, callerSQLSrc)
+		edit, err := s.handleRename(nopContext, &protocol.RenameParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: protocol.DocumentUri(callerSQLURI)},
+				Position:     protocol.Position{Line: 2, Character: 3},
+			},
+			NewName: "sOrderStatus",
+		})
+		if err != nil || edit == nil || len(edit.Changes[protocol.DocumentUri(callerSQLURI)]) != 4 {
+			t.Errorf("C3 SQL-mode DS rename should succeed with 4 edits, got (%+v, %v)", edit, err)
+		}
+
+		// Also verify when the SQL-mode DS is open in the editor.
+		openDocument(s, canonicalURI(pathToURI(sqlDSPath)), sqlDSSrc)
+		editOpen, errOpen := s.handleRename(nopContext, &protocol.RenameParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: protocol.DocumentUri(callerSQLURI)},
+				Position:     protocol.Position{Line: 2, Character: 3},
+			},
+			NewName: "sOrderStatus",
+		})
+		if errOpen != nil || editOpen == nil || len(editOpen.Changes[protocol.DocumentUri(callerSQLURI)]) != 4 {
+			t.Errorf("C3 open SQL-mode DS rename should succeed with 4 edits, got (%+v, %v)", editOpen, errOpen)
+		}
+
+		// Control: SSL-mode DS still refuses conservatively.
+		callerSSLURI := canonicalURI(pathToURI(callerSSLPath))
+		openDocument(s, callerSSLURI, callerSSLSrc)
+		if editSSL, errSSL := s.handleRename(nopContext, &protocol.RenameParams{
+			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: protocol.DocumentUri(callerSSLURI)},
+				Position:     protocol.Position{Line: 2, Character: 3},
+			},
+			NewName: "sOrderStatus",
+		}); errSSL == nil || editSSL != nil {
+			t.Errorf("C3 SSL-mode DS control should refuse rename, got (%+v, %v)", editSSL, errSSL)
+		}
+	}
+}

@@ -137,7 +137,7 @@ func GetCodeActions(
 	})
 
 	blocks := codeBlockSpans(tokens)
-	inline := inlineBodyAt(tokens)
+	inline := InlineBodyAt(tokens)
 	var actions []CodeAction
 	type fixAllCandidate struct {
 		diag  Diagnostic
@@ -1180,7 +1180,7 @@ func buildQuoteNamespacePathFix(d Diagnostic, lines []string, tokens []lexer.Tok
 		return CodeAction{}, false
 	}
 	raw := string(lineRunes[d.Range.Start.Character:d.Range.End.Character])
-	if strings.IndexAny(raw, " \t\r\n\"'[]") >= 0 || strings.HasPrefix(raw, ".") || strings.HasSuffix(raw, ".") || strings.Contains(raw, "..") {
+	if strings.ContainsAny(raw, " \t\r\n\"'[]") || strings.HasPrefix(raw, ".") || strings.HasSuffix(raw, ".") || strings.Contains(raw, "..") {
 		return CodeAction{}, false
 	}
 	bound := boundNamesMap(tokens)
@@ -2117,24 +2117,32 @@ func isNegatedComparisonStopOp(tokens []lexer.Token, i int) bool {
 	if declaredDottedEndingAt(tokens, i) {
 		return false
 	}
-	inline := InlineBodyAt(tokens)
-	for _, d := range parser.CollectDeclarations(tokens) {
-		for _, v := range d.Names {
-			if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
-				continue
-			}
-			if strings.EqualFold(v.Name, upper) {
-				return false
-			}
-		}
+	if hasHostDeclaration(tokens, upper) {
+		return false
 	}
 	if bareLogicalOperatorPosition(tokens, i) || isUnclosedLogicalOpAt(tokens, i) {
 		return true
 	}
 	if i+1 < len(tokens) && tokens[i].Offset+tokens[i].RuneLen() == tokens[i+1].Offset &&
 		((tokens[i+1].Type == lexer.TokenUnknown && strings.HasPrefix(tokens[i+1].Text, ".")) || isParityShiftedDotKeyword(tokens, i+1)) {
-		_, ok := logicalWordBefore(tokens, i+1)
-		return ok
+		return true
+	}
+	return false
+}
+
+// hasHostDeclaration reports whether any host-code declaration in tokens
+// (excluding :BEGININLINECODE bodies per D23) names target case-insensitively.
+func hasHostDeclaration(tokens []lexer.Token, target string) bool {
+	inline := InlineBodyAt(tokens)
+	for _, d := range parser.CollectDeclarations(tokens) {
+		for _, v := range d.Names {
+			if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
+				continue
+			}
+			if strings.EqualFold(v.Name, target) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -2159,47 +2167,8 @@ func logicalWordBefore(tokens []lexer.Token, i int) (string, bool) {
 	if op != "NOT" && op != "AND" && op != "OR" {
 		return "", false
 	}
-	inline := InlineBodyAt(tokens)
-	for _, d := range parser.CollectDeclarations(tokens) {
-		for _, v := range d.Names {
-			if inline(Position{Line: v.Line - 1, Character: v.Column - 1}) {
-				continue
-			}
-			if strings.EqualFold(v.Name, op) {
-				return "", false
-			}
-		}
+	if hasHostDeclaration(tokens, op) {
+		return "", false
 	}
 	return op, true
-}
-
-// inlineBodyAt reports whether a position stands in an inline-code body:
-// after the `;` that ends its :BEGININLINECODE head and before its
-// :ENDINLINECODE, on their lines too (`:BEGININLINECODE Q; SELECT …`).
-func inlineBodyAt(tokens []lexer.Token) func(Position) bool {
-	var spans [][2]Position
-	from := Position{Line: -1}
-	head := false
-	for _, t := range tokens {
-		switch {
-		case t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":BEGININLINECODE") && from.Line < 0:
-			head = true
-		case head && t.Text == ";" && t.Type == lexer.TokenPunctuation:
-			head, from = false, tokenEnd(t)
-		case !head && from.Line >= 0 && t.Type == lexer.TokenKeyword && strings.EqualFold(t.Text, ":ENDINLINECODE"):
-			spans = append(spans, [2]Position{from, tokenToRange(t).Start})
-			from = Position{Line: -1}
-		}
-	}
-	if from.Line >= 0 {
-		spans = append(spans, [2]Position{from, {Line: 1 << 30}})
-	}
-	return func(p Position) bool {
-		for _, s := range spans {
-			if !positionBefore(p, s[0]) && positionBefore(p, s[1]) {
-				return true
-			}
-		}
-		return false
-	}
 }

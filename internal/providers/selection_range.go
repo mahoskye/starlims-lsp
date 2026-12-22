@@ -27,7 +27,7 @@ func GetSelectionRanges(
 		return []SelectionRange{}
 	}
 	if tokens == nil {
-		tokens = lexText(text)
+		tokens = lexShared(text)
 	}
 	if ast == nil {
 		ast = parser.NewParser(tokens).Parse()

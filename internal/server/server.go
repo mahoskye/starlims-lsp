@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -175,6 +176,10 @@ type SSLServer struct {
 	checkedEpoch map[string]int64
 	// published holds, per open document, the findings sent last.
 	published map[string]publishedSet
+	// cachedDiags caches uncapped diagnostics per open document keyed by
+	// content, workspace/index state, and active diagnostic settings so
+	// repeated codeAction requests on cursor moves avoid recomputation.
+	cachedDiags map[string]cachedDiagSet
 	// sharedFacts holds, per open document changed since it was opened,
 	// what other documents' problems read from it (sharedFactsOf).
 	sharedFacts map[string]string
@@ -233,6 +238,7 @@ func NewSSLServer() *SSLServer {
 		checkedEpoch:    make(map[string]int64),
 		sharedFacts:     make(map[string]string),
 		published:       make(map[string]publishedSet),
+		cachedDiags:     make(map[string]cachedDiagSet),
 	}
 
 	s.handler = protocol.Handler{
@@ -546,6 +552,7 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	delete(s.checkedEpoch, uri)
 	delete(s.sharedFacts, uri)
 	delete(s.published, uri)
+	delete(s.cachedDiags, uri)
 	s.inputsEpoch.Add(1)
 
 	// The server owns a document's diagnostics: the editor keeps showing
@@ -921,8 +928,50 @@ func (s *SSLServer) computeDiagnostics(uri string) (content string, cache *Docum
 
 	version := s.documentVersion[uri]
 	cache = s.documents.ParseDocument(uri, version)
+	s.syncLiveProcedures()
+	epoch := s.inputsEpoch.Load()
+	idxVer := s.workspaceIndex.Version()
+	if cached, hit := s.cachedDiags[uri]; hit && s.diagCacheMatches(cached, content, epoch, idxVer) {
+		return content, cache, cached.diagnostics, isDataSourceURI(uri), true
+	}
 	diagnostics = s.diagnosticsWith(uri, content, cache, s.workspaceInputsFor(uri, cache.Tokens))
+	s.storeCachedDiags(uri, content, epoch, s.workspaceIndex.Version(), diagnostics)
 	return content, cache, diagnostics, isDataSourceURI(uri), true
+}
+
+type cachedDiagSet struct {
+	content          string
+	inputsEpoch      int64
+	indexVersion     int64
+	diagOpts         providers.DiagnosticOptions
+	endpointPatterns []string
+	diagnostics      []providers.Diagnostic
+}
+
+func (s *SSLServer) diagCacheMatches(c cachedDiagSet, content string, epoch, idxVer int64) bool {
+	return c.content == content &&
+		c.inputsEpoch == epoch &&
+		c.indexVersion == idxVer &&
+		slices.Equal(c.endpointPatterns, s.settings.EndpointPatterns) &&
+		reflect.DeepEqual(c.diagOpts, s.settings.Diagnostics)
+}
+
+func (s *SSLServer) storeCachedDiags(uri, content string, epoch, idxVer int64, diagnostics []providers.Diagnostic) {
+	if s.cachedDiags == nil {
+		s.cachedDiags = make(map[string]cachedDiagSet)
+	}
+	opts := s.settings.Diagnostics
+	opts.HungarianPrefixes = slices.Clone(opts.HungarianPrefixes)
+	opts.GlobalVariables = slices.Clone(opts.GlobalVariables)
+	opts.RuleOverrides = maps.Clone(opts.RuleOverrides)
+	s.cachedDiags[uri] = cachedDiagSet{
+		content:          content,
+		inputsEpoch:      epoch,
+		indexVersion:     idxVer,
+		diagOpts:         opts,
+		endpointPatterns: slices.Clone(s.settings.EndpointPatterns),
+		diagnostics:      diagnostics,
+	}
 }
 
 // diagnosticsWith evaluates diagnostics for a parsed document against the
@@ -972,11 +1021,13 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 	epoch := s.inputsEpoch.Load()
 	inputs := s.workspaceInputsFor(uri, cache.Tokens)
+	idxVer := s.workspaceIndex.Version()
 	s.checkedInputs[uri] = inputs
 	s.checkedEpoch[uri] = epoch
 	diagnostics := s.diagnosticsWith(uri, content, cache, inputs)
+	s.storeCachedDiags(uri, content, epoch, idxVer, diagnostics)
 
-	diagnostics = capDiagnostics(diagnostics, s.settings.MaxNumberOfProblems)
+	diagnostics = capDiagnostics(slices.Clone(diagnostics), s.settings.MaxNumberOfProblems)
 
 	// Convert to protocol diagnostics, ranges in UTF-16 units (issue #307).
 	m := s.mapperFor(uri, content)

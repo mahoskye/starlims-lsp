@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 
 	"starlims-lsp/internal/constants"
@@ -80,9 +81,8 @@ type ExportedData struct {
 
 // exportSignaturesMain handles the --export-signatures CLI mode.
 func exportSignaturesMain(args []string, stdout, stderr io.Writer) int {
-	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			fmt.Fprint(stdout, `starlims-lsp --export-signatures - Export SSL built-in signatures as JSON
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		fmt.Fprint(stdout, `starlims-lsp --export-signatures - Export SSL built-in signatures as JSON
 
 Usage:
   starlims-lsp --export-signatures
@@ -90,9 +90,10 @@ Usage:
 Exports built-in SSL function signatures, classes, operators, and keywords
 as a formatted JSON object on stdout. Takes no additional flags or arguments.
 `)
-			return exitOK
-		}
-		fmt.Fprintf(stderr, "Error: unexpected argument %q for --export-signatures\nRun 'starlims-lsp --export-signatures --help' for usage.\n", arg)
+		return exitOK
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "Error: unexpected argument %q for --export-signatures\nRun 'starlims-lsp --export-signatures --help' for usage.\n", args[0])
 		return exitUsage
 	}
 

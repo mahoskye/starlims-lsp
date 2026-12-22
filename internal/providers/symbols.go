@@ -138,16 +138,14 @@ func buildDocumentSymbols(tokens []lexer.Token, ast *parser.Node, p *parser.Pars
 	})
 
 	// Build procedure symbols
+	spanByProc := make(map[*parser.ProcedureInfo]*procSpan, len(spans))
+	for j := range spans {
+		spanByProc[spans[j].proc] = &spans[j]
+	}
 	procSymbols := make([]DocumentSymbol, 0, len(procedures))
 	for i := range procedures {
 		proc := procedures[i]
-		var span *procSpan
-		for j := range spans {
-			if spans[j].proc == &procedures[i] {
-				span = &spans[j]
-				break
-			}
-		}
+		span := spanByProc[&procedures[i]]
 		startChar := 0
 		if span != nil && procsOnLine[proc.StartLine] > 1 {
 			startChar = span.startCol - 1

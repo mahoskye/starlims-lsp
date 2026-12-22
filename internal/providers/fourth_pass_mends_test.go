@@ -1171,6 +1171,13 @@ func TestRename_ABlockKeptAndRunElsewhere(t *testing.T) {
 		if got := renamed(t, text[:i]+"|@"+text[i:], "nCap"); got != "" {
 			t.Errorf("%s: %q, want a refusal", keep, got)
 		}
+		// Library script with no top-level callers: Setup and Run are only
+		// linked by the stored block in fn.
+		lib := ":DECLARE fn, aFns, sSql;\naFns := {};\n:PROCEDURE Setup;\n" + keep + "\n:ENDPROC;\n:PROCEDURE Run;\n:DECLARE nLimit;\nnLimit := 3;\n:RETURN Eval(fn, 0);\n:ENDPROC;\n"
+		j := strings.Index(lib, "nLimit;")
+		if got := renamed(t, lib[:j]+"|@"+lib[j:], "nCap"); got != "" {
+			t.Errorf("library %s: %q, want a refusal", keep, got)
+		}
 	}
 }
 
@@ -2120,6 +2127,11 @@ func TestRename_NotToTheNameOfABlockPassedDown(t *testing.T) {
 	text := ":DECLARE c;\nc := 29;\n:RETURN DoProc(\"Sx\", {});\n:PROCEDURE Mk;\n:DECLARE c;\nc := 3;\n:RETURN {|z| c + z};\n:ENDPROC;\n:PROCEDURE Sx;\n:DECLARE d, b;\nd := 2000;\nb := DoProc(\"Mk\", {});\n:RETURN Eval(b, 1);\n:ENDPROC;\n"
 	if renameAt(text, 11, 1, "c") != nil {
 		t.Error("a block returned up: Sx's d renamed to c")
+	}
+	// Library script with no top-level caller of Sx: only abovePassed[Sx] joins Mk and Sx.
+	libText := ":PROCEDURE Mk;\n:DECLARE c;\nc := 3;\n:RETURN {|z| c + z};\n:ENDPROC;\n:PROCEDURE Sx;\n:DECLARE d, b;\nd := 2000;\nb := DoProc(\"Mk\", {});\n:RETURN Eval(b, 1);\n:ENDPROC;\n"
+	if renameAt(libText, 8, 1, "c") != nil {
+		t.Error("a block returned up (library): Sx's d renamed to c")
 	}
 }
 

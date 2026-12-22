@@ -614,9 +614,7 @@ func ExtractLooseTargets(tokens []lexer.Token) []LooseTarget {
 					out = append(out, LooseTarget{Kind: c.Kind, Name: c.Raw, IsDoProc: c.IsDoProc, Line: c.Range.Start.Line, Anywhere: true})
 				}
 			}
-			for _, l := range looseTargetsWith(tokens, body, true) {
-				out = append(out, l)
-			}
+			out = append(out, looseTargetsWith(tokens, body, true)...)
 		}
 	}
 	eachCodeText(tokens, func(t lexer.Token) {

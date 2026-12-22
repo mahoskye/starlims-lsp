@@ -18,7 +18,7 @@ type Hover struct {
 
 // GetHover returns hover information for a word at a position.
 func GetHover(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) *Hover {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if dp := dottedProcedureAt(tokens, line, column, procedures); dp != nil {
 		return &Hover{Contents: renderProcedureHover(*dp)}
 	}
@@ -615,7 +615,7 @@ func tokenAtGluedInvalid(tokens []lexer.Token, line, column int) bool {
 
 // tokenHover answers for the literal or operator token at the cursor.
 func tokenHover(text string, line, column int) *Hover {
-	tokens, _ := tokensAround(lexText(text), line, column)
+	tokens, _ := tokensAround(lexShared(text), line, column)
 	i := tokenIndexAtPosition(tokens, line, column)
 	if i < 0 || dotGluedIdent(tokens, i) {
 		return nil
@@ -1281,7 +1281,7 @@ func RenderDataSourceHover(display string, entryParams []string, extra int) stri
 // identifierAt reports whether an identifier token covers the 1-based
 // line and column, or ends right before it.
 func identifierAt(text string, line, column int) bool {
-	return identifierIn(lexText(text), line, column)
+	return identifierIn(lexShared(text), line, column)
 }
 
 // identifierIn is identifierAt over tokens, looking into a code block.

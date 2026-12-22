@@ -284,8 +284,7 @@ func parseContent(uri string, version int, content string) (cache *DocumentCache
 		}
 	}()
 
-	lex := lexer.NewLexer(content)
-	tokens = lex.Tokenize()
+	tokens = providers.LexShared(content)
 	p := parser.NewParser(tokens)
 	ast := p.Parse()
 

@@ -1798,6 +1798,18 @@ func StringNamesOf(tokens []lexer.Token) StringNames {
 			}
 		}
 	}
+	if len(n.endsOf) > 1 {
+		slices.Sort(n.endsOf)
+		n.endsOf = slices.Compact(n.endsOf)
+	}
+	if len(n.startsOf) > 1 {
+		slices.Sort(n.startsOf)
+		n.startsOf = slices.Compact(n.startsOf)
+	}
+	if len(n.cuts) > 1 {
+		slices.Sort(n.cuts)
+		n.cuts = slices.Compact(n.cuts)
+	}
 	return n
 }
 

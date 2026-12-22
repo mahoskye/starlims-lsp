@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8286,4 +8287,112 @@ func TestDecisionPass_Round45D24SimplificationAndFinalFixes(t *testing.T) {
 			t.Errorf("%s: RenameUnboundReads top = %v, want %v", tc.name, top, tc.want)
 		}
 	}
+}
+
+func TestHolisticQA_UnterminatedInlineCodeActionsAndLargeFileScaling(t *testing.T) {
+	// C2: an unterminated `:BEGININLINECODE Broken` header (missing `;`) must
+	// recover instead of swallowing the rest of the file and dropping quick
+	// fixes and source.fixAll.
+	src := ":BEGININLINECODE Broken\n:PROCEDURE Run;\n\t:DECLARE bFlag;\n\tbFlag := .T.;\n\t:if bFlag AND .T.;\n\t\t:RETURN 1;\n\t:endif;\n:ENDPROC;\n"
+	tokens := lexer.NewLexer(src).Tokenize()
+	p := parser.NewParser(tokens)
+	ast := p.Parse()
+	procs := p.ExtractProcedures(ast)
+	diags := GetDiagnosticsFromTokens(tokens, ast, DefaultDiagnosticOptions())
+
+	var quickCount, fixAllCount int
+	actions := GetCodeActions(src, tokens, ast, procs, diags, Range{
+		Start: Position{Line: 4, Character: 0},
+		End:   Position{Line: 4, Character: 20},
+	}, CodeActionContext{}, false)
+	for _, a := range actions {
+		switch a.Kind {
+		case CodeActionKindQuickFix:
+			if strings.Contains(a.Title, ":IF") || strings.Contains(a.Title, ".AND.") {
+				quickCount++
+			}
+		case CodeActionKindSourceFixAll:
+			if len(a.Edits) >= 2 {
+				fixAllCount++
+			}
+		}
+	}
+	if quickCount < 2 {
+		t.Errorf("C2: expected quick fixes for :if and AND after unterminated :BEGININLINECODE header, got %d (%+v)", quickCount, actions)
+	}
+	if fixAllCount == 0 {
+		t.Errorf("C2: expected source.fixAll edits after unterminated :BEGININLINECODE header, got %+v", actions)
+	}
+
+	// S1-S3: realistic multi-procedure SSL file with SQL queries and `?sStatus?`
+	// in every procedure must format, rename locals, and build symbols/tokens
+	// accurately without quadratic blowup.
+	var sb strings.Builder
+	const numProcs = 120
+	for i := 0; i < numProcs; i++ {
+		fmt.Fprintf(&sb, ":PROCEDURE OrderWorker%d;\n", i)
+		sb.WriteString("\t:PARAMETERS sOrderId;\n")
+		sb.WriteString("\t:DECLARE sStatus, sSql, aRows;\n")
+		sb.WriteString("\tsStatus := \"OPEN\";\n")
+		sb.WriteString("\tsSql := \"select id, status from orders where status = ?sStatus? and order_id = ?sOrderId?\";\n")
+		sb.WriteString("\taRows := SQLExecute(sSql);\n")
+		sb.WriteString("\t:RETURN aRows;\n")
+		sb.WriteString(":ENDPROC;\n\n")
+	}
+	big := sb.String()
+	bigToks := lexShared(big)
+	bigParser := parser.NewParser(bigToks)
+	bigAST := bigParser.Parse()
+	bigProcs := bigParser.ExtractProcedures(bigAST)
+	bigVars := bigParser.ExtractVariables()
+
+	if edits := FormatDocument(big, DefaultFormattingOptions()); len(edits) == 0 {
+		t.Errorf("S2: expected formatting edits on large SQL-using file")
+	}
+	if res := Rename(big, 4, 3, "sOrderStatus", "file:///big.ssl", bigProcs, bigVars); res == nil || len(res.Changes["file:///big.ssl"]) != 3 {
+		t.Errorf("S1: local rename on 120-procedure SQL file = %+v, want 3 edits in OrderWorker0", res)
+	}
+	if syms := GetDocumentSymbolsFromTokens(bigToks, bigAST); len(syms) != numProcs {
+		t.Errorf("S3: document symbols = %d, want %d", len(syms), numProcs)
+	}
+	if sem := GetSemanticTokens(big, bigToks, bigAST, SemanticTokenOptions{}); len(sem) == 0 {
+		t.Errorf("S3: expected non-empty semantic tokens on 120-procedure file")
+	}
+}
+
+func BenchmarkLargeFile_FormatAndRename(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("/* Synthetic realistic SSL module;\n:DECLARE nGlobalCount, sModuleName;\nsModuleName := \"SyntheticMod\";\nnGlobalCount := 0;\n\n")
+	for p := 0; p < 550; p++ {
+		fmt.Fprintf(&sb, ":PROCEDURE ProcessItem%d;\n", p)
+		sb.WriteString("\t:PARAMETERS sOrderId, nLimit;\n\t:DEFAULT nLimit, 100;\n\t:DECLARE nTotal, nIdx, aRows, sSql, bOk, oRec;\n\tnTotal := 0;\n\tbOk := .T.;\n")
+		sb.WriteString("\tsSql := \"SELECT OrderID, Qty, Price FROM Orders WHERE OrderID = ?sOrderId? AND Qty <= ?nLimit?\";\n\taRows := SQLExecute(sSql);\n")
+		sb.WriteString("\t:IF Len(aRows) > 0 .AND. bOk;\n\t\t:FOR nIdx := 1 :TO Len(aRows);\n\t\t\tnTotal += nIdx;\n\t\t:NEXT;\n\t:ENDIF;\n")
+		if p%5 == 0 {
+			sb.WriteString("\tAEval(aRows, {|r| nTotal += Val(LimsString(r))});\n")
+		}
+		sb.WriteString("\t:RETURN nTotal;\n:ENDPROC;\n\n")
+	}
+	src := sb.String()
+	toks := lexShared(src)
+	p := parser.NewParser(toks)
+	ast := p.Parse()
+	procs := p.ExtractProcedures(ast)
+	vars := p.ExtractVariables()
+
+	b.Run("Format", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			FormatDocument(src, DefaultFormattingOptions())
+		}
+	})
+	b.Run("RenameSplitsABinding", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			RenameSplitsABinding(src, 7, 16, procs, vars)
+		}
+	})
+	b.Run("Rename", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			Rename(src, 7, 16, "sOrderKey", "file:///big.ssl", procs, vars)
+		}
+	})
 }

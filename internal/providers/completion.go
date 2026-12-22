@@ -429,17 +429,13 @@ func GetProcedureNameCompletions(procedures []parser.ProcedureInfo) []Completion
 	return items
 }
 
-// VisibleVariables returns the declarations visible at a 1-based line:
-// those inside the cursor's procedure, then script-level declarations
-// (outside every procedure) and :PUBLIC names. Another procedure's locals
-// and parameters are out of scope (issue #258). Names are de-duplicated
-// case-insensitively, the nearest scope winning.
-func VisibleVariables(procedures []parser.ProcedureInfo, variables []parser.VariableInfo, line int) []parser.VariableInfo {
-	return VisibleVariablesAtPosition(nil, procedures, variables, line, 0)
-}
-
-// VisibleVariablesAtPosition is VisibleVariables with token-span precision so
-// two procedures sharing one line keep distinct local/parameter scopes.
+// VisibleVariablesAtPosition returns the declarations visible at a 1-based
+// line and column: those inside the cursor's procedure (with token-span
+// precision so two procedures sharing one line keep distinct local/parameter
+// scopes), then script-level declarations (outside every procedure) and
+// :PUBLIC names. Another procedure's locals and parameters are out of scope
+// (issue #258). Names are de-duplicated case-insensitively, the nearest scope
+// winning.
 func VisibleVariablesAtPosition(tokens []lexer.Token, procedures []parser.ProcedureInfo, variables []parser.VariableInfo, line, column int) []parser.VariableInfo {
 	variables = nonInlineVariables(tokens, variables)
 	spans := buildProcSpans(tokens, procedures)

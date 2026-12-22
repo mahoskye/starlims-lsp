@@ -51,7 +51,7 @@ func PrepareRenameDispatchTarget(tokens []lexer.Token, line, column int) *Prepar
 // PrepareRename checks if a rename is valid at the given position.
 // Returns nil if renaming is not allowed at this position.
 func PrepareRename(text string, line, column int, uri string, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) *PrepareRenameResult {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
 		return nil
 	}
@@ -150,7 +150,7 @@ func Rename(text string, line, column int, newName string, uri string, procedure
 	// (issue #258): no edits from inside a comment or a string, member
 	// names are never renamed, and neither are the letters of a keyword,
 	// literal or operator token (issue #378), nor a class field.
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
 		return nil
 	}
@@ -1144,7 +1144,30 @@ type inlineBlockBody struct {
 	body []lexer.Token
 }
 
+type keptInlineBlocks struct {
+	tokens []lexer.Token
+	blocks []inlineBlockBody
+}
+
+var inlineBlocksMemo struct {
+	sync.Mutex
+	kept []keptInlineBlocks
+}
+
 func allInlineBlocks(tokens []lexer.Token) []inlineBlockBody {
+	if len(tokens) == 0 {
+		return nil
+	}
+	inlineBlocksMemo.Lock()
+	for k, kept := range inlineBlocksMemo.kept {
+		if len(kept.tokens) == len(tokens) && &kept.tokens[0] == &tokens[0] {
+			inlineBlocksMemo.kept[0], inlineBlocksMemo.kept[k] = kept, inlineBlocksMemo.kept[0]
+			inlineBlocksMemo.Unlock()
+			return kept.blocks
+		}
+	}
+	inlineBlocksMemo.Unlock()
+
 	var out []inlineBlockBody
 	for i, t := range tokens {
 		if t.Type != lexer.TokenKeyword || !strings.EqualFold(t.Text, ":BEGININLINECODE") {
@@ -1168,6 +1191,9 @@ func allInlineBlocks(tokens []lexer.Token) []inlineBlockBody {
 		}
 		out = append(out, inlineBlockBody{name: strings.ToLower(name), line: t.Line, body: tokens[semi+1 : end]})
 	}
+	inlineBlocksMemo.Lock()
+	inlineBlocksMemo.kept = append([]keptInlineBlocks{{tokens, out}}, inlineBlocksMemo.kept[:min(len(inlineBlocksMemo.kept), 7)]...)
+	inlineBlocksMemo.Unlock()
 	return out
 }
 
@@ -1186,12 +1212,39 @@ type inlineFetch struct {
 	entries []Position // 0-based document start position of each listed name's content
 }
 
+type keptInlineFetches struct {
+	tokens  []lexer.Token
+	fetches []inlineFetch
+}
+
+var inlineFetchesMemo struct {
+	sync.Mutex
+	kept []keptInlineFetches
+}
+
 // inlineFetches lists the GetInlineCode calls of tokens, recursing into
 // TokenCodeBlock bodies and textCode literal strings (`ExecUdf`, `LimsType`,
 // `LCase`) while skipping unfetched :BEGININLINECODE bodies (D23), member
 // calls (`o:GetInlineCode`), and dot-glued non-calls (`o.AND.GetInlineCode`).
 func inlineFetches(tokens []lexer.Token) []inlineFetch {
-	return inlineFetchesDepth(tokens, Position{}, 0)
+	if len(tokens) == 0 {
+		return nil
+	}
+	inlineFetchesMemo.Lock()
+	for k, kept := range inlineFetchesMemo.kept {
+		if len(kept.tokens) == len(tokens) && &kept.tokens[0] == &tokens[0] {
+			inlineFetchesMemo.kept[0], inlineFetchesMemo.kept[k] = kept, inlineFetchesMemo.kept[0]
+			inlineFetchesMemo.Unlock()
+			return kept.fetches
+		}
+	}
+	inlineFetchesMemo.Unlock()
+
+	out := inlineFetchesDepth(tokens, Position{}, 0)
+	inlineFetchesMemo.Lock()
+	inlineFetchesMemo.kept = append([]keptInlineFetches{{tokens, out}}, inlineFetchesMemo.kept[:min(len(inlineFetchesMemo.kept), 7)]...)
+	inlineFetchesMemo.Unlock()
+	return out
 }
 
 func inlineFetchesDepth(tokens []lexer.Token, origin Position, depth int) []inlineFetch {
@@ -1645,17 +1698,55 @@ func (r referenceSet) splitsABinding() string {
 			if graph == nil {
 				graph = r.callGraph()
 			}
+			otherSet := make(map[int]*parser.ProcedureInfo, len(b.binders[other]))
+			for _, o := range b.binders[other] {
+				otherSet[o.StartLine] = o
+			}
+			allAboveOther := graph.reaching(otherSet, never)
+			deferredSet := make(map[int]*parser.ProcedureInfo, len(b.deferredIn[s]))
+			maybeJoined := false
 			for _, p := range b.deferredIn[s] {
-				above := graph.reaching(map[int]*parser.ProcedureInfo{p.StartLine: p}, never)
-				for _, o := range b.binders[other] {
-					aboveO := graph.reaching(map[int]*parser.ProcedureInfo{o.StartLine: o}, never)
-					// Kept in a variable, it may be run from anywhere.
-					joined := b.storedIn[p.StartLine] || aboveO[p.StartLine] || above[o.StartLine]
-					for c := range above {
-						joined = joined || aboveO[c]
+				deferredSet[p.StartLine] = p
+				if b.storedIn[p.StartLine] || allAboveOther[p.StartLine] {
+					maybeJoined = true
+				}
+			}
+			if !maybeJoined {
+				for c := range graph.reaching(deferredSet, never) {
+					if otherSet[c] != nil || allAboveOther[c] {
+						maybeJoined = true
+						break
 					}
-					if joined {
-						return fmt.Sprintf("a `?name?` placeholder or a code block in '%s' may run under '%s', which has its own variable of this name; rename does not edit that", p.Name, o.Name)
+				}
+			}
+			if maybeJoined {
+				for _, p := range b.deferredIn[s] {
+					// Kept in a variable, it may be run from anywhere.
+					if b.storedIn[p.StartLine] {
+						return fmt.Sprintf("a `?name?` placeholder or a code block in '%s' may run under '%s', which has its own variable of this name; rename does not edit that", p.Name, b.binders[other][0].Name)
+					}
+					above := graph.reaching(map[int]*parser.ProcedureInfo{p.StartLine: p}, never)
+					hit := allAboveOther[p.StartLine]
+					if !hit {
+						for c := range above {
+							if otherSet[c] != nil || allAboveOther[c] {
+								hit = true
+								break
+							}
+						}
+					}
+					if !hit {
+						continue
+					}
+					for _, o := range b.binders[other] {
+						aboveO := graph.reaching(map[int]*parser.ProcedureInfo{o.StartLine: o}, never)
+						joined := aboveO[p.StartLine] || above[o.StartLine]
+						for c := range above {
+							joined = joined || aboveO[c]
+						}
+						if joined {
+							return fmt.Sprintf("a `?name?` placeholder or a code block in '%s' may run under '%s', which has its own variable of this name; rename does not edit that", p.Name, o.Name)
+						}
 					}
 				}
 			}
@@ -1741,18 +1832,40 @@ func (r referenceSet) callGraph() *callGraph {
 		}
 	}
 	callsAny := map[int]bool{}
+	type deferredEffect struct {
+		directCallees []int
+		blockCallees  []int
+		doesCallAny   bool
+		blockCallsAny bool
+	}
+	var probing *deferredEffect
+	var edgeGen int
 	var scan func(tokens []lexer.Token, caller int, line int)
 	call := func(caller, callee, line int) {
+		if probing != nil {
+			if caller == -1 {
+				if !slices.Contains(probing.blockCallees, callee) {
+					probing.blockCallees = append(probing.blockCallees, callee)
+				}
+			} else if !slices.Contains(probing.directCallees, callee) {
+				probing.directCallees = append(probing.directCallees, callee)
+			}
+			return
+		}
 		// A procedure's own name (its :PROCEDURE line, or recursion)
 		// reaches nothing new.
 		if caller == callee {
 			return
 		}
 		if caller == -1 {
-			g.calledBy[callee] = true
+			if !g.calledBy[callee] {
+				g.calledBy[callee] = true
+				edgeGen++
+			}
 			return
 		}
 		g.callers[callee] = append(g.callers[callee], caller)
+		edgeGen++
 		if caller >= 0 {
 			if first, ok := g.firstCall[caller]; !ok || line < first {
 				g.firstCall[caller] = line
@@ -1760,6 +1873,14 @@ func (r referenceSet) callGraph() *callGraph {
 		}
 	}
 	callAny := func(caller, line int) {
+		if probing != nil {
+			if caller == -1 {
+				probing.blockCallsAny = true
+			} else {
+				probing.doesCallAny = true
+			}
+			return
+		}
 		for _, p := range r.procedures {
 			call(caller, p.StartLine, line)
 		}
@@ -2047,51 +2168,95 @@ func (r referenceSet) callGraph() *callGraph {
 		g.callsAny = append(g.callsAny, p)
 	}
 	if len(passedProcs) > 0 && len(procDeferred) > 0 {
-		never := func(int) bool { return false }
-		for _, pp := range passedProcs {
-			ppInfo := procByStart[pp.start]
-			if ppInfo == nil {
+		// Pre-probe each deferred bag once: a SQL string or inline block that
+		// names no procedure and makes no dynamic call can never add a call
+		// graph edge, so skip it instead of running O(P^2) reachability walks.
+		type activeDeferred struct {
+			start int
+			info  *parser.ProcedureInfo
+			eff   deferredEffect
+		}
+		var active []activeDeferred
+		for prodStart, prod := range procDeferred {
+			prodInfo := procByStart[prodStart]
+			if prodInfo == nil {
 				continue
 			}
-			abovePP := g.reaching(map[int]*parser.ProcedureInfo{pp.start: ppInfo}, never)
-			for prodStart, prod := range procDeferred {
-				if prodStart == pp.start {
+			var eff deferredEffect
+			probing = &eff
+			for _, sqlText := range prod.sqls {
+				scanRawSQL(sqlText, prodStart, 1)
+			}
+			for _, reg := range prod.regions {
+				scanRawSQL(reg.text, prodStart, 1)
+			}
+			for _, blk := range prod.fetched {
+				scanInlineBody(blk.body, prodStart, 1)
+				var sb strings.Builder
+				for _, u := range blk.body {
+					sb.WriteString(u.Text)
+				}
+				scanRawSQL(sb.String(), prodStart, 1)
+			}
+			probing = nil
+			if len(eff.directCallees) == 0 && len(eff.blockCallees) == 0 && !eff.doesCallAny && !eff.blockCallsAny {
+				continue
+			}
+			active = append(active, activeDeferred{start: prodStart, info: prodInfo, eff: eff})
+		}
+		if len(active) > 0 {
+			never := func(int) bool { return false }
+			cachedGen := -1
+			aboveProdCache := make(map[int]map[int]bool, len(active))
+			for _, pp := range passedProcs {
+				ppInfo := procByStart[pp.start]
+				if ppInfo == nil {
 					continue
 				}
-				prodInfo := procByStart[prodStart]
-				if prodInfo == nil {
-					continue
-				}
-				aboveProd := g.reaching(map[int]*parser.ProcedureInfo{prodStart: prodInfo}, never)
-				joined := aboveProd[pp.start] || abovePP[prodStart]
-				for c := range abovePP {
-					if aboveProd[c] {
-						joined = true
-						break
+				abovePP := g.reaching(map[int]*parser.ProcedureInfo{pp.start: ppInfo}, never)
+				for _, act := range active {
+					if act.start == pp.start {
+						continue
 					}
-				}
-				if !joined {
-					continue
-				}
-				for _, sqlText := range prod.sqls {
-					scanRawSQL(sqlText, pp.start, pp.line)
-				}
-				for _, reg := range prod.regions {
-					scanRawSQL(reg.text, pp.start, pp.line)
-				}
-				for _, blk := range prod.fetched {
-					scanInlineBody(blk.body, pp.start, pp.line)
-					var sb strings.Builder
-					for _, u := range blk.body {
-						sb.WriteString(u.Text)
+					if cachedGen != edgeGen {
+						clear(aboveProdCache)
+						cachedGen = edgeGen
 					}
-					scanRawSQL(sb.String(), pp.start, pp.line)
+					aboveProd, ok := aboveProdCache[act.start]
+					if !ok {
+						aboveProd = g.reaching(map[int]*parser.ProcedureInfo{act.start: act.info}, never)
+						aboveProdCache[act.start] = aboveProd
+					}
+					joined := aboveProd[pp.start] || abovePP[act.start]
+					if !joined {
+						for c := range abovePP {
+							if aboveProd[c] {
+								joined = true
+								break
+							}
+						}
+					}
+					if !joined {
+						continue
+					}
+					for _, callee := range act.eff.directCallees {
+						call(pp.start, callee, pp.line)
+					}
+					for _, callee := range act.eff.blockCallees {
+						call(-1, callee, pp.line)
+					}
+					if act.eff.doesCallAny {
+						callAny(pp.start, pp.line)
+					}
+					if act.eff.blockCallsAny {
+						callAny(-1, pp.line)
+					}
 				}
 			}
-		}
-		g.callsAny = g.callsAny[:0]
-		for p := range callsAny {
-			g.callsAny = append(g.callsAny, p)
+			g.callsAny = g.callsAny[:0]
+			for p := range callsAny {
+				g.callsAny = append(g.callsAny, p)
+			}
 		}
 	}
 	return g
@@ -2380,25 +2545,32 @@ func (r referenceSet) capturesAFreeRead(lower string) bool {
 		}
 	}
 	never := func(int) bool { return false }
+	var graph *callGraph
 	if len(passed) > 0 {
-		graph := r.callGraph()
-		if graph.reaching(passed, never)[r.scope.StartLine] {
+		graph = r.callGraph()
+		abovePassed := graph.reaching(passed, never)
+		if abovePassed[r.scope.StartLine] {
 			return true
 		}
 		above := graph.reaching(map[int]*parser.ProcedureInfo{r.scope.StartLine: r.scope}, never)
-		for start, p := range passed {
+		for start := range passed {
 			if above[start] {
 				return true
 			}
-			aboveP := graph.reaching(map[int]*parser.ProcedureInfo{start: p}, never)
-			for c := range above {
-				if aboveP[c] {
-					return true
-				}
+		}
+		for c := range above {
+			if abovePassed[c] {
+				return true
 			}
 		}
 	}
-	return len(free) > 0 && r.callGraph().reaching(free, never)[r.scope.StartLine]
+	if len(free) == 0 {
+		return false
+	}
+	if graph == nil {
+		graph = r.callGraph()
+	}
+	return graph.reaching(free, never)[r.scope.StartLine]
 }
 
 // readFreeUnder reports whether a free read of the subject, which finds
@@ -2551,7 +2723,7 @@ func isIdentifierChar(c byte) bool {
 // alone (A20) and cannot all find, so only the declaration would change.
 // Rename answers no edits then; the server uses this to say why.
 func RenamesClassField(text string, line, column int, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) bool {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if cursorInText(tokens, line, column) || cursorOnMember(text, line, column) || wordInKeywordOrOperatorToken(tokens, text, line, column) {
 		return false
 	}

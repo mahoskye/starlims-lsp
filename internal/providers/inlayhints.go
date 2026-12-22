@@ -111,12 +111,6 @@ func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedur
 	return hints
 }
 
-// codeBlockHints hints the calls inside the code blocks among tokens, and
-// the blocks inside those.
-func codeBlockHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
-	return codeBlockHintsDepth(tokens, procedures, startLine, endLine, nil, opts, 0)
-}
-
 func codeBlockHintsDepth(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions, depth int) []InlayHint {
 	if depth >= maxNestedCodeBlockDepth {
 		return nil
@@ -152,7 +146,10 @@ func findFunctionCallsFiltered(tokens []lexer.Token, roles []parser.IdentifierRo
 
 		// Calls starting past the requested range cannot place any argument
 		// inside it, and :BEGININLINECODE bodies are stored text, not code.
-		if token.Line > endLine || (inInline != nil && inInline(tokenToRange(token).Start)) {
+		if token.Line > endLine {
+			break
+		}
+		if inInline != nil && inInline(tokenToRange(token).Start) {
 			continue
 		}
 

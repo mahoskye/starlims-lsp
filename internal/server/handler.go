@@ -1763,14 +1763,6 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 		}
 	}
 
-	if word := lexer.GetWordAtPosition(content, line, column); word != "" {
-		if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
-			if err := s.procedureRenameRefused(uri, procName, params.NewName); err != nil {
-				return nil, err
-			}
-		}
-	}
-
 	result := providers.Rename(
 		content,
 		line,

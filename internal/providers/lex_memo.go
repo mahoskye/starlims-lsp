@@ -27,6 +27,13 @@ func lexText(text string) []lexer.Token {
 	return slices.Clone(lexShared(text))
 }
 
+// LexShared returns the lexer's read-only token slice for text, reusing the
+// cached slice when text matches the last lexed document. Callers must not
+// mutate the returned slice.
+func LexShared(text string) []lexer.Token {
+	return lexShared(text)
+}
+
 // lexShared is lexText for a caller that only reads the tokens: it gets
 // the memo's own, with no copy (14 MB at 20,000 lines).
 func lexShared(text string) []lexer.Token {

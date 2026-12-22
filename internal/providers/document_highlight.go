@@ -39,7 +39,7 @@ func GetDocumentHighlights(
 		return nil
 	}
 	if tokens == nil {
-		tokens = lexText(text)
+		tokens = lexShared(text)
 	}
 
 	lines := strings.Split(text, "\n")

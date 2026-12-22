@@ -172,6 +172,7 @@ func sqlStringsByUse(tokens []lexer.Token) map[int]bool {
 	}
 
 	var found map[int]bool
+	var strNames *StringNames
 	for _, sc := range scopes {
 		for name, v := range sc {
 			if !v.declared || v.barred || v.assigned != 1 || v.queries == 0 || public[name] ||
@@ -179,8 +180,12 @@ func sqlStringsByUse(tokens []lexer.Token) map[int]bool {
 				continue
 			}
 			// A name built from pieces (`GetByName("s" + "SQL")`) may be
-			// this one, as rename reads it.
-			if StringsMayName(tokens, strings.ToLower(name)) {
+			// this one, as rename reads it. Read the file's strings once.
+			if strNames == nil {
+				sn := StringNamesOf(tokens)
+				strNames = &sn
+			}
+			if strNames.MayName(strings.ToLower(name)) {
 				continue
 			}
 			if found == nil {

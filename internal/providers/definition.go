@@ -26,7 +26,7 @@ func FindDefinition(text string, line, column int, uri string, procedures []pars
 	// A word inside a comment or a string is prose, not a symbol use
 	// (issue #255). Dispatch strings were handled above; the other use a
 	// string holds is the variable of a `?name?` placeholder.
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if InlineBodyAt(tokens)(Position{Line: line - 1, Character: column - 1}) {
 		return nil
 	}
@@ -218,7 +218,7 @@ func dottedProcedureAt(tokens []lexer.Token, line, column int, procedures []pars
 // For local variables and parameters, only returns references within the same procedure.
 // For public variables and procedures, returns all references in the document.
 func FindReferencesWithScope(text string, line, column int, uri string, includeDeclaration bool, procedures []parser.ProcedureInfo, variables []parser.VariableInfo) []Location {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	dp := dottedProcedureAt(tokens, line, column, procedures)
 	_, _, _, di := dottedIdentifierAt(tokens, line, column)
 	word := lexer.GetWordAtPosition(text, line, column)
@@ -711,12 +711,10 @@ func hasGluedLogicalOrBareDotAfter(tokens []lexer.Token, i int) bool {
 		return true
 	}
 	if next.Type == lexer.TokenUnknown && strings.HasPrefix(next.Text, ".") {
-		if _, end := dottedNameFromOpt(tokens, i, false); gluedLogicalOperator(tokens, end) {
+		name, end := dottedNameFromOpt(tokens, i, false)
+		if gluedLogicalOperator(tokens, end) {
 			return true
 		}
-	}
-	if next.Type == lexer.TokenUnknown && strings.HasPrefix(next.Text, ".") {
-		name, _ := dottedNameFromOpt(tokens, i, false)
 		return name == ""
 	}
 	return false
@@ -844,7 +842,7 @@ func isDispatchTargetMatch(tokens []lexer.Token, stringIdx, matchOffset, matchLe
 // split across lines resolves and a call-shaped comment never does
 // (issue #255).
 func findDoProcDefinition(text string, line, column int, uri string, procedures []parser.ProcedureInfo) *Location {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	dt := DispatchTargetAt(tokens, line, column)
 	if dt == nil || len(dt.Parts) != 1 || !dt.IsDoProc {
 		return nil
@@ -929,7 +927,7 @@ func symbolFamily(role parser.IdentifierRole) int {
 // because they are not an identifier at all (issue #378), nor does a word
 // of a comment or of a string that is no dispatch target.
 func CursorMayNameProcedure(text string, line, column int) bool {
-	tokens := lexText(text)
+	tokens := lexShared(text)
 	if wordInKeywordOrOperatorToken(tokens, text, line, column) {
 		return false
 	}

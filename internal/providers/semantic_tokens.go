@@ -251,6 +251,14 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 		return false
 	}
 
+	inline := InlineBodyAt(tokens)
+	localProcs := make(map[string]bool, len(procedures))
+	for _, proc := range procedures {
+		if !inline(ProcedureNameRange(tokens, proc).Start) {
+			localProcs[strings.ToLower(proc.Name)] = true
+		}
+	}
+
 	var out []CallSite
 	verdicts := make(map[string]bool)
 	for _, site := range ExtractCallSites(tokens) {
@@ -266,10 +274,10 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 			if strings.Contains(site.Raw, ".") {
 				resolves = resolver != nil && len(resolver.ResolveDispatch(site.Raw)) > 0
 				if !resolves && site.IsDoProc {
-					resolves = procedureLocation(tokens, site.Raw, "", procedures) != nil
+					resolves = localProcs[strings.ToLower(site.Raw)]
 				}
 			} else {
-				resolves = site.IsDoProc && procedureLocation(tokens, site.Raw, "", procedures) != nil
+				resolves = site.IsDoProc && localProcs[strings.ToLower(site.Raw)]
 			}
 			verdicts[key] = resolves
 		}
@@ -394,10 +402,17 @@ func procSpanContains(s procSpan, line, col int) bool {
 }
 
 func findProcSpan(spans []procSpan, line, col int) *procSpan {
-	for i := range spans {
-		if procSpanContains(spans[i], line, col) {
-			return &spans[i]
-		}
+	if len(spans) == 0 {
+		return nil
+	}
+	idx := sort.Search(len(spans), func(i int) bool {
+		return spans[i].startLine > line || (spans[i].startLine == line && spans[i].startCol > col)
+	})
+	if idx >= 2 && procSpanContains(spans[idx-2], line, col) {
+		return &spans[idx-2]
+	}
+	if idx >= 1 && procSpanContains(spans[idx-1], line, col) {
+		return &spans[idx-1]
 	}
 	return nil
 }
