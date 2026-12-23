@@ -3,7 +3,7 @@
 This document specifies all configuration options available in the starlims-lsp language server. It serves as the authoritative reference for client configuration.
 
 **Version:** 1.5  
-**Last Updated:** 2026-10-13  
+**Last Updated:** 2026-12-22  
 **Status:** Current
 
 ---
@@ -359,7 +359,7 @@ casing. See catalog entry `fmt.builtin_function_case`.
 | **Default** | `true` |
 | **File** | `internal/providers/sql_formatter.go` |
 
-When enabled, SQL strings passed to SQL functions are automatically formatted.
+When enabled, SQL strings passed directly to SQL functions — and queries held in a single-use local variable passed only to them — are automatically formatted.
 
 **SQL Functions Detected:**
 - `SQLExecute`
@@ -373,6 +373,9 @@ When enabled, SQL strings passed to SQL functions are automatically formatted.
 - `LSelect1`
 - `LSelectC`
 - `GetDataSetEx`
+- `GetTables`
+- `XmlExportSql`
+- `GetSSLDataset`
 
 ### 4.2 ssl.format.sql.style
 
@@ -1158,13 +1161,13 @@ names and rebuilds the `ssl.*` tree above from them; it sends that tree in
 `initializationOptions` at startup and again on every relevant
 configuration change. The server keys in sections 3–7 are therefore **not**
 the names a VS Code user writes in `settings.json`. Mapping as of extension
-1.26.0:
+1.28.0:
 
 | VS Code setting | Server key | Notes |
 |-----------------|------------|-------|
 | `ssl.format.indentStyle` | `ssl.format.indentStyle` | |
-| `editor.tabSize` (tab mode) / `ssl.format.indentWidth` (space mode) | `ssl.format.indentSize` | |
-| `ssl.format.wrapLength` | `ssl.format.maxLineLength` **and** `ssl.format.sql.maxLineLength` | one setting drives both |
+| `editor.tabSize` (tab mode) / `ssl.format.indentWidth` (space mode) | `ssl.format.indentSize` | honors `[ssl]` language-scoped `editor.tabSize` (since 1.28.0) |
+| `ssl.format.wrapLength` | `ssl.format.maxLineLength` **and** `ssl.format.sql.maxLineLength` | one setting drives both; `0` disables wrapping (since 1.28.0) |
 | `ssl.format.operatorSpacing`, `commaSpacing`, `semicolonEnforcement`, `blankLinesBetweenProcs`, `trimTrailingWhitespace`, `maxConsecutiveBlankLines`, `builtinFunctionCase` | same name under `ssl.format` | |
 | `ssl.format.sql.enabled`, `style`, `keywordCase`, `identifierCase` | same name under `ssl.format.sql` | `style` no longer offers `compact`; a stored `compact` is sent as `canonicalCompact` (see 4.2) |
 | `ssl.format.sql.indentSpaces` | `ssl.format.sql.indentSize` | |
