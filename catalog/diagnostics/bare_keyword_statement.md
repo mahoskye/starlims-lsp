@@ -17,8 +17,17 @@ history:
       New. `EXITFOR;` for `:EXITFOR;` compiles as the reading of a variable
       and fails when the line runs; no rule reported it. An error by
       default, so breaking under D16. The production corpus has twelve
-      such statements, all `return;` in JavaScript that an
-      `:BEGININLINECODE` body holds, and gets no finding.
+      such statements, all `return;` in JavaScript that a `:REGION`
+      holds, and gets no finding.
+  - date: 2026-12-24
+    ref: "inline-code bodies"
+    note: >-
+      The word is flagged in a `:BEGININLINECODE` body too. The entry
+      took a body for free text, with JavaScript as its example; the
+      reference (keywords/BEGININLINECODE) has it as SSL that must
+      compile, and free text belongs in a `:REGION`. The history above
+      also named the wrong block for the corpus's twelve. None of the
+      corpus's five bodies holds such a statement.
 issues:
   - 403
 ---
@@ -36,14 +45,20 @@ The word is the one finding. `undeclared_variable` does not report it too,
 and `prefer_exitcase` takes a branch that ends in a bare `EXITCASE;` or
 `RETURN;` as one that ends in the keyword.
 
+A `:BEGININLINECODE` body is SSL that runs when `ExecUdf` is given it, so
+the word is flagged there too. As for every finding in a body, no quick fix
+edits it (feature.code_actions A15).
+
 It must NOT flag:
 
 - the keyword itself (`:EXITFOR;`);
-- a word the file declares or assigns: it is a variable there;
+- a word the script declares or assigns: it is a variable there, and in an
+  inline-code body, since `ExecUdf` code sees the variables of the script
+  that runs it. A word a body declares or assigns is a variable in that
+  body only;
 - the word in a longer statement (`RETURN nA;` does not parse, and is
   `unexpected_token`'s);
-- the text of an `:BEGININLINECODE` body or a `:REGION`, a string or a
-  comment;
+- the text of a `:REGION`, a string or a comment;
 - a block keyword without its colon (`ENDIF;`, `NEXT;`), which leaves its
   block open: `unclosed_block` reports that.
 
@@ -71,6 +86,20 @@ aItems := {1, 2, 3};
 :ENDPROC;
 ```
 
+### Flags
+
+```ssl
+:BEGININLINECODE FirstTwo;
+:DECLARE i;
+:FOR i := 1 :TO 10;
+	:IF i == 2;
+		EXITFOR;
+	:ENDIF;
+:NEXT;
+:RETURN i;
+:ENDINLINECODE;
+```
+
 ### Does not flag
 
 ```ssl
@@ -94,12 +123,12 @@ Loop;
 ### Does not flag
 
 ```ssl
-:BEGININLINECODE Script;
+:REGION Script;
 function stop() {
 	halt();
 	return;
 }
-:ENDINLINECODE;
+:ENDREGION;
 ```
 
 ## Rationale

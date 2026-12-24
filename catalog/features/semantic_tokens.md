@@ -38,6 +38,11 @@ history:
     note: >-
       A one-part `DoProc` whose procedure an included script has is a
       dispatch target that resolves, as go to definition now follows it.
+  - date: 2026-12-24
+    ref: "inline-code bodies"
+    note: >-
+      A9 leaves out findings in an inline-code body, which has no tokens:
+      diag.bare_keyword_statement reports there now.
 issues: []
 ---
 
@@ -129,7 +134,7 @@ Rules:
 - A6: Given a predefined global, a status keyword, `Me` and `Base`, when tokens are built, then the first two are `variable` with `defaultLibrary` and `readonly`, the last two `variable` with `defaultLibrary`, and a name the file declares over a predefined one is classified by its declaration.
 - A7: Given calls, instantiations and member access, when tokens are built, then a listed function or class has `defaultLibrary` and an unlisted one does not, a member followed by `(` is `method` and any other `property`.
 - A8: Given a name used with no declaration, when tokens are built, then every undeclared use is `variable` with `unknown`, a use after an assignment to it is plain `variable`, and an assignment target is plain `variable`.
-- A9: Given any SSL fixture in the repository, when tokens and diag.undeclared_variable run with the same options, then the names with an `unknown` token are exactly the names the check or diag.bare_keyword_statement reports, and each finding's position holds an `unknown` token; a fixture holding a suppression comment is checked in the first direction only.
+- A9: Given any SSL fixture in the repository, when tokens and diag.undeclared_variable run with the same options, then the names with an `unknown` token are exactly the names the check or diag.bare_keyword_statement reports, and each finding's position, outside an inline-code body, which has no tokens, holds an `unknown` token; a fixture holding a suppression comment is checked in the first direction only.
 - A10: Given a statement that fails to parse on its first line, or prose a comment's early `;` stranded, when tokens are built, then none of its names has a token, and a name whose first undeclared use lies there is not `unknown` anywhere.
 - A11: Given an `:INCLUDE` that was not read, when tokens are built, then nothing is `unknown`; given a resolved `:INCLUDE`, a name the included script declares is `variable`, and a name it does not declare is `unknown`.
 - A12: Given a plain SQL data source, when tokens are built, then there are none; given a header above an SQL body, only the header has tokens; given an SSL data source, nothing is `unknown`, and a directive's bare value has no token.

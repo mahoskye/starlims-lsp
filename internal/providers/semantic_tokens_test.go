@@ -210,6 +210,10 @@ func TestSemanticTokensUnknownAgreesWithCheck(t *testing.T) {
 			if d.Code != CodeUndeclaredVariable && d.Code != CodeBareKeywordStatement {
 				continue
 			}
+			// An inline-code body has no tokens (D23).
+			if InlineBodyAt(tokens)(d.Range.Start) {
+				continue
+			}
 			reportedSomewhere = true
 			text, ok := unknownAt[d.Range.Start]
 			if !ok {
