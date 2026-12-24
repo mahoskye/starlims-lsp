@@ -13,6 +13,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `arithmetic_type_mismatch` | Mismatched operand types in arithmetic | warning | authoritative | active | [diag.arithmetic_type_mismatch](../../catalog/diagnostics/arithmetic_type_mismatch.md) |
 | `array_index_whole_number` | Array index that may not be a whole number | error | authoritative | active | [diag.array_index_whole_number](../../catalog/diagnostics/array_index_whole_number.md) |
 | `assignment_in_condition` | Assignment operator used in a condition | warning | tool | active | [diag.assignment_in_condition](../../catalog/diagnostics/assignment_in_condition.md) |
+| `bare_keyword_statement` | Statement keyword written without its colon | error | tool | active | [diag.bare_keyword_statement](../../catalog/diagnostics/bare_keyword_statement.md) |
 | `bare_logical_operator` | Bare AND/OR/NOT instead of .AND./.OR./.NOT. | error | authoritative | active | [diag.bare_logical_operator](../../catalog/diagnostics/bare_logical_operator.md) |
 | `base_outside_class` | Base member access outside a class definition | error | authoritative | active | [diag.base_outside_class](../../catalog/diagnostics/base_outside_class.md) |
 | `base_requires_inherit` | Base member access in a class without :INHERIT | error | authoritative | active | [diag.base_requires_inherit](../../catalog/diagnostics/base_requires_inherit.md) |
@@ -149,6 +150,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `sql_literal_splice` | SQL character literal spliced across concatenation | info | advisory | active | [diag.sql_literal_splice](../../catalog/diagnostics/sql_literal_splice.md) |
 | `sql_select_star` | SELECT * in embedded SQL | info | advisory | active | [diag.sql_select_star](../../catalog/diagnostics/sql_select_star.md) |
 | `sql_suspect_placeholder` | Template marker stacked inside a placeholder | info | tool | active | [diag.sql_suspect_placeholder](../../catalog/diagnostics/sql_suspect_placeholder.md) |
+| `sql_values_misplaced` | Values array in the wrong argument of a SQL function | error | tool | active | [diag.sql_values_misplaced](../../catalog/diagnostics/sql_values_misplaced.md) |
 | `step_spacing` | STEP keyword with no space before it | warning | style_only | active | [diag.step_spacing](../../catalog/diagnostics/step_spacing.md) |
 | `step_zero_literal` | :FOR loop with a literal zero :STEP | warning | tool | active | [diag.step_zero_literal](../../catalog/diagnostics/step_zero_literal.md) |
 | `stray_block_keyword` | Middle clause keyword outside its block | error | authoritative | active | [diag.stray_block_keyword](../../catalog/diagnostics/stray_block_keyword.md) |
@@ -165,6 +167,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `unknown_keyword` | Unknown colon-prefixed keyword | warning | tool | active | [diag.unknown_keyword](../../catalog/diagnostics/unknown_keyword.md) |
 | `unknown_method` | Me or Base calls a method that is not there | error | tool | active | [diag.unknown_method](../../catalog/diagnostics/unknown_method.md) |
 | `unknown_procedure` | Call to a procedure the workspace does not have | warning | tool | active | [diag.unknown_procedure](../../catalog/diagnostics/unknown_procedure.md) |
+| `unknown_script` | Call to a script the workspace does not have | warning | tool | active | [diag.unknown_script](../../catalog/diagnostics/unknown_script.md) |
 | `unknown_token` | Unknown token | error | tool | active | [diag.unknown_token](../../catalog/diagnostics/unknown_token.md) |
 | `unmatched_block_end` | Block-end keyword with no open block | error | tool | active | [diag.unmatched_block_end](../../catalog/diagnostics/unmatched_block_end.md) |
 | `unmatched_delimiter` | Closing delimiter with nothing open | error | tool | active | [diag.unmatched_delimiter](../../catalog/diagnostics/unmatched_delimiter.md) |

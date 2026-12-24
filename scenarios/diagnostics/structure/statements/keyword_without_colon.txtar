@@ -1,0 +1,79 @@
+diag.bare_keyword_statement: EXITFOR, LOOP, EXITCASE and RETURN without
+their colon, one finding each: neither prefer_exitcase nor the
+undeclared-variable check of --strict adds another. Issue #403.
+-- input.ssl --
+:PROCEDURE FirstOverdue;
+	:PARAMETERS aSamples, nLimit;
+	:DECLARE i, sFound, sKind;
+	sFound := "";
+	sKind := "";
+
+	:FOR i := 1 :TO Len(aSamples);
+		:IF Empty(aSamples[i]);
+			Loop;
+		:ENDIF;
+		:IF aSamples[i, 2] > nLimit;
+			sFound := aSamples[i, 1];
+			EXITFOR;
+		:ENDIF;
+	:NEXT;
+
+	:BEGINCASE;
+	:CASE Empty(sFound);
+		sKind := "none";
+		EXITCASE;
+	:OTHERWISE;
+		sKind := "late";
+		:EXITCASE;
+	:ENDCASE;
+
+	:IF sKind == "none";
+		RETURN;
+	:ENDIF;
+
+	:RETURN sFound;
+:ENDPROC;
+-- format --
+:PROCEDURE FirstOverdue;
+	:PARAMETERS aSamples, nLimit;
+	:DECLARE i, sFound, sKind;
+
+	sFound := "";
+	sKind := "";
+
+	:FOR i := 1 :TO Len(aSamples);
+		:IF Empty(aSamples[i]);
+			Loop;
+		:ENDIF;
+
+		:IF aSamples[i, 2] > nLimit;
+			sFound := aSamples[i, 1];
+			EXITFOR;
+		:ENDIF;
+	:NEXT;
+
+	:BEGINCASE;
+	:CASE Empty(sFound);
+		sKind := "none";
+		EXITCASE;
+	:OTHERWISE;
+		sKind := "late";
+		:EXITCASE;
+	:ENDCASE;
+
+	:IF sKind == "none";
+		RETURN;
+	:ENDIF;
+
+	:RETURN sFound;
+:ENDPROC;
+-- diagnostics --
+9:4-9:8 error bare_keyword_statement: Use ':LOOP' instead of 'Loop' - without its colon this reads a variable of that name, and fails when the line runs
+13:4-13:11 error bare_keyword_statement: Use ':EXITFOR' instead of 'EXITFOR' - without its colon this reads a variable of that name, and fails when the line runs
+20:3-20:11 error bare_keyword_statement: Use ':EXITCASE' instead of 'EXITCASE' - without its colon this reads a variable of that name, and fails when the line runs
+27:3-27:9 error bare_keyword_statement: Use ':RETURN' instead of 'RETURN' - without its colon this reads a variable of that name, and fails when the line runs
+-- diagnostics [--strict --info] --
+9:4-9:8 error bare_keyword_statement: Use ':LOOP' instead of 'Loop' - without its colon this reads a variable of that name, and fails when the line runs
+13:4-13:11 error bare_keyword_statement: Use ':EXITFOR' instead of 'EXITFOR' - without its colon this reads a variable of that name, and fails when the line runs
+20:3-20:11 error bare_keyword_statement: Use ':EXITCASE' instead of 'EXITCASE' - without its colon this reads a variable of that name, and fails when the line runs
+27:3-27:9 error bare_keyword_statement: Use ':RETURN' instead of 'RETURN' - without its colon this reads a variable of that name, and fails when the line runs

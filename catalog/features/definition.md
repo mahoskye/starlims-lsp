@@ -17,6 +17,7 @@ tests:
   - internal/server/crossfile_landing_test.go
   - internal/providers/class_navigation_test.go
   - internal/server/class_navigation_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2026-01-10
     ref: "442fa69 / f27f727"
@@ -162,6 +163,11 @@ history:
       included procedure `Total`: `ExecFunction("Total")` runs the
       script). Only a one-part DoProc names a procedure of the script.
       Raised by an independent checker.
+  - date: 2026-12-24
+    ref: "issue #399"
+    note: >-
+      A one-part `DoProc` is followed through `:INCLUDE`, by the rule
+      rename has. It answered null, and rename edited the call.
 issues: ["#41"]
 ---
 
@@ -222,8 +228,13 @@ issues: ["#41"]
 - In a SQL data source the `@` of a placeholder belongs to its name:
   definition on it goes to the parameter's declaration
   (feature.references A29 has the rule).
-- Bare 1-part dispatch targets keep same-script semantics: they resolve
-  same-file or return null, never cross-file.
+- A bare 1-part `DoProc` target is a procedure of its own script. One the
+  script does not have is looked for in the scripts it brings in with
+  `:INCLUDE`, whose text is part of it: at any level, through includes that
+  each name exactly one file and not a class, whose procedures no `DoProc`
+  runs. This is the rule rename writes such a call by
+  (feature.rename), so the two agree. Nothing else resolves it: a script of
+  the workspace that is not included is never the answer.
 - `RunDS` string targets (`RunDS("Category.Name")` or `RunDS("Name")`)
   resolve to the data-source file's entry through the workspace resolver's
   data-source rules (`feature.cross_file_resolution` A15-A17). Unlike
@@ -280,7 +291,9 @@ issues: ["#41"]
     variable is one whose class is settled: every assignment to it in the
     procedure holding the site (or in the code outside every procedure)
     is a statement that is `CreateUdObject("Class", …)` and nothing else,
-    always of one class, and it is not a parameter. Each step, to the
+    always of one class, it is not a parameter, and no code block, no
+    `SetByName` with its name in a string and no assignment within an
+    expression assigns it. Each step, to the
     class a variable was created as and to a parent, is taken only when
     the name resolves to exactly one class file; a class met before ends
     the walk, and for `Base:` the class holding the call counts as met. So
@@ -307,7 +320,7 @@ issues: ["#41"]
 - A3: Given `:PROCEDURE Helper;` and a dispatch string spelled `DoProc("helper")`, when go-to-definition is invoked, then the declaration is found despite the case difference.
 - A4: Given a file-level `:PUBLIC globalVar;` and a procedure-local `:DECLARE globalVar;`, when go-to-definition is invoked on a use inside that procedure, then the local declaration is returned, not the file-level one.
 - A5: Given `SQLExecute(...)` or a keyword such as `:IF`, when go-to-definition is invoked on it, then the response is null — built-ins and keywords must not navigate anywhere.
-- A6: Given `DoProc("SomeProc")` where `SomeProc` is not defined in the current file, when go-to-definition is invoked, then the response is null — 1-part targets are same-script by language semantics and never resolve cross-file; a dotted target that resolves nowhere in the workspace is null too.
+- A6: Given `DoProc("SomeProc")` where neither the current file nor a script it includes defines `SomeProc`, when go-to-definition is invoked, then the response is null, also where another script of the workspace has a `SomeProc`; a dotted target that resolves nowhere in the workspace is null too.
 - A7: Given `ExecFunction("Calculate")` with a same-file `:PROCEDURE Calculate;`, when go-to-definition is invoked inside the string, then nothing is returned: a one-part ExecFunction name is a script's.
 - A8: Given `ExecFunction("Cat.Script.Proc")` where the workspace contains that script with that procedure, when go-to-definition is invoked inside the string, then a Location in the target file at the procedure's line is returned.
 - A9: Given `ExecFunction("Cat.Script")` resolving to a workspace script with a file-level `:PARAMETERS`, when go-to-definition is invoked, then the Location is that script's entry point at the `:PARAMETERS` line.
@@ -333,6 +346,7 @@ issues: ["#41"]
 - A29: Given `:INHERIT Rules.BaseRule;` in a class file, or `CreateUdObject("Rules.DueRule")`, `CreateUdObject([Rules.DueRule], {1})` or `CreateUdObject('rules.duerule')` anywhere, when go-to-definition is invoked at the start of the path or the string's content, inside it or at its end, then the range covers exactly the name on that class's `:CLASS` statement, also below a comment, indented, in another letter case, closed or open; on the name of a `:CLASS` statement the answer is that name; a name two class files answer to returns both; a name no class file answers to, and a name built from pieces (`"Rules." + sName`), return null.
 - A30: Given the same classes, where `Rules.DueRule` declares `sName` and `Rules.BaseRule` declares `nDays` outside every procedure, when go-to-definition is invoked on the member in `Me:sName`, `Base:nDays`, `oRule:sName` or `oRule:nDays`, then the range covers exactly the field's name in its `:DECLARE`, in the class or the nearest ancestor that declares it, and never a like-named field of another class; on a member no class of the chain declares (`oRule:sNote := "n";`) the answer is the one it was: the statement that first gives the object the property.
 - A31: Given `oGiven:Days(1)` on a parameter, `oTwice:Double(2)` on a variable created as two classes, a member of an object whose class name two class files answer to, an inherited member of a class whose parent resolves to no class file or to two, `Base:` in a class that names itself as its parent or round a circle of classes back to itself, a method no class of the chain declares (`o:Gone(1)`, `o:AddProperty("a")`), and `Me:` or `Base:` in a file that is no class, when go-to-definition or hover is invoked on the member, then nothing is answered, while `Me:` to the class's own members still is; in a class file being typed (`:CLASS ;`, `:INHERIT Rules.;`, `Me:` with nothing after it, a call cut off) every position answers without a fault; and with no workspace index `Me:Double(…)` still goes to the class's own procedure, while what another file declares is null.
+- A32: Given a script with `:INCLUDE Rules.Lib;` and one that includes that script, neither with a procedure `MaxDays` of its own, and `:PROCEDURE MaxDays;` in `Rules.Lib`, when go-to-definition is invoked inside `DoProc("MaxDays")` in either, in any letter case and with the files open or closed, then the name on that `:PROCEDURE` is returned; in a script that includes `Rules.Lib` and has a `MaxDays` itself, its own is; and through an `:INCLUDE` that names more than one file, or a class file, nothing is.
 
 ## Rationale
 

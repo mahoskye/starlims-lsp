@@ -196,7 +196,7 @@ Any editor supporting LSP can use this server. Configure it to:
 
 ## Configuration
 
-The server accepts settings under the `ssl` key, both as `initializationOptions` and via `workspace/didChangeConfiguration`. Every field is optional; omitted fields keep their defaults. For example (`rules` here promotes one rule from the hidden info tier to a warning):
+The server accepts settings under the `ssl` key, both as `initializationOptions` and via `workspace/didChangeConfiguration`. Every field is optional; omitted fields keep their defaults. A client with the `workspace.configuration` capability is also asked for them once per workspace folder. For example (`rules` here promotes one rule from the hidden info tier to a warning):
 
 ```json
 {

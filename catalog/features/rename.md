@@ -18,6 +18,8 @@ tests:
   - internal/server/symbol_cursor_test.go
   - internal/server/rename_left_calls_test.go
   - internal/server/rename_datasource_callers_test.go
+  - internal/server/rename_methods_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2025-12-05
     ref: "vs-code-ssl-formatter#40"
@@ -808,6 +810,15 @@ history:
       brackets are read by the quote flow; a procedure rename counts
       calls by built names; LimsType's code is read for calls;
       reasons name procedures in order; folds are bounded.
+  - date: 2026-12-24
+    ref: "issue #400"
+    note: >-
+      A method renamed from its header takes its `Me:`, `Base:` and
+      settled-variable calls with it, in every file, and so does a
+      procedure of a script a class includes. Only the header changed, and
+      the class called a method it no longer had. Calls on a receiver
+      nothing settles are named in the message, and so is a class with an
+      overriding or overridden method, which keeps the old name.
 issues: ["#43", "#125"]
 ---
 
@@ -1276,14 +1287,31 @@ issues: ["#43", "#125"]
   at request time — open buffers from the live parse, closed files re-read
   from disk — never from indexed positions; a site that vanished on disk
   produces no edit.
-- Procedures defined in `:CLASS` files MUST refuse the cross-file path:
-  their methods are called from other scripts as `obj:Method()` /
-  `Base:Method()`, and rename edits none of those calls, so a
-  workspace-wide rename would silently break those callers. References
-  lists the ones whose class the code settles (feature.references
-  A32); rename does not act on that list. Same-file rename inside the
-  class file remains available (its blind spot predates this feature; see
-  Known gaps).
+- **Methods.** A method renamed from its header takes with it the calls
+  that references lists as reaching it (feature.references, "Classes"):
+  `Me:Name(…)` in the class and the classes that inherit it, `Base:Name(…)`,
+  and `oVar:Name(…)` on a variable whose class is settled, in open files
+  and closed ones. A procedure of a script a class includes is a method of
+  that class, and the same holds for it.
+  - A call that reaches a method of the same name in another class, an
+    override among them, MUST stay as it is.
+  - A call that may reach the method and is not certain to MUST stay, and
+    is counted in the calls-left message: one on a receiver nothing
+    settles (a parameter, an element, inside a code block,
+    `ExecInternal`), one through a class name that more than one file
+    answers to, `Me:` in a script that classes include, `Me:` in a
+    parent that does not have the method itself, and one a nearer class may
+    have from an `:INCLUDE` that names no file of the workspace, or
+    several. A call on an object of a
+    built-in class (`oMail := Email{};`) is none of them.
+  - A class above or below in the line of inheritance that has a method of
+    the old name keeps it. Until the rename the nearest one ran on each
+    object; after it a call of the new name does not run the other. The
+    server says so in a second `window/showMessage` warning that names the
+    classes.
+  - No dispatch string runs a class's method
+    (diag.execfunction_class_target). One that names it is not edited, and
+    is counted; a rename that starts in such a string is refused.
 - Without a workspace index, rename behaves exactly as the single-file
   contract: a single WorkspaceEdit against the current document.
 - Edit and prepare-rename ranges count characters in UTF-16 code units, the
@@ -1330,7 +1358,7 @@ issues: ["#43", "#125"]
 - A9: Given the cursor on the last segment of `ExecFunction("CAT.SCRIPT.CalcTotal")`, when prepare-rename is invoked, then the segment range and `CalcTotal` as placeholder are returned.
 - A10: Given a procedure renamed from its declaration with a dotted dispatch site in another (closed) file, when the rename executes, then the WorkspaceEdit spans both files — the caller edit replaces the last segment only, with quotes and the `CAT.SCRIPT.` prefix intact and exactly the supplied casing.
 - A11: Given a dispatch site whose target resolves to multiple candidate files, when the rename executes, then that site receives no edit, and when the renamed procedure is one of the candidates the site is counted in the message the server shows (A40).
-- A12: Given a procedure defined in a `:CLASS` file, when a rename is requested from its declaration, then edits stay within the class file; when requested from a dispatch string targeting it in another file, then the rename is refused with no edits.
+- A12: Given a procedure defined in a `:CLASS` file and an `ExecFunction` string that names it in another file, when a rename is requested from its declaration, then that string is not edited and is counted in the calls-left message; when requested from inside the string, then the rename is refused with no edits.
 - A13: Given no workspace index, when a procedure rename executes, then the WorkspaceEdit targets the current document only, identical to the single-file behavior.
 - A14: Given a dotted dispatch self-site inside the definition file, when the rename executes, then its last segment is edited alongside the declaration and identifier uses.
 - A15: Given the cursor on a category or script segment of a dotted dispatch string, when prepare-rename is invoked, then the rename is rejected.
@@ -1363,6 +1391,10 @@ issues: ["#43", "#125"]
 - A42: Given `Server Scripts/Core/Helpers.srvscr` with a procedure `Total`, no `Reports/Helpers`, and callers `"Core.Helpers.Total"` and `"Reports.Helpers.Total"`, when `Total` is renamed, then the call that names `Core` is edited, the call that names `Reports` is not, and the warning names the file it is in: a script in the canonical layout is in one category only, and the SSL runner answers "Script not found" for the second call.
 - A44: Given `Orders/Helpers.ssl` and `Lab/Helpers.ssl`, each with a procedure `Total`, and the calls `"Helpers.Total"` and `"Reports.Helpers.Total"`, when rename is invoked on `Total` in either call, then no edit is returned and the error says the first may be any of 2 procedures and that no procedure in the workspace is the second.
 - A43: Given `Core/Consts` with `:PUBLIC gLimit;`, `Core/Use` with `:INCLUDE Core.Consts;` and `nOut := gLimit + 1;`, `Core/Lib` with procedures `Twice` and `Quad`, and `Core/Main` with `:INCLUDE Core.Lib;` and a procedure `Triple`, when `gLimit` is renamed in `Use` or in `Consts`, `Triple` to `Quad` from its header or a dotted call, or `Quad` in `Lib` to `Triple`, then each is refused with an error that names `:INCLUDE`, and prepare-rename on `gLimit` in `Use` answers the error; a variable of `Use` itself, a `:PUBLIC` of a script no one includes, and `Triple` to a free name still rename.
+- A45: Given `Rules.Shape` with `:PROCEDURE Area;` and `Me:Area()`, `Rules.Square` that inherits it with `Base:Area()` and `me:AREA()`, and a script whose variable is created as `Rules.Square` and calls `Area()` on it, when `Area` is renamed from its header, with the other files open or closed, then the header and those four calls take the new name and no message is shown; a closed caller that changed on disk since it was indexed is edited where its call is now; and without a workspace index the class's own `Me:` calls are edited.
+- A46: Given a `Rules.Round` that inherits `Rules.Shape` and has its own `Area`, when `Area` of `Rules.Shape` is renamed, then `Base:Area()` in `Rules.Round` is edited, its header, its `Me:Area()` and a call on an object of it are not, and one warning names `Rules.Round` as having a method `Area`; renamed from `Rules.Round`, its header, its `Me:Area()` and the calls on its objects are edited, its `Base:Area()` and the parent's calls are not, and the warning names `Rules.Shape`.
+- A47: Given calls of `Area()` on a parameter, on a code block's parameter, on `Me` in a parent that has no such method, on an object of a built-in class, and on `Me` in an unrelated class with its own `Area`, when `Area` of the child is renamed, then none of them is edited, and the calls-left message counts the first three and names their files; so it counts a call on a variable that a code block, `SetByName("o", …)` or an assignment within an expression assigns, a call in a class with an `:INCLUDE` that names no file or several of which one has an `Area`, and one in the header of a SQL data source, open or closed.
+- A48: Given `:PROCEDURE Total;` in a script a class includes, when it is renamed, then `Me:Total()` in the class and `oVar:Total()` on an object of it are edited, and `Me:Total()` in the included script itself is left and counted.
 
 ## Rationale
 
@@ -1384,9 +1416,9 @@ renamed).
 Cross-file rename (issue #125) inverts references' liberality: a missed
 reference costs a click, a wrong edit corrupts a call site, so only
 unambiguous resolutions are written (the issue #125 unambiguous-write
-rule) and class-file procedures refuse the cross-file path outright (the
-issue #125 class-file gate) — an honest refusal beats a rename that
-silently breaks every `obj:Method()` caller it cannot see. Edits are always
+rule). A method's calls are written by the same measure: the ones whose
+class the code settles are certain, and the rest are said, since a rename
+that leaves a call without a word looks complete (issue #400). Edits are always
 recomputed from current content because the index may be stale against
 unsaved or external changes; emitting edits from indexed positions could
 splice the new name into the wrong bytes.
@@ -1397,18 +1429,14 @@ splice the new name into the wrong bytes.
   its `?name?` placeholder, though references, highlight and definition
   answer there: prepare-rename refuses every string but the last segment
   of a dotted dispatch target. A rename from code edits the placeholder.
-- **Class-method channel.** `obj:Method()` / `Me:Method()` /
-  `Base:Method()` calls are not edited by a rename; the issue #125
-  class-file gate refuses cross-file rename for class-file procedures
-  rather than break those callers, and a rename from a method's header
-  still changes the class file alone and leaves them on the old name.
-  References now finds the calls whose class is settled
-  (feature.references A32), so the gate is relaxable for those.
+- **Methods on objects nothing settles.** `oVar:Method()` on a parameter,
+  a member, an element or a call's result is left on the old name and
+  named in the message ("Methods").
 - **Include-spliced 1-part calls.** A 1-part `DoProc("Foo")` in a script
   that includes the definition file, at any level through includes that
-  each name one file, and has no `Foo` of its own, is edited. One in
-  another script joined to it by :INCLUDE is left and named in the
-  calls-left message. References, definition, hover and the call graph
-  do not yet follow such a call.
+  each name one file, and has no `Foo` of its own, is edited, as
+  definition and references follow it. One in another script joined to it
+  by :INCLUDE is left and named in the calls-left message. A rename does
+  not start from such a string.
 - **Concatenated dispatch strings.** `DoProc("CAT." + sName)` is never
   edited.

@@ -10,6 +10,7 @@ severity_overridable: true
 suppressible: true
 tests:
   - internal/providers/providers_test.go
+  - internal/providers/colon_logical_operator_test.go
 history:
   - date: 2026-01-14
     ref: "commit 567b287"
@@ -100,6 +101,13 @@ history:
       after any operand: the AND was missed, the string read as code, and
       Fix All rewrote it (the SSL runner: .F. where .T.). Raised by an
       independent checker.
+  - date: 2026-12-24
+    ref: "issue #406"
+    note: >-
+      `:AND.` and `:OR.`, the operator opened with a colon, are reported
+      as a whole, with a fix. They gave two findings, a stray `.` and an
+      unknown keyword or a member, neither of which said what was meant,
+      and no fix.
 ---
 
 ## Behavior
@@ -126,6 +134,13 @@ Operator position (issue #165):
   ends an operand too: in `o.N AND bA` the `AND` is flagged.
 
 Each mistake is reported at once, so Fix All leaves no bare word behind.
+
+`:AND.` and `:OR.` after an operand, the operator with a colon in the place
+of its first full stop (`bA :AND. bB`), are the same mistake: one finding
+on the whole `:AND.`, whose fix writes `.AND.`. What other rules say of
+its pieces is dropped. This holds where the last full stop stands by
+itself. In `bA :AND.bB` it is part of the next name, as in the member
+access `o:And.Name`, and the findings of the pieces stay.
 
 The bare word is the one finding: `bA AND (bB)` and `NOT (bA)` are not
 also reported as calls by `diag.direct_procedure_call`, and in
@@ -177,6 +192,18 @@ Both bare words: the `AND` before `NOT` is no operand.
 :PROCEDURE Demo;
 :DECLARE bReady, bDone;
 :IF bReady AND NOT bDone;
+:ENDIF;
+:ENDPROC;
+```
+
+### Flags
+
+A colon in the place of the first full stop.
+
+```ssl
+:PROCEDURE Demo;
+:DECLARE bReady, bDone;
+:IF bReady :AND. bDone;
 :ENDIF;
 :ENDPROC;
 ```

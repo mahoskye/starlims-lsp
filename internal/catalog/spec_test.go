@@ -201,6 +201,10 @@ func applySpecOptions(t *testing.T, e *Entry, target any) {
 			}
 			field.SetString(s)
 		case reflect.Slice:
+			if field.Type().Elem().Kind() == reflect.Struct {
+				setStructs(t, e, key, field, raw)
+				continue
+			}
 			if field.Type().Elem().Kind() != reflect.String {
 				t.Fatalf("%s: spec_options %q: unsupported slice type", e.Path, key)
 			}
@@ -221,4 +225,30 @@ func applySpecOptions(t *testing.T, e *Entry, target any) {
 			t.Fatalf("%s: spec_options %q: unsupported field kind %s", e.Path, key, field.Kind())
 		}
 	}
+}
+
+// setStructs sets a list of structs from a list of maps whose keys name
+// their string fields.
+func setStructs(t *testing.T, e *Entry, key string, field reflect.Value, raw any) {
+	t.Helper()
+	items, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("%s: spec_options %q wants a list", e.Path, key)
+	}
+	out := reflect.MakeSlice(field.Type(), len(items), len(items))
+	for i, item := range items {
+		values, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: spec_options %q wants a list of maps", e.Path, key)
+		}
+		for name, value := range values {
+			f := out.Index(i).FieldByNameFunc(func(n string) bool { return strings.EqualFold(n, strings.ReplaceAll(name, "_", "")) })
+			s, isString := value.(string)
+			if !f.IsValid() || f.Kind() != reflect.String || !isString {
+				t.Fatalf("%s: spec_options %q: %q is no string field", e.Path, key, name)
+			}
+			f.SetString(s)
+		}
+	}
+	field.Set(out)
 }

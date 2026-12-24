@@ -7,10 +7,12 @@
 package providers
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
+	"starlims-lsp/internal/parser"
 )
 
 // ClassSiteKind classifies a class site.
@@ -101,6 +103,12 @@ func ExtractClassMemberSites(tokens []lexer.Token) []ClassSite {
 // has one of the name.
 func ExtractMemberSites(tokens []lexer.Token) (sites, unsettled []ClassSite) {
 	scopes, classes := variableClasses(tokens)
+	return memberSites(tokens, func(i int, name string) string { return classes[scopes[i]][name] })
+}
+
+// memberSites is ExtractMemberSites with the class of the variable name,
+// in lower case, at a token given by classAt.
+func memberSites(tokens []lexer.Token, classAt func(i int, name string) string) (sites, unsettled []ClassSite) {
 	inline := InlineBodyAt(tokens)
 	for i, token := range tokens {
 		if inline(tokenToRange(token).Start) {
@@ -112,7 +120,7 @@ func ExtractMemberSites(tokens []lexer.Token) (sites, unsettled []ClassSite) {
 			// on an object of any class (Me there is whichever runs it): an
 			// unsettled site, which the problems rules do not judge.
 			if block := readCodeBlock(token); block != nil {
-				in, loose := ExtractMemberSites(block.body())
+				in, loose := memberSites(block.body(), func(int, string) string { return "" })
 				for _, site := range append(in, loose...) {
 					if site.Kind == ClassMethod {
 						site.Class, site.Receiver = "", ""
@@ -166,7 +174,7 @@ func ExtractMemberSites(tokens []lexer.Token) (sites, unsettled []ClassSite) {
 				switch {
 				case strings.EqualFold(site.Receiver, "Me"), strings.EqualFold(site.Receiver, "Base"):
 				default:
-					class := classes[scopes[i]][strings.ToLower(site.Receiver)]
+					class := classAt(i, strings.ToLower(site.Receiver))
 					if class == "" {
 						if site.Kind == ClassMethod {
 							unsettled = append(unsettled, site)
@@ -404,6 +412,15 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 			}
 		}
 		scopes[i] = scope
+		// A code block may run anywhere, SetByName gives a variable any
+		// value, and an assignment within an expression is not read: a
+		// variable one of them assigns holds an object of any class.
+		if token.Type == lexer.TokenCodeBlock || token.Type == lexer.TokenIdentifier {
+			assignedElsewhere(tokens, i, 0, func(name string) {
+				mark(assigned, scope, name)
+				unsettle(unsettled, classes, scope, name)
+			})
+		}
 		if token.Type != lexer.TokenIdentifier {
 			continue
 		}
@@ -456,6 +473,49 @@ func variableClasses(tokens []lexer.Token) ([]int, map[int]map[string]string) {
 		}
 	}
 	return scopes, classes
+}
+
+// assignedElsewhere calls each with the lowercased name of every variable
+// that the token at i assigns other than by a statement of its own: a code
+// block, at any depth, that assigns one it does not take as a parameter,
+// SetByName("o", …), and `(o := …)` within an expression.
+func assignedElsewhere(tokens []lexer.Token, i, depth int, each func(string)) {
+	token := tokens[i]
+	if token.Type == lexer.TokenCodeBlock {
+		if depth >= maxNestedCodeBlockDepth {
+			return
+		}
+		block := readCodeBlock(token)
+		if block == nil {
+			return
+		}
+		body := block.body()
+		for j := range body {
+			if body[j].Type != lexer.TokenCodeBlock && body[j].Type != lexer.TokenIdentifier {
+				continue
+			}
+			assignedElsewhere(body, j, depth+1, func(name string) {
+				if !slices.ContainsFunc(block.Parameters, func(p parser.VariableInfo) bool { return strings.EqualFold(p.Name, name) }) {
+					each(name)
+				}
+			})
+		}
+		return
+	}
+	next := nextSignificantTokenIndex(tokens, i+1)
+	if next < 0 || !IsStandaloneReceiver(tokens, i) {
+		return
+	}
+	switch {
+	case tokens[next].Text == ":=" && (depth > 0 || !atStatementStart(tokens, i)):
+		each(strings.ToLower(token.Text))
+	case tokens[next].Text == "(" && strings.EqualFold(token.Text, "SetByName"):
+		if arg := nextSignificantTokenIndex(tokens, next+1); arg >= 0 {
+			if name, ok := stringContent(tokens[arg]); ok {
+				each(strings.ToLower(strings.TrimSpace(name)))
+			}
+		}
+	}
 }
 
 // unsettle records that the variable's class is not settled in the scope.

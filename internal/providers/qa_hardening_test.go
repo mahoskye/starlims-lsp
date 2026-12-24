@@ -4230,6 +4230,14 @@ func TestDecisionPass_Round21DigitLogicalSegmentsAndCodeBlockAdjacency(t *testin
 		}
 	}
 
+	//    A procedure may have such a name, which is then no member.
+	for _, name := range []string{"o.AND2", "o.OR2_3", "o.NOT2"} {
+		src := ":PROCEDURE " + name + ";\n:RETURN 1;\n:ENDPROC;\n"
+		if got := codesOf(t, src, DefaultDiagnosticOptions(), CodeDotPropertyAccess); len(got) != 0 {
+			t.Errorf("%q: %v, want no dot_property_access", src, got)
+		}
+	}
+
 	// 3. Adjacency guard in dottedNameFromOpt: `{|a|.b}` must not merge header `a`
 	//    with body `.b` across the stripped `|` delimiter into outer `a.b`.
 	{

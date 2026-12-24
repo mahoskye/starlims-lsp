@@ -11,6 +11,7 @@ config:
 tests:
   - internal/providers/semantic_tokens_test.go
   - internal/server/semantic_tokens_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2026-11-03
     ref: "issue #366"
@@ -32,6 +33,11 @@ history:
     note: >-
       A dispatch target inside a code block is marked like any other
       (feature.references A27).
+  - date: 2026-12-24
+    ref: "issue #399"
+    note: >-
+      A one-part `DoProc` whose procedure an included script has is a
+      dispatch target that resolves, as go to definition now follows it.
 issues: []
 ---
 
@@ -90,7 +96,8 @@ Rules:
   its severity, and despite any suppression comment. Where the check reports
   a name once, at its first undeclared use, the token marks each undeclared
   use. A use after an assignment to the name is declared, as it is for the
-  check. The check's gates apply: nothing is `unknown` in a data source, nor
+  check. The bare word of diag.bare_keyword_statement (`EXITFOR;`) is
+  `unknown` too: it is read as such a name, and its own rule reports it. The check's gates apply: nothing is `unknown` in a data source, nor
   in a file with an `:INCLUDE` that was not read.
 - **Unparsed statements** get no tokens: a statement diag.undeclared_variable
   would stay silent in, because it is text a comment's early `;` stranded or
@@ -101,8 +108,8 @@ Rules:
 - **Unclassified names** get no token, so the grammar's colour stands: a name
   the parser cannot place, such as one after `:INHERIT` or `:REGION`.
 - **Dispatch targets** resolve as go to definition resolves them
-  (feature.definition), inside a code block too: a one-part target names a procedure of this file, any
-  other goes through the workspace index. The token covers the string's
+  (feature.definition), inside a code block too: a one-part target names a
+  procedure of this file or of a script it includes, any other goes through the workspace index. The token covers the string's
   content, quotes excluded. A target that does not resolve has no token, so
   the string's own colour marks it. While the index is still being built,
   targets in files not yet read have no token; the client's next request
@@ -122,7 +129,7 @@ Rules:
 - A6: Given a predefined global, a status keyword, `Me` and `Base`, when tokens are built, then the first two are `variable` with `defaultLibrary` and `readonly`, the last two `variable` with `defaultLibrary`, and a name the file declares over a predefined one is classified by its declaration.
 - A7: Given calls, instantiations and member access, when tokens are built, then a listed function or class has `defaultLibrary` and an unlisted one does not, a member followed by `(` is `method` and any other `property`.
 - A8: Given a name used with no declaration, when tokens are built, then every undeclared use is `variable` with `unknown`, a use after an assignment to it is plain `variable`, and an assignment target is plain `variable`.
-- A9: Given any SSL fixture in the repository, when tokens and diag.undeclared_variable run with the same options, then the names with an `unknown` token are exactly the names the check reports, and each finding's position holds an `unknown` token; a fixture holding a suppression comment is checked in the first direction only.
+- A9: Given any SSL fixture in the repository, when tokens and diag.undeclared_variable run with the same options, then the names with an `unknown` token are exactly the names the check or diag.bare_keyword_statement reports, and each finding's position holds an `unknown` token; a fixture holding a suppression comment is checked in the first direction only.
 - A10: Given a statement that fails to parse on its first line, or prose a comment's early `;` stranded, when tokens are built, then none of its names has a token, and a name whose first undeclared use lies there is not `unknown` anywhere.
 - A11: Given an `:INCLUDE` that was not read, when tokens are built, then nothing is `unknown`; given a resolved `:INCLUDE`, a name the included script declares is `variable`, and a name it does not declare is `unknown`.
 - A12: Given a plain SQL data source, when tokens are built, then there are none; given a header above an SQL body, only the header has tokens; given an SSL data source, nothing is `unknown`, and a directive's bare value has no token.
@@ -132,6 +139,7 @@ Rules:
 - A16: Given a range, when the client sends `textDocument/semanticTokens/range`, then the result holds only the tokens that touch the range, the first encoded from the document's start; a document that is not open answers null.
 - A17: Given keywords, operators and literals, when tokens are built, then none has a token, nor a function named without its call.
 - A18: Given a class file with `:CLASS Name;`, an `:INHERIT`, and a method holding `:LABEL Name;` and the joined `:LABELName;`, when tokens are built, then the class name is `class` with `declaration` and the label name `label` with `declaration`, and the `:INHERIT` parent and the joined label have no token; a string that holds a label's text has none either.
+- A19: Given a script that includes `Rules.Lib` and calls `DoProc("MaxDays")`, a procedure only `Rules.Lib` has, when tokens are built, then the string's content is `function`; a name neither has gets no token.
 
 ## Rationale
 

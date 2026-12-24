@@ -230,7 +230,8 @@ path after `:INCLUDE` is not such an argument and is read as it was: bare
 **Dispatch resolution** (`DoProc`/`ExecFunction` string targets):
 
 - 1-part targets are same-script by language semantics and never resolve
-  cross-file. (A bare `ExecFunction("Name")` workspace fallback was
+  cross-file here. The scripts an `:INCLUDE` brings in are part of the
+  script: the features look there themselves (feature.definition A32). (A bare `ExecFunction("Name")` workspace fallback was
   deliberately omitted; revisit with usage evidence.)
 - 2-part `A.B`: rule 1 — category `A` + script `B` → the script's **entry
   point** (the file-level `:PARAMETERS` line when present, else the first

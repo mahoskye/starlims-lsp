@@ -112,8 +112,9 @@ files do (feature.diagnostics_pipeline A35).
 
 It must NOT flag:
 
-- a target whose script or class is not in the workspace, is there more
-  than once under the name, or is there only under another category;
+- a target whose script or class is not in the workspace (for a script,
+  the opt-in `unknown_script`), is there more than once under the name, or
+  is there only under another category;
 - a two-part target (`Helpers.Total`, `Orders.Helpers`), which has two
   readings;
 - a one-part `ExecFunction("Name")`, a target built by an expression, and

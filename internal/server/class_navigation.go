@@ -191,6 +191,10 @@ type classSymbol struct {
 	// class is the class in the chain the member was found in: the file
 	// uri names, or the class that includes it.
 	class string
+	// unsure records that a class nearer to the object includes a script
+	// that is not in the workspace, or one of several that may have the
+	// method: the call may run that one.
+	unsure bool
 	// others are the further class files an ambiguous class target names.
 	others []string
 }
@@ -204,6 +208,7 @@ type classSymbol struct {
 // itself as its parent, or a circle of classes, has no parent to ask.
 func (n *classNav) member(start, below, name string, method bool) *classSymbol {
 	seen := map[string]bool{below: true}
+	unsure := false
 	for uri := start; uri != "" && !seen[uri]; {
 		seen[uri] = true
 		class := n.file(uri)
@@ -212,11 +217,12 @@ func (n *classNav) member(start, below, name string, method bool) *classSymbol {
 		}
 		if method {
 			if p := class.proc(name); p != nil {
-				return &classSymbol{kind: symbolMethod, uri: uri, name: p.Name, class: uri}
+				return &classSymbol{kind: symbolMethod, uri: uri, name: p.Name, class: uri, unsure: unsure}
 			}
 			if script, p := n.included(class, name, map[string]bool{uri: true}); p != nil {
-				return &classSymbol{kind: symbolMethod, uri: script, name: p.Name, class: uri}
+				return &classSymbol{kind: symbolMethod, uri: script, name: p.Name, class: uri, unsure: unsure}
 			}
+			unsure = unsure || n.mayInclude(class, name, map[string]bool{uri: true})
 		} else if f := class.field(name); f != nil {
 			return &classSymbol{kind: symbolField, uri: uri, name: f.Name, class: uri}
 		}
@@ -252,6 +258,31 @@ func (n *classNav) included(f *navFile, name string, seen map[string]bool) (stri
 		}
 	}
 	return "", nil
+}
+
+// mayInclude reports whether a script f includes, at any level, may have
+// the procedure although included did not find it: the include names no
+// file of the workspace, or several, one of which has or may have it.
+func (n *classNav) mayInclude(f *navFile, name string, seen map[string]bool) bool {
+	if n.s.workspaceIndex == nil {
+		return len(f.includes) > 0
+	}
+	for _, target := range f.includes {
+		resolved := n.s.workspaceIndex.ResolveIncludeTarget(target)
+		if len(resolved) == 0 {
+			return true
+		}
+		for _, r := range resolved {
+			if seen[r.URI] {
+				continue
+			}
+			seen[r.URI] = true
+			if script := n.file(r.URI); script == nil || script.proc(name) != nil || n.mayInclude(script, name, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // resolve returns what a site of the file holder names, or nil: the class

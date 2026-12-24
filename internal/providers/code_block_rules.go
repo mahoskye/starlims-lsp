@@ -159,6 +159,7 @@ func checkCodeBlockBodies(tokens []lexer.Token, procedures []parser.ProcedureInf
 		diagnostics = append(diagnostics, checkSpacedSkipCommas(body, trailingRuns)...)
 		diagnostics = append(diagnostics, checkFormatArgNotArray(body, calls)...)
 		diagnostics = append(diagnostics, checkDoProcArgsNotArrayLiteral(body, calls)...)
+		diagnostics = append(diagnostics, checkSQLValuesMisplaced(body, calls)...)
 		diagnostics = append(diagnostics, checkIIfGuardIneffective(body, calls)...)
 		diagnostics = append(diagnostics, checkBuiltinExcessArguments(body, calls)...)
 		diagnostics = append(diagnostics, checkNilMethodCalls(body)...)

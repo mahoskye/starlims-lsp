@@ -113,7 +113,7 @@ func (s *SSLServer) completionItems(uri string, params *protocol.CompletionParam
 	// controls the ambient Request:/Response: member surface (issue #123).
 	endpointFile := false
 	if content, ok := s.documents.GetDocument(uri); ok {
-		endpointFile = isEndpointFile(uri, content, s.settings.EndpointPatterns)
+		endpointFile = isEndpointFile(uri, content, s.settingsFor(uri).EndpointPatterns)
 	}
 
 	// Context-aware shortcuts: if the cursor is right after `<ClassName>{`
@@ -349,10 +349,6 @@ func typingMemberName(tokens []lexer.Token, line, column int) bool {
 		}
 		if name, receiver := tokens[idx], tokens[idx-1]; name.Type == lexer.TokenKeyword &&
 			name.Line == line && name.Column < column && column <= name.Column+name.RuneLen() {
-			if receiver.Type == lexer.TokenString ||
-				(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}") {
-				return true
-			}
 			if strings.HasPrefix(name.Text, ":") && receiver.Offset+receiver.RuneLen() == name.Offset && endsReceiverAt(tokens, idx-1) {
 				return true
 			}
@@ -759,6 +755,11 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 				if md == "" && dt.IsDoProc {
 					md = providers.ProcedureHoverMarkdown(dt.Raw, providers.NonInlineProcedures(cache.Tokens, cache.Procedures))
 				}
+				if md == "" && len(dt.Parts) == 1 {
+					if syms := s.classNav().includedProcedure(uri, dt.Raw); dt.IsDoProc && len(syms) > 0 {
+						md = (liveResolver{s}).renderResolutionHover([]IndexResolution{{URI: syms[0].uri, ProcName: syms[0].name}})
+					}
+				}
 				if md != "" {
 					return &protocol.Hover{
 						Contents: protocol.MarkupContent{
@@ -811,7 +812,7 @@ func (s *SSLServer) handleHover(context *glsp.Context, params *protocol.HoverPar
 		}
 	}
 
-	endpointFile := isEndpointFile(uri, content, s.settings.EndpointPatterns)
+	endpointFile := isEndpointFile(uri, content, s.settingsFor(uri).EndpointPatterns)
 
 	// Member hover for typed receivers and shape-inferred UDObject
 	// receivers (feature.hover A15-A16, issue #123): a known receiver's
@@ -923,6 +924,9 @@ func (s *SSLServer) handleDefinition(context *glsp.Context, params *protocol.Def
 	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
 		locations = nav.declaration(sym)
 	}
+	for _, sym := range nav.includedProcedureAt(uri, cache.Tokens, line, column) {
+		locations = append(locations, nav.declaration(sym)...)
+	}
 	if locations == nil {
 		locations = providers.FindDefinitionCrossFile(
 			content,
@@ -992,6 +996,13 @@ func (s *SSLServer) handleReferences(context *glsp.Context, params *protocol.Ref
 	nav := s.classNav()
 	if sym := nav.symbolAt(uri, line, column, false); sym != nil {
 		return s.outputPositions().locations(nav.references(sym, params.Context.IncludeDeclaration, "")), nil
+	}
+
+	// Cursor on a 1-part DoProc of a procedure an included script has: the
+	// subject is that procedure.
+	if syms := nav.includedProcedureAt(uri, cache.Tokens, line, column); len(syms) > 0 {
+		return s.outputPositions().locations(s.crossFileProcedureReferences(
+			syms[0].uri, syms[0].name, params.Context.IncludeDeclaration)), nil
 	}
 
 	locations := providers.FindReferencesWithScope(
@@ -1442,7 +1453,7 @@ func formatsToItself(edits []providers.TextEdit, text string) bool {
 // formattingFor is the formatting settings for the document at uri: a
 // data source's say so.
 func (s *SSLServer) formattingFor(uri string) providers.FormattingOptions {
-	opts := s.settings.Formatting
+	opts := s.settingsFor(uri).Formatting
 	opts.DataSource = isDataSourceURI(uri)
 	return opts
 }
@@ -1718,8 +1729,13 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 				if err := s.procedureRenameRefused(res[0].URI, res[0].ProcName, params.NewName); err != nil {
 					return nil, err
 				}
+				// A class's method is no dispatch target: its rename
+				// starts at its header (D8).
+				if s.isClassFile(res[0].URI) {
+					return nil, nil
+				}
 				if changes, left := s.crossFileRename(res[0].URI, res[0].ProcName, params.NewName); changes != nil {
-					s.tellCallsLeft(context, res[0].ProcName, left)
+					s.tellCallsLeft(context, res[0].URI, res[0].ProcName, params.NewName, left)
 					return s.outputPositions().workspaceEdit(changes), nil
 				}
 				// Say why, as the header does, when the target script has
@@ -1746,19 +1762,19 @@ func (s *SSLServer) handleRename(context *glsp.Context, params *protocol.RenameP
 			}
 			return nil, nil
 		}
-		// Subject: a procedure defined in this file — unless a local or
-		// parameter shadows the name at the cursor (F3), which keeps the
-		// scope-aware single-file path. A refusal (class file, D8) falls
-		// back to the same-file path below.
-		if word := lexer.GetWordAtPosition(content, line, column); word != "" {
-			if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
-				if err := s.procedureRenameRefused(uri, procName, params.NewName); err != nil {
-					return nil, err
-				}
-				if changes, left := s.crossFileRename(uri, procName, params.NewName); changes != nil {
-					s.tellCallsLeft(context, procName, left)
-					return s.outputPositions().workspaceEdit(changes), nil
-				}
+	}
+	// Subject: a procedure defined in this file — unless a local or
+	// parameter shadows the name at the cursor (F3), which keeps the
+	// scope-aware single-file path. Without a workspace index only a
+	// class file goes this way, for its own `Me:` calls.
+	if word := lexer.GetWordAtPosition(content, line, column); word != "" && (s.workspaceIndex != nil || providers.IsClassFile(cache.Tokens)) {
+		if procName, ok := procedureSubjectAt(cache, content, word, line, column); ok {
+			if err := s.procedureRenameRefused(uri, procName, params.NewName); err != nil {
+				return nil, err
+			}
+			if changes, left := s.crossFileRename(uri, procName, params.NewName); changes != nil {
+				s.tellCallsLeft(context, uri, procName, params.NewName, left)
+				return s.outputPositions().workspaceEdit(changes), nil
 			}
 		}
 	}
@@ -1821,7 +1837,7 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 		procedures,
 		startLine,
 		endLine,
-		s.settings.InlayHints,
+		s.settingsFor(uri).InlayHints,
 	)
 
 	if len(hints) == 0 {

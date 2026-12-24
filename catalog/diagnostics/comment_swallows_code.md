@@ -30,6 +30,12 @@ history:
       out with `/*/` or with doubled openers (`/*/*`) were reported as
       swallowed code; on the production corpus they were 240 of the
       rule's 248 findings, and the 8 that remain all hold a real `*/`.
+  - date: 2026-12-24
+    ref: "issue #406"
+    note: >-
+      A quick fix ends the comment at its `*/` (feature.code_actions). It
+      is not preferred, so Fix All leaves the comment: the swallowed lines
+      run once it is applied.
 issues:
   - 249
 ---
@@ -50,6 +56,8 @@ Fires at warning severity when a comment token contains a closing `*/`
 followed by a line that looks like a statement — an assignment, a colon
 keyword, or a call. The `*/` in `/*/` is not a closing one: its `*`
 belongs to the `/*` before it. The message names the swallowed fragment.
+A quick fix, not a preferred one, writes the `;` after the `*/`, and the
+lines behind it are code again (feature.code_actions).
 
 It must NOT flag:
 

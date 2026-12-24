@@ -17,29 +17,21 @@ import (
 
 // Cross-file rename orchestration (issue #125 Phase B, feature.rename
 // A9-A15). The write side is conservative where references are liberal:
-// only unambiguously-resolving sites are edited (D1), class-file
-// procedures refuse the cross-file path entirely (D8), and every edit is
-// computed from the file's CURRENT content — open buffers from the live
+// only unambiguously-resolving sites are edited (D1), a class file's
+// procedures are edited at the method calls that reach them and at no
+// dispatch site (D8), and every edit is computed from the file's CURRENT content — open buffers from the live
 // parse, closed files re-read and re-extracted from disk at request time —
 // never from indexed positions (stale-index safety).
 
 // crossFileRename renames the procedure procName defined in defURI to
 // newName across the workspace. Returns nil when the rename is refused
-// (invalid name, class-file definition, unresolvable declaration). left
+// (invalid name, unresolvable declaration). left
 // counts, by file, the calls that may mean this procedure and were not
 // edited because they may as well mean another.
 func (s *SSLServer) crossFileRename(defURI, procName, newName string) (changes map[string][]providers.TextEdit, left map[string]int) {
 	if !providers.IsValidNewName(newName) {
 		return nil, nil
 	}
-	// D8: procedures in class files are callable cross-file through
-	// obj:Method()/Base:Method() bare identifiers this design cannot see —
-	// a workspace rename would silently break them. Refused; the caller
-	// may still fall back to the same-file path for in-file subjects.
-	if s.isClassFile(defURI) {
-		return nil, nil
-	}
-
 	content, procs, vars, ok := s.definitionFileSymbols(defURI)
 	if !ok {
 		return nil, nil
@@ -60,19 +52,29 @@ func (s *SSLServer) crossFileRename(defURI, procName, newName string) (changes m
 	// Dispatch-site edits: dotted sites everywhere (including dotted
 	// self-sites in the definition file, which the provider's whole-content
 	// match cannot see), last segment only, unambiguous resolutions only.
-	siteEdits, left := s.dispatchSiteEdits(defURI, procName, newName)
-	for uri, edits := range siteEdits {
-		changes[uri] = append(changes[uri], edits...)
-	}
-	// A procedure of a script a class includes is a method of the class:
-	// its member calls (`o:Total()`) are not edited, and are named (the
-	// SSL runner: "Method not found: Total" after the rename).
-	for _, at := range s.methodSiteReferences(defURI, procName) {
-		if left == nil {
-			left = map[string]int{}
+	left = map[string]int{}
+	take := func(edits map[string][]providers.TextEdit, uncertain map[string]int) {
+		for uri, list := range edits {
+			changes[uri] = append(changes[uri], list...)
 		}
-		left[at.URI]++
+		for uri, n := range uncertain {
+			left[uri] += n
+		}
 	}
+	if s.isClassFile(defURI) {
+		// No dispatch string runs a class's method (D8,
+		// diag.execfunction_class_target): one that names it is not made
+		// right by a new name. It is counted.
+		for _, at := range s.dispatchSiteReferences(defURI, procName, nil) {
+			left[at.URI]++
+		}
+	} else {
+		take(s.dispatchSiteEdits(defURI, procName, newName))
+	}
+	// The calls on objects: of a class's method, and of a procedure of a
+	// script a class includes, which is a method of that class (the SSL
+	// runner: "Method not found: Total" for a call left behind).
+	take(s.methodSiteEdits(defURI, procName, newName))
 	return changes, left
 }
 
@@ -84,27 +86,41 @@ func (s *SSLServer) callsLeftMessage(procName string, left map[string]int) strin
 	files := make([]string, 0, len(left))
 	for uri, n := range left {
 		total += n
-		files = append(files, fmt.Sprintf("%s (%d)", s.workspaceIndex.RelativePath(uri), n))
+		name := uri
+		if s.workspaceIndex != nil {
+			name = s.workspaceIndex.RelativePath(uri)
+		}
+		files = append(files, fmt.Sprintf("%s (%d)", name, n))
 	}
 	sort.Strings(files)
 	calls, they := "1 call", "it"
 	if total > 1 {
 		calls, they = fmt.Sprintf("%d calls", total), "each"
 	}
-	return fmt.Sprintf("Rename left %s of %s as written: %s may also mean a procedure of that name in another script, names it in more than one string or in text built where it runs, or calls it on an object of a class that includes it. Check: %s",
+	return fmt.Sprintf("Rename left %s of %s as written: %s may also mean a procedure of that name in another script, names it in more than one string or in text built where it runs, or calls it on an object whose class is not settled there. Check: %s",
 		calls, procName, they, strings.Join(files, ", "))
 }
 
-// tellCallsLeft shows callsLeftMessage when a rename left calls. The edit
-// is the answer either way: the calls that are certain are renamed.
-func (s *SSLServer) tellCallsLeft(context *glsp.Context, procName string, left map[string]int) {
-	if len(left) == 0 || context == nil || context.Notify == nil {
+// tellCallsLeft shows callsLeftMessage when a rename left calls, and
+// overridesNote when it parted a method from one that overrides it. The
+// edit is the answer either way: the calls that are certain are renamed.
+func (s *SSLServer) tellCallsLeft(context *glsp.Context, defURI, procName, newName string, left map[string]int) {
+	if context == nil || context.Notify == nil {
 		return
 	}
-	context.Notify(protocol.ServerWindowShowMessage, protocol.ShowMessageParams{
-		Type:    protocol.MessageTypeWarning,
-		Message: s.callsLeftMessage(procName, left),
-	})
+	var say []string
+	if len(left) > 0 {
+		say = append(say, s.callsLeftMessage(procName, left))
+	}
+	if note := s.overridesNote(defURI, procName, newName); note != "" {
+		say = append(say, note)
+	}
+	for _, message := range say {
+		context.Notify(protocol.ServerWindowShowMessage, protocol.ShowMessageParams{
+			Type:    protocol.MessageTypeWarning,
+			Message: message,
+		})
+	}
 }
 
 // dispatchSiteEdits computes last-segment rename edits for every dispatch
@@ -254,7 +270,8 @@ func (s *SSLServer) dispatchSiteEdits(defURI, procName, newName string) (edits m
 }
 
 // certainIncluders returns the scripts that include the one at defURI,
-// at any level, through includes each of which names that one file only.
+// at any level, through includes each of which names that one file only and
+// none of which is of a class file.
 func (s *SSLServer) certainIncluders(defURI string) map[string]bool {
 	rev := s.includers()
 	out := map[string]bool{}
@@ -273,7 +290,9 @@ func (s *SSLServer) certainIncluders(defURI string) map[string]bool {
 			}
 			if sure {
 				out[u] = true
-				up = append(up, u)
+				if !f.isClass {
+					up = append(up, u)
+				}
 			}
 		}
 	}

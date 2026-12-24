@@ -11,6 +11,9 @@ tests:
   - internal/providers/code_actions_test.go
   - internal/providers/suppress_above_annotation_test.go
   - internal/server/code_actions_test.go
+  - internal/providers/bare_keyword_statement_test.go
+  - internal/providers/colon_logical_operator_test.go
+  - internal/providers/comment_close_fix_test.go
 history:
   - date: 2026-12-14
     ref: "Phase B (ADR 0058 follow-up)"
@@ -148,6 +151,12 @@ history:
       `.5e1` → `0.5e1`). Hardened `dot_property_access` colon fix to walk
       back across preceding `.member` chains so undeclared `A.B .C` never
       gets a colon fix, while allowing D4 ambients `Request`/`Response`.
+  - date: 2026-12-24
+    ref: "issues #403 and #406"
+    note: >-
+      Fixes for `bare_keyword_statement` (the colon) and for `:AND.` and
+      `:OR.`, both preferred, and for `comment_swallows_code` (the `;`
+      after the `*/`), not preferred.
 issues: []
 ---
 
@@ -161,7 +170,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   when a diagnostic intersecting the requested range has an unambiguous,
   semantics-preserving repair backed directly by the lexer/parser:
   - `keyword_uppercase`: uppercases the colon keyword (`:if` → `:IF`).
-  - `bare_logical_operator`: wraps bare `AND`/`OR`/`NOT` in dots (`.AND.`, `.OR.`, `.NOT.`).
+  - `bare_logical_operator`: wraps bare `AND`/`OR`/`NOT` in dots (`.AND.`, `.OR.`, `.NOT.`), and gives `:AND.` and `:OR.` the full stop their colon stands for.
+  - `bare_keyword_statement`: writes the colon (`EXITFOR;` → `:EXITFOR;`).
   - `endfor_invalid`: replaces `:ENDFOR` with `:NEXT`, where the
     innermost open block is a `:FOR`.
   - `dot_property_access`: replaces `.` with `:` (`oObj.Prop` → `oObj:Prop`).
@@ -180,8 +190,11 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   from `source.fixAll`:
   - `equals_vs_strict_equals`: replaces `=` with `==`.
   - `prefer_exitcase`: inserts an indented `:EXITCASE;` at the end of the `:CASE` / `:OTHERWISE` branch. Without it, later matching branches also run, which a multi-match block relies on.
+  - `comment_swallows_code`: writes the `;` right after the `*/`, so the comment ends where it seems to. The statement behind it, which has not run so far, runs from then on.
   - `unqualified_field_read` and `unqualified_field_assignment`: prepends `Me:` to every bare use of the field in the method, so that writes and reads keep naming the same thing. Refused when one of those uses cannot be qualified: a `:FOR` loop variable, a use inside a code block, or a `?name?` SQL placeholder.
-- **Refused rewrites:** a call followed by a member access or subscript
+- **Refused rewrites:** the fixes of `bare_logical_operator`,
+  `bare_keyword_statement` and `comment_swallows_code` are not offered
+  where the edited code would have an error the code did not have. A call followed by a member access or subscript
   (`SSLRegex("a"):IsMatch("b")`) gets no brace form, because `Name{...}`
   cannot carry one directly. The fix for a bare `NOT` before a comparison
   keeps a comment between them, with the parenthesis after it (`.NOT. /*
@@ -251,6 +264,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A14: Given a diagnostic on a `:PROCEDURE` line that has a `/*@private;` or `/*@protected;` annotation alone on the line directly above it, in a script or a `:CLASS` file, when its suppression fix is requested, then the one offered is titled `Suppress '<code>' on this line` and inserts `/* @ssl-disable-next-line <code>;` on a line of its own directly above the annotation, at the annotation's indentation and with the document's line ending, or merges the code into an `@ssl-disable-next-line` comment already there; with it applied the annotation still stands directly before its `:PROCEDURE`, the diagnostic is gone, the same code on another line is still reported and `visibility_annotation` reports nothing it did not report before. With an ordinary comment, a near miss of the annotation, or an annotation a blank line away above the line, the comment is inserted directly above the `:PROCEDURE` line; with an annotation that shares its line with code, the fix is `Suppress '<code>' in this file`.
 - A15: Given a diagnostic on a line inside a code block that began on an earlier line, when its suppression fix is requested, then the one offered is `Suppress '<code>' in this file`, which inserts `/* @ssl-disable <code>;` at the top of the file; for a diagnostic in a block on the line the block begins on, the fix is the line form above that line. No other fix, preferred or not, and no `source.fixAll` edit is offered for a diagnostic inside a block — also for a rule that has a fix in a statement (`Empty(q,,)`), and where that fix would take a comment with it. Nor for a diagnostic on a line of an inline-code body (between `:BEGININLINECODE` and `:ENDINLINECODE`), which is text the code reads. For a diagnostic in code after `:ENDINLINECODE;` on its line, and on a line that begins inside a multi-line string, comment or region body, the suppression is the form for the whole file: a comment on the line before would stand in the body or literal, which the code reads as text, and suppress nothing.
 - A16: Given `/* @ssl-disable-next-line <slug>;` whose next line holds a `/*@private;` or `/*@protected;` annotation that stands directly above a `:PROCEDURE`, when diagnostics are collected, then a matching diagnostic on the annotation line and on that `:PROCEDURE` line is dropped (also for a slug list, a reason, the wildcard `*`, a comment over several lines, CR LF line endings and a `:CLASS` file), while the same code on any later line still flags; and when the line below the comment holds an ordinary comment, a near miss of the annotation, an annotation with a blank line or a comment between it and the `:PROCEDURE`, or an annotation with no `:PROCEDURE` below, or when a blank line separates the comment from the annotation, then only the line directly below the comment is covered and the `:PROCEDURE` line still flags.
+- A17: Given a `bare_keyword_statement` diagnostic, or a `bare_logical_operator` on `:AND.` or `:OR.` (spaced, or glued to the name before it), when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes the keyword with its colon, or the operator as `.AND.` with a space before it, `source.fixAll` applies it, and the result has no error; where the keyword would not compile there (`EXITFOR;` outside a loop), no fix but the suppression is offered; and inside a code block none is, as A15 has it.
+- A18: Given a `comment_swallows_code` diagnostic, on a comment of one line or of several, when `textDocument/codeAction` is requested, then a non-preferred `quickfix` that inserts `;` directly after the `*/` is offered, applying it clears the diagnostic and leaves the rest of the text as it was, and `source.fixAll` leaves the comment alone; where the text it sets free would have an error, it is not offered.
 
 ## Rationale
 

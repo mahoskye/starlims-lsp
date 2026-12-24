@@ -172,6 +172,7 @@ func (s *SSLServer) workspaceCalls(uri string, tokens []lexer.Token) providers.W
 	}
 
 	local := false
+	unknownScripts := s.settingsFor(uri).Diagnostics.CheckUnknownScripts
 	for _, site := range providers.ExtractCallSites(tokens) {
 		if site.Kind != providers.CallDispatch {
 			continue
@@ -180,6 +181,10 @@ func (s *SSLServer) workspaceCalls(uri string, tokens []lexer.Token) providers.W
 			local = local || site.IsDoProc
 		} else if s.scriptLacksProcedure(site.Raw) {
 			calls.MissingProcedures = append(calls.MissingProcedures, site.Raw)
+		} else if unknownScripts {
+			if missing, ok := s.missingScript(site.Raw); ok {
+				calls.MissingScripts = append(calls.MissingScripts, missing)
+			}
 		}
 	}
 	if local && !providers.IsClassFile(tokens) {
@@ -264,6 +269,36 @@ func (s *SSLServer) anyIncludeList(skip string, is func(uri string, targets []st
 		_, isOpen := open[fs.URI]
 		return !isOpen && fs.URI != skip && is(fs.URI, fs.IncludeTargets)
 	})
+}
+
+// missingScript reports whether no script in the workspace answers to
+// target, a dotted dispatch target, under any of its readings, and which
+// part of it is missing (diag.unknown_script): `Category.Script.Name` with
+// three parts or more; `Category.Script` or `Script.Name` with two. A
+// script that is there without the procedure is unknown_procedure's.
+func (s *SSLServer) missingScript(target string) (providers.MissingScript, bool) {
+	parts := strings.Split(target, ".")
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return providers.MissingScript{}, false
+		}
+	}
+	category, script := strings.Join(parts[:len(parts)-1], "."), parts[len(parts)-1]
+	if len(parts) == 2 {
+		if len(s.workspaceIndex.ScriptsNamed(category)) > 0 {
+			return providers.MissingScript{}, false
+		}
+	} else {
+		category, script = strings.Join(parts[:len(parts)-2], "."), parts[len(parts)-2]
+	}
+	hasCategory, hasScript := s.workspaceIndex.CategoryHolds(category, script)
+	switch {
+	case hasScript:
+		return providers.MissingScript{}, false
+	case hasCategory:
+		return providers.MissingScript{Target: target, Category: category, Script: script}, true
+	}
+	return providers.MissingScript{Target: target, Category: category}, true
 }
 
 // scriptLacksProcedure reports whether target, `Category.Script.Name` with

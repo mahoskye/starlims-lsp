@@ -1469,31 +1469,6 @@ type ReachedProcedure struct {
 	In *FileSymbols
 }
 
-// ScriptProcedures returns the procedures a dispatch target naming fs
-// reaches: its own, then those of the scripts it brings in with :INCLUDE
-// at any level that it has none of the name of. A /*@private; one is
-// left out: no dispatch reaches it.
-func (wi *WorkspaceIndex) ScriptProcedures(fs *FileSymbols) []ReachedProcedure {
-	wi.mu.RLock()
-	defer wi.mu.RUnlock()
-	var out []ReachedProcedure
-	seen := map[string]bool{}
-	add := func(in *FileSymbols) bool {
-		for _, p := range in.Procedures {
-			if !seen[strings.ToLower(p.Name)] {
-				seen[strings.ToLower(p.Name)] = true
-				if !p.IsPrivate {
-					out = append(out, ReachedProcedure{p, in})
-				}
-			}
-		}
-		return false
-	}
-	add(fs)
-	wi.includedLocked(fs, add)
-	return out
-}
-
 // ResolveIncludeTarget resolves an :INCLUDE target ("Name" or
 // "Category.Script", already unquoted) to candidate files at line 0.
 func (wi *WorkspaceIndex) ResolveIncludeTarget(target string) []IndexResolution {
@@ -1809,6 +1784,32 @@ func (wi *WorkspaceIndex) HasScriptIn(category, script string) bool {
 		}
 	}
 	return false
+}
+
+// CategoryHolds reports whether the workspace has the category a target
+// names, and whether the category holds a script, not a data source, of
+// the name. Outside the canonical layout a folder is a category
+// (inCategory).
+func (wi *WorkspaceIndex) CategoryHolds(category, script string) (hasCategory, hasScript bool) {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	inIt := wi.byCategory[strings.ToLower(category)]
+	hasCategory = len(inIt) > 0
+	for _, uri := range inIt[strings.ToLower(script)] {
+		if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
+			return true, true
+		}
+	}
+	for _, fs := range wi.files {
+		if fs == nil || fs.HasLayoutAnchor || !inCategory(fs, category) {
+			continue
+		}
+		hasCategory = true
+		if !fs.IsDataSource && strings.EqualFold(fs.ScriptName, script) {
+			return true, true
+		}
+	}
+	return hasCategory, false
 }
 
 // ScriptsNamed returns the FileSymbols of every script, not data source,

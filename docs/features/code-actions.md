@@ -8,7 +8,8 @@
 
 1. **Preferred safe quick fixes (`quickfix`, `isPreferred: true`):**
    - `keyword_uppercase`: uppercase colon keywords (`:if` → `:IF`).
-   - `bare_logical_operator`: wrap bare `AND`/`OR`/`NOT` in dots (`.AND.`, `.OR.`, `.NOT.`).
+   - `bare_logical_operator`: wrap bare `AND`/`OR`/`NOT` in dots (`.AND.`, `.OR.`, `.NOT.`), and mend `:AND.` / `:OR.`.
+   - `bare_keyword_statement`: write the missing colon (`EXITFOR;` → `:EXITFOR;`).
    - `endfor_invalid`: replace `:ENDFOR` with `:NEXT`.
    - `dot_property_access`: replace `.` with `:` (`oObj.Prop` → `oObj:Prop`).
    - `not_preferred_operator`: replace `<>` or `#` with `!=`.
@@ -22,6 +23,7 @@
 2. **Explicit-intent quick fixes (`quickfix`, `isPreferred: false`):**
    - `equals_vs_strict_equals`: replace prefix `=` with exact `==`.
    - `prefer_exitcase`: insert an indented `:EXITCASE;` at the end of the `:CASE` or `:OTHERWISE` branch. A block written to run several matching branches would stop at the first one.
+   - `comment_swallows_code`: insert `;` after the `*/`, so the comment ends there. The statement it hid runs from then on.
    - `unqualified_field_read` / `unqualified_field_assignment`: prepend `Me:` to every bare use of the field in the method. Not offered for a `:FOR` loop variable, or when the field is used in a code block or a `?name?` placeholder.
    - All excluded from `source.fixAll`: each can change what the script does.
 3. **Line suppression (`quickfix`, `isPreferred: false`):**

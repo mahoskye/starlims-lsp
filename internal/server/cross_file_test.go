@@ -1407,7 +1407,8 @@ func TestHandleRename_ClassFileGate(t *testing.T) {
 	// (a) From the declaration inside the class file: same-file edits only.
 	s.documents.SetDocument(classURI, classScript, 1)
 	s.documentVersion[classURI] = 1
-	edit, err := s.handleRename(nil, renameParamsAt(classURI, 2, 14, "ComputeTotal"))
+	m := &messages{}
+	edit, err := s.handleRename(m.context(), renameParamsAt(classURI, 2, 14, "ComputeTotal"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1416,6 +1417,9 @@ func TestHandleRename_ClassFileGate(t *testing.T) {
 	}
 	if _, present := edit.Changes[protocol.DocumentUri(callerURI)]; present {
 		t.Error("class-file rename must not edit cross-file call sites (D8)")
+	}
+	if len(m.shown) != 1 || !strings.Contains(m.shown[0].Message, "Rename left 1 call of CalcTotal") {
+		t.Errorf("want the string counted as left, got %+v", m.shown)
 	}
 
 	// (b) From the caller's dispatch string: refused, no edits.
@@ -2040,7 +2044,7 @@ func TestDispatchCompletion_ProceduresOfAnInclude(t *testing.T) {
 			t.Errorf("after Reports.Main.: %v, want %s", labels, want)
 		}
 	}
-	if n := len(wi.ScriptProcedures(wi.ScriptsNamed("Helpers")[0])); n != 3 {
+	if n := len((liveResolver{s}).liveScriptProcedures(wi.ScriptsNamed("Helpers")[0])); n != 3 {
 		t.Errorf("Core.Helpers reaches %d procedures, want 3 (Total once, Hidden not)", n)
 	}
 	// Each is labelled with the script it is written in.

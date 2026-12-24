@@ -86,11 +86,10 @@ Procedure subjects extend across the workspace: dotted `DoProc`/
 returned, matched through the same dispatch resolver go-to-definition
 uses. Open documents are scanned from the live buffer; other files come
 from the workspace call-site index. 1-part targets in other files are
-excluded (same-file scoping rule), dotted self-sites in the definition
+listed where the file includes the definition's; dotted self-sites in the definition
 file are included exactly once, and without a workspace index behavior
 is identical to single-file. See the catalog entry for the normative
-contract and its Known gaps (class-method channel, include-spliced
-1-part calls, concatenated strings).
+contract and its Known gaps.
 
 ---
 

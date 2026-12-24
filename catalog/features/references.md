@@ -19,6 +19,7 @@ tests:
   - internal/server/symbol_cursor_test.go
   - internal/providers/class_navigation_test.go
   - internal/server/class_navigation_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2026-01-10
     ref: "f27f727 (v0.2.0)"
@@ -181,6 +182,12 @@ history:
       string joined to others it is still listed, and rename refuses it,
       as the joined text may pair the quotes otherwise. Raised by an
       independent checker.
+  - date: 2026-12-24
+    ref: "issue #399"
+    note: >-
+      A one-part `DoProc` in a script that includes the definition is a
+      reference, by the rule rename has. Rename edited these calls and
+      references did not list them.
 issues: ["#42", "#43", "#125"]
 ---
 
@@ -227,11 +234,13 @@ issues: ["#42", "#43", "#125"]
   with go-to-definition. Ambiguously-resolving sites that include the
   target among their candidates are returned (a reference listing is
   read-only and liberal; rename is the conservative side).
-- A 1-part dispatch target (`DoProc("Foo")`) in ANOTHER file is NOT a
-  reference — 1-part targets are same-file calls by the resolver's scoping
-  rule (`feature.cross_file_resolution` A14). This is a deliberate scoping
-  decision, not a semantic fact; see Known gaps for the include-splice
-  consequence.
+- A 1-part `DoProc("Foo")` in ANOTHER file is a reference where that file
+  includes the definition's, at any level through includes that each name
+  exactly one file, no class file, and has no procedure `Foo` of its own: the included
+  text is part of the script, so the call runs this procedure. The rule is
+  the one rename edits such a call by and definition follows it by. In any
+  other file it is a call of that file's own and is not listed. Asked from
+  inside such a call, the subject is the included procedure.
 - Dotted self-sites — a dispatch string inside the definition file whose
   target resolves to a procedure of that same file — MUST be returned
   exactly once (the same-file whole-content match cannot see them).
@@ -343,7 +352,7 @@ issues: ["#42", "#43", "#125"]
 - A8: Given the cursor on a *use* of a symbol, when references are requested with `includeDeclaration: false`, then the declaration location is still excluded from the results.
 - A9: Given a comment or a non-dispatch string containing the symbol name as a whole word, when references are requested, then those comment/string matches are NOT returned.
 - A10: Given `:PROCEDURE CalculateTotal;` in one file and `ExecFunction("CAT.SCRIPT.CalculateTotal")` in another, when references are requested from the declaration (or from the call-site string), then the call site is returned at its string-content range (and the declaration is returned per `includeDeclaration`).
-- A11: Given a 1-part `DoProc("CalculateTotal")` in a different file, when references are requested on the procedure, then that site is NOT returned (same-file scoping rule for 1-part targets).
+- A11: Given a 1-part `DoProc("CalculateTotal")` in a different file that does not include the definition's, or that has a procedure `CalculateTotal` itself, when references are requested on the procedure, then that site is NOT returned.
 - A12: Given a caller file open with unsaved edits that removed its dispatch site, when references are requested, then the stale indexed site is NOT returned — open documents are scanned from the live buffer.
 - A13: Given no workspace index, when references are requested, then results are byte-identical to the single-file behavior.
 - A14: Given a dotted dispatch self-site inside the definition file, when references are requested on the procedure, then that site appears exactly once in the results.
@@ -367,6 +376,7 @@ issues: ["#42", "#43", "#125"]
 - A32: Given a class `Rules.DueRule` that inherits `Rules.BaseRule`, a script whose `oRule` is settled as `Rules.DueRule`, another class with methods of the same names and a script that calls those, a parameter's and a twice-created variable's, when references are requested for `Days` from the name on its `:PROCEDURE` in `Rules.BaseRule`, from `Base:Days(…)`, from `Me:Days(…)` or from `oRule:Days(…)`, with every file closed but the asking one or all open, then the same list is returned from each: the header, `Base:Days` and `Me:Days` in the child, `oRule:Days` in the script and the `ExecFunction("Rules.BaseRule.Days")` target, each member site at the range of the method's name, and none of the other class's `Days`, the parameter's or the twice-created variable's; with `includeDeclaration: false` the header is left out; a call removed from or added to an open buffer and not saved is left out or listed as the buffer has it.
 - A33: Given the same workspace, when references are requested from the name on `:CLASS DueRule;`, from inside `CreateUdObject("Rules.DueRule")` or from the path of `:INHERIT Rules.BaseRule;`, then the list is the name on the class's `:CLASS` statement and every `CreateUdObject` string and `:INHERIT` path that names that class, closed files and open ones alike; with `includeDeclaration: false` the `:CLASS` name is left out.
 - A34: Given `:DECLARE sName;` outside every procedure of `Rules.DueRule` and `:DECLARE nDays;` of its parent, when references are requested from the name in the `:DECLARE`, from `Me:sName`, from `Base:nDays` or from `oRule:sName`, then the same list is returned from each: the `:DECLARE` and every `Me:`, `Base:` and settled-variable member that reaches that field, in the class, its descendants and the scripts that hold its objects, and not the like-named field of another class or its uses; with `includeDeclaration: false` the `:DECLARE` is left out, from a use and from the `:DECLARE` alike.
+- A35: Given a script that includes `Rules.Lib` and one that includes that script, each with `DoProc("MaxDays")` and no such procedure, when references are requested for `MaxDays` from its `:PROCEDURE` in `Rules.Lib` or from inside either call, with the files open or closed, then the same list is returned from each: the header and both calls, which are the places a rename edits; with `includeDeclaration: false` the header is left out; and a call that reaches the script through an `:INCLUDE` that names more than one file, or a class file, is not listed.
 
 ## Rationale
 
@@ -400,10 +410,10 @@ positive is a click, while rename (the write side) skips them.
   is used inside a code block is not followed, so references still
   under-report there. So does `Me:` in a script that is only ever included
   by a class: the script is no class file.
-- **Include-spliced 1-part calls.** `:INCLUDE` splices the included file's
-  text, so a 1-part `DoProc("Foo")` in an includer of the definition file
-  is a genuine runtime call — excluded by the 1-part scoping rule (A11).
-  Closable later via a reverse-include walk.
+- **Calls an included script makes back.** A 1-part `DoProc("Foo")` in an
+  included script may run a procedure of the script that includes it. The
+  includer is not settled from the call, so it is not listed; rename
+  names it in its message.
 - **Concatenated dispatch strings.** `DoProc("CAT." + sName)` is never
   extracted as a call site; only the leading string literal is seen and its
   partial content does not resolve.

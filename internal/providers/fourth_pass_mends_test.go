@@ -1935,6 +1935,18 @@ func TestDataSource_QuotesAndBracketsAsTheBuilderReadsThem(t *testing.T) {
 			t.Errorf("%q: %v, want one finding", text, got)
 		}
 	}
+	// The finding is on the comment, whose quote is the fault, and not on
+	// the string the list was cut in.
+	for text, at := range map[string]int{
+		":PARAMETERS /* the user's list; sSep := ';', nMax := 10;\n:RETURN {sSep, nMax};\n":            12,
+		":PARAMETERS nMax := 10, /* the user's list; sSep := ';', nMin := 1;\n:RETURN {sSep, nMax};\n": 24,
+	} {
+		for _, d := range GetDiagnostics(text, opts) {
+			if d.Code == CodeDatasourceDefaultRequired && (d.Range.Start != Position{Character: at} || !strings.Contains(d.Message, "the quotes in this comment")) {
+				t.Errorf("%q: %v %s, want the comment's quote named, at %d", text, d.Range, d.Message, at)
+			}
+		}
+	}
 	if got := codesOf(t, ":PARAMETERS sMsg := [it's done], nMax := 10 /* rows;;\n:RETURN {sMsg, nMax};\n", opts, CodeDatasourceDefaultRequired); len(got) != 0 {
 		t.Errorf("a bracket string with a quote: %v, want none", got)
 	}

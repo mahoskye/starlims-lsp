@@ -9,6 +9,16 @@ mend is in, with a test and, for something a developer relies on, a break in
 or the command line, *report* comes from a checker's run and has only been
 compared with the code since.
 
+## Round of 2026-12-24, issues #399 to #406
+
+An independent checker ran the built server on the
+fixes and found four defects, all mended with a test and a break: a rename
+edited a method call that an ambiguous `:INCLUDE` may take, and one on a
+variable a code block assigns; definition and references followed
+`DoProc` into a class file, where rename edits none; a call in a closed SQL
+data source was left without a word. The mends were not given to a second
+checker.
+
 ## Round of 2026-12-22, holistic QA, latency/scalability, and dead-weight audit
 
 Ran one bounded holistic verification loop (2 passes, independent read-only

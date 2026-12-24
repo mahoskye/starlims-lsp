@@ -17,6 +17,7 @@ tests:
   - internal/server/symbol_cursor_test.go
   - internal/providers/class_navigation_test.go
   - internal/server/class_navigation_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2026-02-02
     ref: "814b42d / d56cbfe (v0.2.0)"
@@ -223,6 +224,11 @@ history:
       Fiftieth pass (C17): a region or inline-code name spelled NIL
       hovered as the literal and got no highlight or reference; the
       word after :REGION or :BEGININLINECODE is a name.
+  - date: 2026-12-24
+    ref: "issue #399"
+    note: >-
+      A one-part `DoProc` whose procedure an included script has shows
+      that procedure, as go to definition lands on it.
 issues: ["#252"]
 ---
 
@@ -287,7 +293,8 @@ issues: ["#252"]
   entry-point summary for 2-part targets, while bare 1-part DoProc targets
   keep same-file semantics (mirroring go-to-definition; a 1-part
   ExecFunction name is a script's and shows nothing) and show the matching
-  local procedure's hover, case-insensitively — and RunDS string targets
+  local procedure's hover, case-insensitively, or that of the procedure an
+  included script has, with its "defined in" origin — and RunDS string targets
   that resolve to a workspace data source, which show the data-source
   summary (identity and entry parameters). An unresolvable dispatch or
   RunDS target falls through to the normal string suppression (null).
@@ -362,7 +369,7 @@ issues: ["#252"]
 - A15: Given `oObj := CreateUDObject({{"Name", "x"}});` followed by `oObj:Total := 5;`, when the user hovers `Name` or `Total` after `oObj:`, then the hover shows the property with its inferred type and definition line.
 - A16: Given the same shaped `oObj` and a hover on the member in `oObj:Unknown`, when the member is not in the inferred shape, then the response is null — even if an unrelated variable named `Unknown` exists in the file.
 - A17: Given `oResult := DoProc("BuildShell", {oContext});` and a same-file `:PROCEDURE BuildShell;` preceded by a docblock, when the user hovers inside the target string, then the hover shows the procedure's docblock hover (description, parameters, returns, declaration location), matching the name case-insensitively.
-- A18: Given `DoProc("NoSuchProc", {})` naming no procedure in the current file, when the user hovers inside the string, then the response is null — 1-part targets never resolve cross-file, and the string suppression (A7) holds.
+- A18: Given `DoProc("NoSuchProc", {})` naming no procedure in the current file or in a script it includes, when the user hovers inside the string, then the response is null, and the string suppression (A7) holds.
 - A19: Given the cursor on the member name of `oRec:sName` with a local variable `sName` declared in the same procedure, when hover is requested, then the local variable's hover is NOT shown.
 - A20: Given a hover on the core type name `array`, when hover is requested, then the hover states that the type has no SSL-defined `:` members and lists the functions to use instead (such as `ALen`), and does NOT list `Append` or any other member as callable; a hover on `object` still lists its member table.
 - A21: Given any built-in function, when hover is requested, then every parameter is listed under its reference name, in reference order — enforced for all 330 functions, alongside a data-level check that names, types, required-ness, and defaults equal the vendored JSON.
@@ -380,6 +387,7 @@ issues: ["#252"]
 - A33: Given a class `Rules.DueRule` that inherits `Rules.BaseRule` and a script whose `oRule` is settled as `Rules.DueRule`, when the user hovers the method name in `Me:Double(…)`, `Base:Days(…)`, `Me:Days(…)`, `oRule:Check(…)` or `oRule:Days(…)`, with the class files closed or open, then the hover shows the procedure's name, `Method of class` and the class that declares it (`Rules.BaseRule` for the inherited `Days`), its parameters, its docblock description and its lines; for a procedure of a script the class includes it reads `Procedure of Lab.Helpers, included by class Lab.Tagged`.
 - A34: Given the same classes, when the user hovers the class name in `CreateUdObject("Rules.DueRule")`, in `:INHERIT Rules.BaseRule;` or on `:CLASS DueRule;`, then the hover is the class's name, `Class`, `Inherits:` with the parent as written (left out for a class with none), `File:` with the path below the workspace root, and the count of its fields and methods; on the keywords `:CLASS` and `:INHERIT` the keyword's hover stays; and a name two class files answer to shows the first and `+1 other match(es)`.
 - A35: Given `:DECLARE sName;` outside every procedure of `Rules.DueRule` and `:DECLARE nDays;` of its parent, when the user hovers `sName` in `Me:sName`, in `oRule:sName` or in the `:DECLARE` itself, or `nDays` in `Base:nDays`, `oRule:nDays` or its `:DECLARE`, then the hover reads `field of class` with the class that declares it and `Declared at` with the line and column of the range go to definition answers, each plus one, in UTF-16 code units after a `😀` on the line; a method's parameter still hovers as a parameter and a script's `:DECLARE` as a variable.
+- A36: Given a script that includes `Rules.Lib`, directly or through another script, and has no procedure `MaxDays` of its own, when the user hovers inside `DoProc("MaxDays")`, then the hover shows the `MaxDays` of `Rules.Lib` and names that script; with a `MaxDays` of its own it shows that one, and with no such include nothing.
 
 ## Rationale
 

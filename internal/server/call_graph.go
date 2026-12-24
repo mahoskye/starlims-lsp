@@ -299,6 +299,8 @@ type callGraph struct {
 	edges []CallGraphEdge
 	byID  map[string]int // node id -> index in nodes
 	files map[string]*graphFile
+	// includes is certainIncludes by file, as graphIncluded asks for it.
+	includes map[string][]string
 }
 
 func (g *callGraph) add(n CallGraphNode) {
@@ -538,9 +540,10 @@ func edgeKind(site providers.CallSite) string {
 }
 
 // resolve returns the node ids a call site resolves to: a 1-part DoProc
-// target is a procedure of the same file (a 1-part ExecFunction name is a
-// script's, which the server cannot place), anything else goes through the
-// workspace index (feature.cross_file_resolution).
+// target is a procedure of the same file, or of a script it includes (a
+// 1-part ExecFunction name is a script's, which the server cannot place),
+// anything else goes through the workspace index
+// (feature.cross_file_resolution).
 func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	if site.Kind == providers.CallDispatch && !strings.Contains(site.Raw, ".") {
 		if !site.IsDoProc {
@@ -551,7 +554,7 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 				return []string{procedureID(f.uri, p.name)}
 			}
 		}
-		return nil
+		return g.graphIncluded(f, site.Raw)
 	}
 	wi := g.s.workspaceIndex
 	if wi == nil {

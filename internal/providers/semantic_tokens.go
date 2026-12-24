@@ -62,6 +62,9 @@ type SemanticTokenOptions struct {
 	IncludesResolved         bool
 	// Resolver resolves cross-file dispatch targets; nil resolves none.
 	Resolver WorkspaceResolver
+	// IncludedProcedure reports whether a script the document includes has
+	// the procedure a one-part DoProc names; nil finds none.
+	IncludedProcedure func(name string) bool
 }
 
 // GetSemanticTokens classifies the document's names, sorted by position.
@@ -152,7 +155,7 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 		}
 	}
 
-	for _, site := range resolvedDispatchSites(tokens, procedures, opts.Resolver, unparsed) {
+	for _, site := range resolvedDispatchSites(tokens, procedures, opts.Resolver, opts.IncludedProcedure, unparsed) {
 		out = append(out, SemanticToken{Range: site.Range, Type: SemanticFunction})
 	}
 
@@ -232,10 +235,11 @@ func unknownUses(tokens []lexer.Token, p *parser.Parser, unparsed []bool, opts S
 
 // resolvedDispatchSites returns the DoProc and ExecFunction targets that
 // resolve, the way go to definition resolves them: a one-part DoProc target
-// names a procedure of this file, any dotted one goes through the workspace.
+// names a procedure of this file or, by included, of a script it includes;
+// any dotted one goes through the workspace.
 // Targets inside unparsed statements or stranded comment tails are excluded
 // (feature.semantic_tokens A10).
-func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureInfo, resolver WorkspaceResolver, unparsed []bool) []CallSite {
+func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureInfo, resolver WorkspaceResolver, included func(string) bool, unparsed []bool) []CallSite {
 	var unparsedSpans []Range
 	for i, skip := range unparsed {
 		if skip && i < len(tokens) {
@@ -277,7 +281,7 @@ func resolvedDispatchSites(tokens []lexer.Token, procedures []parser.ProcedureIn
 					resolves = localProcs[strings.ToLower(site.Raw)]
 				}
 			} else {
-				resolves = site.IsDoProc && localProcs[strings.ToLower(site.Raw)]
+				resolves = site.IsDoProc && (localProcs[strings.ToLower(site.Raw)] || included != nil && included(site.Raw))
 			}
 			verdicts[key] = resolves
 		}

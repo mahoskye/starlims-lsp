@@ -56,8 +56,9 @@ Checks with inherent false-positive exposure are off by default
 | `hungarian_notation` | Warning | `ssl.diagnostics.hungarianNotation`; `--validate --hungarian` (which also enables `hungarian_type_mismatch`) |
 | `hungarian_type_mismatch` | Warning | `ssl.diagnostics.hungarianTypes`; `--validate --hungarian-types` |
 | `unused_variable` | Hint | `ssl.diagnostics.unusedVariables`; `--validate --strict` |
-| `undeclared_variable` | Warning | `--validate --strict` (no editor setting) |
-| `invalid_sql_param` | Warning | `--validate --strict` (no editor setting) |
+| `undeclared_variable` | Warning | `ssl.diagnostics.undeclaredVariables`; `--validate --strict` |
+| `invalid_sql_param` | Warning | `ssl.diagnostics.sqlParams`; `--validate --strict` |
+| `unknown_script` | Warning | `ssl.diagnostics.unknownScripts` (needs a workspace) |
 | The entire info tier | Info | `ssl.diagnostics.infoDiagnostics`; `--validate --info` |
 
 ### 2.4 Planned Diagnostics

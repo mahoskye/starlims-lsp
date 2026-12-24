@@ -97,14 +97,14 @@ Go-to-definition works for procedure names inside `DoProc()` and
 ```ssl
 :PROCEDURE Main;
     DoProc("CalculateTotal", {10, 5});
-    /*      ^--- 1-part target: navigates within this file;
+    /*      ^--- 1-part target: this file, or a script it includes;
     ExecFunction("Helpers.CalculateTotal", {10, 5});
     /*           ^--- dotted target: resolves across the workspace;
 :ENDPROC;
 ```
 
-Bare 1-part targets keep same-file semantics by design (the resolver's
-scoping rule); multi-line dispatch calls resolve too (token-based
+Bare 1-part targets name a procedure of this script: of the file, or of a
+script it brings in with `:INCLUDE`. Multi-line dispatch calls resolve too (token-based
 extraction, issue #125).
 
 ---

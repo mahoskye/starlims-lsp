@@ -208,6 +208,13 @@ const (
 	// An IIf value argument that reads what the condition tests for
 	// (issue #372).
 	CodeIIfGuardIneffective = "iif_guard_ineffective"
+	// An array of SQL values in an argument that takes something else
+	// (issue #402).
+	CodeSQLValuesMisplaced = "sql_values_misplaced"
+	// A keyword without its colon as a whole statement (issue #403).
+	CodeBareKeywordStatement = "bare_keyword_statement"
+	// A dispatch target no script of the workspace answers to (issue #404).
+	CodeUnknownScript = "unknown_script"
 )
 
 // Pipeline-level codes: emitted by the diagnostics pipeline itself rather

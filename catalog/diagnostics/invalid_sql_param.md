@@ -9,6 +9,7 @@ default_severity: warning
 severity_overridable: true
 suppressible: true
 config:
+  - ssl.diagnostics.sqlParams
   - ssl.diagnostics.globals
 spec_options:
   check_sql_params: true
@@ -46,13 +47,18 @@ history:
     note: >-
       Range fixed for multi-line SQL strings: it stayed on the string's
       first line, past its end. Shared helper with udobject_array_in_clause.
+  - date: 2026-12-24
+    ref: "issue #405"
+    note: >-
+      The check has a client setting, `ssl.diagnostics.sqlParams`, off by
+      default as the check is. Only `--validate --strict` turned it on.
 issues: []
 ---
 
 ## Behavior
 
-Opt-in check (provider option `CheckSQLParams`, default off, not exposed via
-LSP client settings): scans every string literal in the file for named SQL
+Opt-in check (`ssl.diagnostics.sqlParams`, default off; `--validate
+--strict`): scans every string literal in the file for named SQL
 placeholders (`?name?`) and flags one whose base variable name is not
 declared. The base name is the placeholder text up to the first `:`, `[`, or
 `(` — so `?oUser:ID?` is checked as `oUser`. Reported once per parameter

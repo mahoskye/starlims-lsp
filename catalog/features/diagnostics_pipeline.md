@@ -19,6 +19,7 @@ tests:
   - internal/server/server_state_test.go
   - internal/server/settings_values_test.go
   - internal/server/unknown_procedure_test.go
+  - internal/server/folder_settings_test.go
 history:
   - date: 2026-04-30
     ref: "LSP PR #3 (d744511, v0.4.0)"
@@ -445,6 +446,14 @@ history:
       SQL's `@nA` was reported too. After :PARAMETERS such a word is SQL
       text. A name with a dot in it that a file declares is one name to
       every rule. Raised by an independent checker.
+  - date: 2026-12-24
+    ref: "issue #401"
+    note: >-
+      Settings for each workspace folder: a client that announces
+      `workspace.configuration` is asked for section `ssl` for each
+      folder. One set of settings held for the whole session, so with two
+      folders open the files of one were checked by the rules of the
+      other.
 issues: []
 ---
 
@@ -480,6 +489,28 @@ rules (those are `diag.*` entries).
   `ssl.format.sql.identifierCase`, each matched as written, and the
   severity of an `ssl.diagnostics.rules` entry, matched without regard to
   case.
+- **Settings for each folder.** A client that announces the
+  `workspace.configuration` capability is asked, by
+  `workspace/configuration`, for section `ssl` with a `scopeUri`: once for
+  each workspace folder, and once for each open document that lies in none.
+  The answer holds for the documents of that scope, in everything the
+  server does by its settings: diagnostics, formatting, inlay hints,
+  semantic tokens, and whether a file is an endpoint. Where folders lie in
+  one another, the innermost counts.
+  - An answer is laid over the settings of `initializationOptions` and
+    `workspace/didChangeConfiguration`: a setting it does not hold keeps
+    their value, and `null` leaves all of them.
+  - The server asks when the session starts, after each
+    `workspace/didChangeConfiguration` (which need not carry settings
+    then), when a folder is added or removed, and when a document outside
+    every folder is opened. An open document whose settings are others
+    than the ones it was checked with is checked again when the answer
+    comes; until then it goes by the settings the server had.
+  - An error for an answer changes nothing, and neither does an answer to
+    a question the server has asked again since.
+  - `ssl.intellisense.signatureHelp.autoTrigger` is told to the client once,
+    in the answer to `initialize`, and is not asked for by folder.
+  - A client without the capability is never asked.
 - Every emitted diagnostic MUST carry a stable, machine-readable `Code`
   slug (canonical list in `internal/providers/diagnostic_codes.go`) and
   `Source: "ssl-lsp"`, propagated to the LSP wire.
@@ -795,6 +826,10 @@ rules (those are `diag.*` entries).
 - A47: Given a closed file that starts with a byte-order mark on disk and has an occurrence on its first line, and a client that has an open document it sent with its mark, when definition, references and a cross-file rename are requested, then every range on that file's first line is one place further right than references A25 and rename A32 give, and no range is the place before the mark; a closed file with no mark is unchanged.
 - A48: Given an open document whose lines end with CR alone (a script, a class, a SQL data source), when diagnostics, references, highlights, definition, prepare rename, rename and the fixes are requested, then every range is that of the same text with LF line ends, and each edit applied to the client's text leaves its CR line ends; Format Document gives the formatted text of the LF document, with a CR inside a string kept, also with marks at the start and for a text that needs no other change; a problem below a string that holds a CR is on the line the client counts; Format Selection lays out the selected lines of a document of CR lines with LF line ends and answers nothing when a string of the document holds a CR; and a change the client sends by range (on a later line, past the end of a line, inserting a CR or CR LF) is written where the client has it.
 - A49: Given two open documents, one calling a procedure or method of the other, when the other is changed in the editor and not saved so that the procedure appears or goes, then the problems of the first follow the edit as they follow a save (`diag.unknown_procedure`, and every problem taken from other files, A35); a document whose inputs did not change is not published again.
+- A50: Given a client that announces `workspace.configuration` and answers for three folders with other settings, when a document of each is open, then the server has asked for section `ssl` with each folder's address, and each document's diagnostics and formatting go by its own folder's settings; of two folders one of which holds the other, a document in the inner one goes by the inner one's.
+- A51: Given that client and a folder it answers `null` for, or with only some of the settings, when a document of that folder is checked or formatted, then `initializationOptions` hold for what the answer does not have.
+- A52: Given that client, when it sends `workspace/didChangeConfiguration` with no settings, or adds or removes a workspace folder, then the server asks again and publishes diagnostics by the new answers; a document outside every folder is asked for by its own address; and an error, an answer with too few settings, or one that comes after a later question changes nothing.
+- A53: Given a client that does not announce `workspace.configuration`, when documents are opened and settings change, then no `workspace/configuration` request is sent and the settings hold for every document.
 
 ## Rationale
 

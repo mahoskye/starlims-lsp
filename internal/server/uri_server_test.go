@@ -230,9 +230,11 @@ func TestEscapedURI_OpenDocumentOverlay(t *testing.T) {
 }
 
 // Every URI a handler reads from the client goes through canonicalURI.
-// A new handler that reads params.TextDocument.URI raw fails here. The one
-// reader of the client's own spelling is rememberSpelling, which keeps it
-// for the answers (client_spelling.go) and keys nothing by it.
+// A new handler that reads params.TextDocument.URI raw fails here. The two
+// readers of the client's own spelling are rememberSpelling, which keeps it
+// for the answers (client_spelling.go), and remember, which keeps a
+// folder's for the question about its settings; neither keys anything by
+// it.
 func TestHandlersCanonicalizeIncomingURIs(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -249,7 +251,7 @@ func TestHandlersCanonicalizeIncomingURIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "s.rememberSpelling(uri, params.TextDocument.URI)" {
+			if l := strings.TrimSpace(line); l == "s.rememberSpelling(uri, params.TextDocument.URI)" || l == "s.folders.remember(folder.URI)" {
 				continue
 			}
 			if n := len(raw.FindAllString(line, -1)); n != len(wrapped.FindAllString(line, -1)) {

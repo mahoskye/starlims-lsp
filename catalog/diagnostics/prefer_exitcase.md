@@ -35,6 +35,12 @@ history:
       :EXITCASE still satisfies this rule on purpose: the new
       exitcase_last_in_branch error reports it, and reporting the clause
       here too would double-count one mistake.
+  - date: 2026-12-24
+    ref: "issue #403"
+    note: >-
+      A clause that ends in a bare `EXITCASE;` or `RETURN;` is not
+      reported: `bare_keyword_statement` reports the word, and its fix
+      completes the clause.
 issues: []
 ---
 
@@ -62,6 +68,8 @@ It must NOT flag:
   the clause (for example inside an `:IF`) does not satisfy the rule,
   because execution can continue past it and fall through. Comments
   after the final `:RETURN` are transparent;
+- clauses that end in a bare `EXITCASE;` or `RETURN;`, the keyword without
+  its colon: `bare_keyword_statement` reports the word (issue #403);
 - code outside any `:BEGINCASE` block — stray `:CASE` tokens without a
   `:BEGINCASE` are ignored by this rule.
 
