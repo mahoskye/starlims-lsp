@@ -1469,31 +1469,6 @@ type ReachedProcedure struct {
 	In *FileSymbols
 }
 
-// ScriptProcedures returns the procedures a dispatch target naming fs
-// reaches: its own, then those of the scripts it brings in with :INCLUDE
-// at any level that it has none of the name of. A /*@private; one is
-// left out: no dispatch reaches it.
-func (wi *WorkspaceIndex) ScriptProcedures(fs *FileSymbols) []ReachedProcedure {
-	wi.mu.RLock()
-	defer wi.mu.RUnlock()
-	var out []ReachedProcedure
-	seen := map[string]bool{}
-	add := func(in *FileSymbols) bool {
-		for _, p := range in.Procedures {
-			if !seen[strings.ToLower(p.Name)] {
-				seen[strings.ToLower(p.Name)] = true
-				if !p.IsPrivate {
-					out = append(out, ReachedProcedure{p, in})
-				}
-			}
-		}
-		return false
-	}
-	add(fs)
-	wi.includedLocked(fs, add)
-	return out
-}
-
 // ResolveIncludeTarget resolves an :INCLUDE target ("Name" or
 // "Category.Script", already unquoted) to candidate files at line 0.
 func (wi *WorkspaceIndex) ResolveIncludeTarget(target string) []IndexResolution {

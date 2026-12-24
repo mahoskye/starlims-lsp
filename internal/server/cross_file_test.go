@@ -2040,7 +2040,7 @@ func TestDispatchCompletion_ProceduresOfAnInclude(t *testing.T) {
 			t.Errorf("after Reports.Main.: %v, want %s", labels, want)
 		}
 	}
-	if n := len(wi.ScriptProcedures(wi.ScriptsNamed("Helpers")[0])); n != 3 {
+	if n := len((liveResolver{s}).liveScriptProcedures(wi.ScriptsNamed("Helpers")[0])); n != 3 {
 		t.Errorf("Core.Helpers reaches %d procedures, want 3 (Total once, Hidden not)", n)
 	}
 	// Each is labelled with the script it is written in.

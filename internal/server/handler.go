@@ -349,10 +349,6 @@ func typingMemberName(tokens []lexer.Token, line, column int) bool {
 		}
 		if name, receiver := tokens[idx], tokens[idx-1]; name.Type == lexer.TokenKeyword &&
 			name.Line == line && name.Column < column && column <= name.Column+name.RuneLen() {
-			if receiver.Type == lexer.TokenString ||
-				(receiver.Type == lexer.TokenPunctuation && receiver.Text == "}") {
-				return true
-			}
 			if strings.HasPrefix(name.Text, ":") && receiver.Offset+receiver.RuneLen() == name.Offset && endsReceiverAt(tokens, idx-1) {
 				return true
 			}
