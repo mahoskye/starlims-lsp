@@ -1,6 +1,8 @@
 package server
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -49,8 +51,9 @@ func (s *SSLServer) methodSiteReferences(defURI, procName string) []providers.Lo
 	return s.classNav().sites(&classSymbol{kind: symbolMethod, uri: defURI, name: procName}, "")
 }
 
-// dispatchSiteReferences returns the dotted dispatch sites across the
-// workspace (including dotted self-sites in the definition file, which the
+// dispatchSiteReferences returns the 1-part DoProc sites of the scripts
+// that bring defURI in with :INCLUDE (includedCallers) and the dotted
+// dispatch sites across the workspace (including dotted self-sites in the definition file, which the
 // same-file whole-content match cannot see) that resolve to (defURI,
 // procName). existing is used to dedupe against already-collected
 // locations in defURI.
@@ -88,7 +91,11 @@ func (s *SSLServer) dispatchSiteReferences(defURI, procName string, existing []p
 		})
 	}
 
-	matches := func(raw string) bool {
+	callers := s.includedCallers(defURI, procName)
+	matches := func(uri, raw string, isDoProc bool) bool {
+		if callsIncluded(callers, uri, raw, isDoProc, procName) {
+			return true
+		}
 		parts := strings.Split(raw, ".")
 		if len(parts) < 2 || !strings.EqualFold(parts[len(parts)-1], procName) {
 			return false
@@ -110,7 +117,7 @@ func (s *SSLServer) dispatchSiteReferences(defURI, procName string, existing []p
 		}
 		cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 		for _, site := range providers.ExtractCallSites(cache.Tokens) {
-			if site.Kind != providers.CallDispatch || !matches(site.Raw) {
+			if site.Kind != providers.CallDispatch || !matches(uri, site.Raw, site.IsDoProc) {
 				continue
 			}
 			add(uri, site.Range.Start.Line, site.Range.Start.Character, site.Range.End.Character)
@@ -119,10 +126,21 @@ func (s *SSLServer) dispatchSiteReferences(defURI, procName string, existing []p
 
 	// Phase 2: indexed files, skipping open URIs.
 	for _, cand := range s.workspaceIndex.CallSitesFor(procName, openURIs) {
-		if !matches(cand.Site.Raw) {
+		if !matches(cand.URI, cand.Site.Raw, false) {
 			continue
 		}
 		add(cand.URI, cand.Site.Line, cand.Site.StartChar, cand.Site.EndChar)
+	}
+	for _, uri := range slices.Sorted(maps.Keys(callers)) {
+		fs, ok := s.workspaceIndex.FileSymbolsFor(uri)
+		if _, open := openURIs[uri]; open || !ok {
+			continue
+		}
+		for _, site := range fs.CallSites {
+			if site.Kind == providers.CallDispatch && callsIncluded(callers, uri, site.Raw, site.IsDoProc, procName) {
+				add(uri, site.Line, site.StartChar, site.EndChar)
+			}
+		}
 	}
 
 	return out

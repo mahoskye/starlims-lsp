@@ -58,6 +58,48 @@ type WorkspaceCalls struct {
 	// object of a class that is in the workspace, was read with every
 	// class it inherits, and has no method of the name.
 	MissingMethods []string
+	// MissingScripts lists the document's dotted dispatch targets that no
+	// script in the workspace answers to (diag.unknown_script).
+	MissingScripts []MissingScript
+}
+
+// MissingScript is a dispatch target, as written, that nothing in the
+// workspace answers to under any of its readings.
+type MissingScript struct {
+	Target string
+	// Script is the script the target names in Category, when the
+	// workspace has that category. Without it, no category of the target
+	// is there, and Category is the name that was looked for.
+	Category, Script string
+}
+
+// checkUnknownScripts reports them (diag.unknown_script, issue #404).
+func checkUnknownScripts(tokens []lexer.Token, calls WorkspaceCalls) []Diagnostic {
+	if len(calls.MissingScripts) == 0 {
+		return nil
+	}
+	missing := map[string]MissingScript{}
+	for _, m := range calls.MissingScripts {
+		missing[strings.ToLower(m.Target)] = m
+	}
+	var diagnostics []Diagnostic
+	for _, site := range ExtractCallSites(tokens) {
+		m, ok := missing[strings.ToLower(site.Raw)]
+		if site.Kind != CallDispatch || !ok {
+			continue
+		}
+		message := fmt.Sprintf("No category '%s' in this workspace - '%s' names no script there", m.Category, site.Raw)
+		if m.Script != "" {
+			message = fmt.Sprintf("No script '%s' in the category '%s' of this workspace - '%s' names nothing there", m.Script, m.Category, site.Raw)
+		}
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityWarning,
+			Range:    site.Range,
+			Message:  message,
+			Code:     CodeUnknownScript,
+		})
+	}
+	return diagnostics
 }
 
 // reachOf returns the names a file with these tokens reaches, or false

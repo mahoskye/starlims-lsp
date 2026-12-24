@@ -175,7 +175,7 @@ func GetCodeActions(
 				ok = false
 			}
 		}
-		if ok && d.Code == CodeBareLogicalOperator && editsAddError(effectiveText, lines, lineStarts, fix.Edits, dsCheck) {
+		if ok && fixCheckedWhole[d.Code] && editsAddError(effectiveText, lines, lineStarts, fix.Edits, dsCheck) {
 			ok = false
 		}
 		if ok && fix.IsPreferred && len(fix.Edits) > 0 {
@@ -301,6 +301,16 @@ func GetCodeActions(
 	}
 
 	return actions
+}
+
+// fixCheckedWhole are the rules whose fix is offered only when the file it
+// gives has no error the file did not have (A13): the operator or the
+// keyword may stand where SSL takes none (`EXITFOR;` outside a loop), and
+// code a comment let go of may not parse.
+var fixCheckedWhole = map[string]bool{
+	CodeBareLogicalOperator:  true,
+	CodeBareKeywordStatement: true,
+	CodeCommentSwallowsCode:  true,
 }
 
 // dotMemberEnds reports whether t is a `.Name.` the lexer reads from a
@@ -733,6 +743,9 @@ func buildDiagnosticFix(
 		if tokIdx < 0 {
 			return CodeAction{}, false
 		}
+		if fix, ok := colonLogicalOperatorFix(d, tokens, tokIdx); ok {
+			return fix, true
+		}
 		var replacement string
 		switch strings.ToUpper(tokens[tokIdx].Text) {
 		case "AND":
@@ -1147,6 +1160,33 @@ func buildDiagnosticFix(
 			End:   tokenToRange(tokens[m.endIdx]).End,
 		}
 		return quickFix(d, fmt.Sprintf("Replace '%s' with '%s'", m.orig, m.suggested), []TextEdit{{Range: fullRange, NewText: m.suggested}}), true
+
+	case CodeBareKeywordStatement:
+		if tokIdx < 0 {
+			return CodeAction{}, false
+		}
+		keyword := ":" + strings.ToUpper(tokens[tokIdx].Text)
+		return quickFix(d, fmt.Sprintf("Replace '%s' with '%s'", tokens[tokIdx].Text, keyword), []TextEdit{{Range: d.Range, NewText: keyword}}), true
+
+	case CodeCommentSwallowsCode:
+		// It brings the code after the `*/` to life, which changes what
+		// the script does: the author's to choose, never source.fixAll's.
+		if tokIdx < 0 || tokens[tokIdx].Type != lexer.TokenComment {
+			return CodeAction{}, false
+		}
+		closer := cStyleCloserIndex(tokens[tokIdx].Text)
+		if closer < 0 {
+			return CodeAction{}, false
+		}
+		upToCloser := tokens[tokIdx]
+		upToCloser.Text = upToCloser.Text[:closer+len("*/")]
+		at := tokenEnd(upToCloser)
+		return CodeAction{
+			Title:       "End the comment at its '*/' with ';'",
+			Kind:        CodeActionKindQuickFix,
+			Diagnostics: []Diagnostic{d},
+			Edits:       []TextEdit{{Range: Range{Start: at, End: at}, NewText: ";"}},
+		}, true
 
 	case CodeEqualsVsStrictEquals:
 		if tokIdx < 0 || tokens[tokIdx].Text != "=" {

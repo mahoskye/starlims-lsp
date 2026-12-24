@@ -205,7 +205,9 @@ func TestSemanticTokensUnknownAgreesWithCheck(t *testing.T) {
 		opts.CheckUndeclaredVars = true
 		reported := map[string]bool{}
 		for _, d := range GetDiagnosticsFromTokens(tokens, nil, opts) {
-			if d.Code != CodeUndeclaredVariable {
+			// `EXITFOR;` is a name no one declared as well, which its own
+			// rule reports.
+			if d.Code != CodeUndeclaredVariable && d.Code != CodeBareKeywordStatement {
 				continue
 			}
 			reportedSomewhere = true

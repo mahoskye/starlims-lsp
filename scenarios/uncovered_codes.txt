@@ -4,3 +4,4 @@
 execfunction_class_target
 internal_error
 unknown_procedure
+unknown_script

@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **Two new codes can fail validation** (D16):
+  - `sql_values_misplaced`
+    ([diag.sql_values_misplaced](catalog/diagnostics/sql_values_misplaced.md),
+    issue #402): an array literal in an argument of a SQL function that
+    takes a string or a boolean, or as the field list `LSelect` does not
+    implement. `RunSQL(sSQL, {sId})` passes the values as the connection
+    name and raises each time it runs. The message says where the function
+    takes them: `RunSQL(sSQL,, {...})`. On the production corpus 2 of 6,228
+    files get it, one call each; both calls fail when they run.
+  - `bare_keyword_statement`
+    ([diag.bare_keyword_statement](catalog/diagnostics/bare_keyword_statement.md),
+    issue #403): `EXITFOR;`, `EXITWHILE;`, `EXITCASE;`, `LOOP;` or
+    `RETURN;` without the colon. It compiles as the reading of a variable
+    and fails when the line runs. A preferred quick fix writes the colon.
+    `undeclared_variable` and `prefer_exitcase` do not report the same
+    word. No corpus file gets it.
+
+### Added
+- **Settings for each workspace folder** (issue #401). A client that
+  announces the `workspace.configuration` capability is asked for section
+  `ssl` for each folder, and for each open document outside every folder;
+  diagnostics, formatting, inlay hints and semantic tokens go by the
+  settings of the document's own folder. A setting the answer does not hold
+  keeps the value of `initializationOptions` or
+  `workspace/didChangeConfiguration`. A client without the capability sees
+  no change.
+  **For clients that have it** (VS Code's language client announces it):
+  the answer is laid over the settings sent before and is read by the
+  server's names
+  ([CONFIGURATION.md](docs/configuration/CONFIGURATION.md) §1.1). A setting
+  the client calls by another name (`ssl.format.wrapLength` in the VS Code
+  extension) is not known in an answer and keeps the value sent before, so
+  such a client has to put its answer in the server's shape for that
+  setting to differ by folder.
+- `ssl.diagnostics.undeclaredVariables` and `ssl.diagnostics.sqlParams`:
+  the two checks of `--validate --strict` that had no setting. Off by
+  default (issue #405).
+- `unknown_script`
+  ([diag.unknown_script](catalog/diagnostics/unknown_script.md)), a warning
+  that is off by default (`ssl.diagnostics.unknownScripts`): an
+  `ExecFunction` or `DoProc` target whose category or script is not in the
+  workspace, for a workspace that holds the whole system (issue #404).
+- A quick fix for `comment_swallows_code` that ends the comment at its
+  `*/`. It is not preferred, and Fix All leaves the comment alone: the code
+  behind it runs from then on (issue #406).
+
+### Changed
+- **Rename takes the calls of a method with it** (issue #400). A method
+  renamed from its header, or a procedure of a script a class includes,
+  edits `Me:Name()`, `Base:Name()` and `oVar:Name()` wherever the receiver's
+  class is settled, in open and closed files. It changed the header alone.
+  Calls on a receiver nothing settles are left and named in the message
+  shown, and a second message names the classes that override the method and
+  keep the old name.
+- **A one-part `DoProc("Name")` is followed through `:INCLUDE`** (issue
+  #399): definition, references, hover, the call graph and semantic tokens
+  find the procedure an included script has, by the rule rename has. Go to
+  definition answered null for calls that rename edited.
+- A variable that a code block, `SetByName("o", ...)` or an assignment
+  within an expression assigns is no longer of a settled class: definition,
+  references, the call graph, `unknown_procedure` and rename do not say
+  whose method a call on it runs. No corpus finding changes.
+- `bA :AND. bB` and `:OR.` get one `bare_logical_operator` finding on the
+  whole operator, with a preferred fix, in the place of two findings on its
+  pieces and no fix (issue #406).
+
 ## [0.36.0] - 2026-12-22
 
 ### Breaking

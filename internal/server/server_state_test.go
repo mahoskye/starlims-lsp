@@ -25,6 +25,32 @@ type testClient struct {
 	published map[string][][]string // URI -> codes of each publish
 	messages  []string              // window/showMessage notifications
 	calls     chan string
+	// settingsOf answers workspace/configuration, by scopeUri; nil when
+	// the client does not announce it. asked lists the scopes asked for.
+	settingsOf func(scope string) any
+	asked      []string
+}
+
+// answer fills result as a client answers the server's request method.
+func (c *testClient) answer(method string, params, result any) {
+	p, ok := params.(protocol.ConfigurationParams)
+	if !ok || method != string(protocol.ServerWorkspaceConfiguration) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var answers []any
+	for _, item := range p.Items {
+		if item.Section == nil || *item.Section != "ssl" {
+			c.t.Errorf("asked for section %v, want ssl", item.Section)
+		}
+		c.asked = append(c.asked, *item.ScopeURI)
+		answers = append(answers, c.settingsOf(*item.ScopeURI))
+	}
+	raw, _ := json.Marshal(answers)
+	if err := json.Unmarshal(raw, result); err != nil {
+		c.t.Error(err)
+	}
 }
 
 func newTestClient(t *testing.T) *testClient {
@@ -44,7 +70,8 @@ func (c *testClient) send(method string, params any) (any, error) {
 	r, _, _, err := c.w.Handle(&glsp.Context{
 		Method: method,
 		Params: raw,
-		Call: func(method string, _, _ any) {
+		Call: func(method string, params, result any) {
+			c.answer(method, params, result)
 			select {
 			case c.calls <- method:
 			default:

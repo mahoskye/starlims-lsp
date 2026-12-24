@@ -53,6 +53,13 @@ type DiagnosticsSettings struct {
 	HungarianNotation *bool `json:"hungarianNotation"`
 	HungarianTypes    *bool `json:"hungarianTypes"`
 	UnusedVariables   *bool `json:"unusedVariables"`
+	// UndeclaredVariables and SQLParams are the other two checks of
+	// --strict (issue #405).
+	UndeclaredVariables *bool `json:"undeclaredVariables"`
+	SQLParams           *bool `json:"sqlParams"`
+	// UnknownScripts reports dispatch targets no script of the workspace
+	// answers to (issue #404).
+	UnknownScripts *bool `json:"unknownScripts"`
 	// InfoDiagnostics enables the info severity tier (advisory detail for
 	// assistant/LLM consumers and completionist teams). Default off —
 	// info diagnostics are dropped unless enabled or per-rule configured.
@@ -160,6 +167,8 @@ type SSLServer struct {
 	diskDirtyOpen  map[string]bool
 	workspaceIndex *WorkspaceIndex
 	rootURIs       []string
+	// folders holds the settings the client gave for one folder each.
+	folders folderSettings
 
 	// mu serializes message handling (WrapperHandler.Handle) with the one
 	// background task that reads the same state, scheduleRefresh.
@@ -233,6 +242,7 @@ func NewSSLServer() *SSLServer {
 	s := &SSLServer{
 		documents:       NewDocumentManager(),
 		settings:        DefaultSettings(),
+		folders:         newFolderSettings(),
 		documentVersion: make(map[string]int),
 		checkedInputs:   make(map[string]workspaceInputs),
 		checkedEpoch:    make(map[string]int64),
@@ -306,6 +316,7 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 	if len(params.WorkspaceFolders) > 0 {
 		for _, folder := range params.WorkspaceFolders {
 			addRoot(canonicalURI(folder.URI))
+			s.folders.remember(folder.URI)
 		}
 	} else if params.RootURI != nil {
 		addRoot(canonicalURI(*params.RootURI))
@@ -322,6 +333,9 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 		s.applySettings(params.InitializationOptions)
 	}
 
+	if ws := params.Capabilities.Workspace; ws != nil && ws.Configuration != nil {
+		s.folders.ask = *ws.Configuration
+	}
 	if ws := params.Capabilities.Workspace; ws != nil && ws.DidChangeWatchedFiles != nil {
 		dynamic := ws.DidChangeWatchedFiles.DynamicRegistration
 		s.watchFiles = dynamic != nil && *dynamic
@@ -406,6 +420,7 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 // handleInitialized handles the initialized notification.
 func (s *SSLServer) handleInitialized(ctx *glsp.Context, params *protocol.InitializedParams) error {
 	s.notify = ctx.Notify
+	s.askAllSettings(ctx)
 
 	// Start workspace indexing if we have roots
 	if len(s.rootURIs) > 0 {
@@ -477,6 +492,9 @@ func (s *SSLServer) handleDidOpen(context *glsp.Context, params *protocol.DidOpe
 	s.documentVersion[uri] = version
 	s.rememberSpelling(uri, params.TextDocument.URI)
 	s.inputsEpoch.Add(1)
+	if s.settingsScope(uri) == uri {
+		s.askSettings(context, []string{uri})
+	}
 
 	// An editor opens a file with the text it holds, which is not always
 	// the text on disk (an unsaved buffer restored): what other open
@@ -553,6 +571,7 @@ func (s *SSLServer) handleDidClose(context *glsp.Context, params *protocol.DidCl
 	delete(s.sharedFacts, uri)
 	delete(s.published, uri)
 	delete(s.cachedDiags, uri)
+	s.folders.forget(uri)
 	s.inputsEpoch.Add(1)
 
 	// The server owns a document's diagnostics: the editor keeps showing
@@ -682,6 +701,7 @@ func (s *SSLServer) handleDidChangeWorkspaceFolders(context *glsp.Context, param
 		uri := trimRootSlash(canonicalURI(folder.URI))
 		if idx := slices.Index(s.rootURIs, uri); idx >= 0 {
 			s.rootURIs = slices.Delete(s.rootURIs, idx, idx+1)
+			s.folders.forget(uri)
 			changed = true
 		}
 		if s.workspaceIndex != nil {
@@ -694,6 +714,7 @@ func (s *SSLServer) handleDidChangeWorkspaceFolders(context *glsp.Context, param
 			continue
 		}
 		s.rootURIs = append(s.rootURIs, uri)
+		s.folders.remember(folder.URI)
 		changed = true
 		if s.workspaceIndex == nil {
 			s.workspaceIndex = NewWorkspaceIndex(nil)
@@ -706,6 +727,7 @@ func (s *SSLServer) handleDidChangeWorkspaceFolders(context *glsp.Context, param
 		s.registerFileWatcher(context)
 	}
 	if changed {
+		s.askAllSettings(context)
 		s.inputsEpoch.Add(1)
 		s.scheduleRefresh()
 	}
@@ -730,6 +752,10 @@ func (s *SSLServer) handleDidChangeConfiguration(context *glsp.Context, params *
 		go context.Call(MethodWorkspaceInlayHintRefresh, nil, nil)
 	}
 
+	// The settings of a folder may have changed too, or alone: a client
+	// asked for them sends this with no settings in it.
+	s.askAllSettings(context)
+
 	// Re-validate all documents
 	for _, uri := range s.documents.AllDocuments() {
 		s.validateDocument(context, uri)
@@ -739,6 +765,12 @@ func (s *SSLServer) handleDidChangeConfiguration(context *glsp.Context, params *
 
 // applySettings applies client settings to server configuration.
 func (s *SSLServer) applySettings(settings interface{}) {
+	s.settings.apply(settings)
+}
+
+// apply takes over the settings a client sent. One it did not send, or
+// sent with a value it cannot have, stays as it is.
+func (to *Settings) apply(settings interface{}) {
 	if settings == nil {
 		return
 	}
@@ -786,62 +818,65 @@ func (s *SSLServer) applySettings(settings interface{}) {
 		format := clientSettings.SSL.Format
 
 		// Apply formatting settings
-		applyOptional(&s.settings.Formatting.IndentStyle, format.IndentStyle)
-		applyOptional(&s.settings.Formatting.IndentSize, format.IndentSize)
-		applyOptional(&s.settings.Formatting.MaxLineLength, format.MaxLineLength)
-		applyOptional(&s.settings.Formatting.OperatorSpacing, format.OperatorSpacing)
-		applyOptional(&s.settings.Formatting.CommaSpacing, format.CommaSpacing)
-		applyOptional(&s.settings.Formatting.SemicolonEnforcement, format.SemicolonEnforcement)
-		applyOptional(&s.settings.Formatting.BlankLinesBetweenProcs, format.BlankLinesBetweenProcs)
-		applyOptional(&s.settings.Formatting.BlankLineBetweenBlocks, format.BlankLineBetweenBlocks)
-		applyOptional(&s.settings.Formatting.BlankLinesBetweenSections, format.BlankLinesBetweenSections)
-		applyOptional(&s.settings.Formatting.TrimTrailingWhitespace, format.TrimTrailingWhitespace)
-		applyOptional(&s.settings.Formatting.MaxConsecutiveBlankLines, format.MaxConsecutiveBlankLines)
-		applyOptional(&s.settings.Formatting.BuiltinFunctionCase, format.BuiltinFunctionCase)
+		applyOptional(&to.Formatting.IndentStyle, format.IndentStyle)
+		applyOptional(&to.Formatting.IndentSize, format.IndentSize)
+		applyOptional(&to.Formatting.MaxLineLength, format.MaxLineLength)
+		applyOptional(&to.Formatting.OperatorSpacing, format.OperatorSpacing)
+		applyOptional(&to.Formatting.CommaSpacing, format.CommaSpacing)
+		applyOptional(&to.Formatting.SemicolonEnforcement, format.SemicolonEnforcement)
+		applyOptional(&to.Formatting.BlankLinesBetweenProcs, format.BlankLinesBetweenProcs)
+		applyOptional(&to.Formatting.BlankLineBetweenBlocks, format.BlankLineBetweenBlocks)
+		applyOptional(&to.Formatting.BlankLinesBetweenSections, format.BlankLinesBetweenSections)
+		applyOptional(&to.Formatting.TrimTrailingWhitespace, format.TrimTrailingWhitespace)
+		applyOptional(&to.Formatting.MaxConsecutiveBlankLines, format.MaxConsecutiveBlankLines)
+		applyOptional(&to.Formatting.BuiltinFunctionCase, format.BuiltinFunctionCase)
 
 		// Apply SQL formatting settings
 		if format.SQL != nil {
 			sql := format.SQL
-			applyOptional(&s.settings.Formatting.SQL.Enabled, sql.Enabled)
-			applyOptional(&s.settings.Formatting.SQL.Style, sql.Style)
-			applyOptional(&s.settings.Formatting.SQL.KeywordCase, sql.KeywordCase)
-			applyOptional(&s.settings.Formatting.SQL.IdentifierCase, sql.IdentifierCase)
-			applyOptional(&s.settings.Formatting.SQL.IndentSize, sql.IndentSize)
-			applyOptional(&s.settings.Formatting.SQL.MaxLineLength, sql.MaxLineLength)
-			applyOptional(&s.settings.Formatting.SQL.DetectSQLStrings, sql.DetectSQLStrings)
+			applyOptional(&to.Formatting.SQL.Enabled, sql.Enabled)
+			applyOptional(&to.Formatting.SQL.Style, sql.Style)
+			applyOptional(&to.Formatting.SQL.KeywordCase, sql.KeywordCase)
+			applyOptional(&to.Formatting.SQL.IdentifierCase, sql.IdentifierCase)
+			applyOptional(&to.Formatting.SQL.IndentSize, sql.IndentSize)
+			applyOptional(&to.Formatting.SQL.MaxLineLength, sql.MaxLineLength)
+			applyOptional(&to.Formatting.SQL.DetectSQLStrings, sql.DetectSQLStrings)
 		}
 	}
 
 	// Apply diagnostics settings
 	if clientSettings.SSL.Diagnostics != nil {
 		diagnostics := clientSettings.SSL.Diagnostics
-		applyOptional(&s.settings.Diagnostics.CheckHungarianNotation, diagnostics.HungarianNotation)
-		applyOptional(&s.settings.Diagnostics.CheckHungarianTypes, diagnostics.HungarianTypes)
-		applyOptional(&s.settings.Diagnostics.CheckUnusedVars, diagnostics.UnusedVariables)
-		applyOptional(&s.settings.Diagnostics.IncludeInfoDiagnostics, diagnostics.InfoDiagnostics)
-		applyOptional(&s.settings.Diagnostics.HungarianPrefixes, diagnostics.HungarianPrefixes)
-		applyOptional(&s.settings.Diagnostics.GlobalVariables, diagnostics.Globals)
-		applyOptional(&s.settings.Diagnostics.MaxBlockDepth, diagnostics.MaxBlockDepth)
-		applyOptional(&s.settings.Diagnostics.MaxProcedureCodeLines, diagnostics.MaxProcedureCodeLines)
-		applyOptional(&s.settings.Diagnostics.MaxScriptCodeLines, diagnostics.MaxScriptCodeLines)
-		applyOptional(&s.settings.Diagnostics.MaxScriptProcedures, diagnostics.MaxScriptProcedures)
-		applyOptional(&s.settings.Diagnostics.MaxScriptBytes, diagnostics.MaxScriptBytes)
+		applyOptional(&to.Diagnostics.CheckHungarianNotation, diagnostics.HungarianNotation)
+		applyOptional(&to.Diagnostics.CheckHungarianTypes, diagnostics.HungarianTypes)
+		applyOptional(&to.Diagnostics.CheckUnusedVars, diagnostics.UnusedVariables)
+		applyOptional(&to.Diagnostics.CheckUndeclaredVars, diagnostics.UndeclaredVariables)
+		applyOptional(&to.Diagnostics.CheckSQLParams, diagnostics.SQLParams)
+		applyOptional(&to.Diagnostics.CheckUnknownScripts, diagnostics.UnknownScripts)
+		applyOptional(&to.Diagnostics.IncludeInfoDiagnostics, diagnostics.InfoDiagnostics)
+		applyOptional(&to.Diagnostics.HungarianPrefixes, diagnostics.HungarianPrefixes)
+		applyOptional(&to.Diagnostics.GlobalVariables, diagnostics.Globals)
+		applyOptional(&to.Diagnostics.MaxBlockDepth, diagnostics.MaxBlockDepth)
+		applyOptional(&to.Diagnostics.MaxProcedureCodeLines, diagnostics.MaxProcedureCodeLines)
+		applyOptional(&to.Diagnostics.MaxScriptCodeLines, diagnostics.MaxScriptCodeLines)
+		applyOptional(&to.Diagnostics.MaxScriptProcedures, diagnostics.MaxScriptProcedures)
+		applyOptional(&to.Diagnostics.MaxScriptBytes, diagnostics.MaxScriptBytes)
 		if diagnostics.Rules != nil {
-			s.settings.Diagnostics.RuleOverrides = keptSeverities(s.settings.Diagnostics.RuleOverrides, *diagnostics.Rules)
+			to.Diagnostics.RuleOverrides = keptSeverities(to.Diagnostics.RuleOverrides, *diagnostics.Rules)
 		}
-		applyOptional(&s.settings.EndpointPatterns, diagnostics.EndpointPatterns)
+		applyOptional(&to.EndpointPatterns, diagnostics.EndpointPatterns)
 	}
 
 	// Apply inlay hints settings
 	if clientSettings.SSL.InlayHints != nil {
 		inlayHints := clientSettings.SSL.InlayHints
-		applyOptional(&s.settings.InlayHints.Enabled, inlayHints.Enabled)
-		applyOptional(&s.settings.InlayHints.MinParameterCount, inlayHints.MinParameterCount)
+		applyOptional(&to.InlayHints.Enabled, inlayHints.Enabled)
+		applyOptional(&to.InlayHints.MinParameterCount, inlayHints.MinParameterCount)
 	}
 
 	// Apply intellisense settings
 	if clientSettings.SSL.IntelliSense != nil && clientSettings.SSL.IntelliSense.SignatureHelp != nil {
-		applyOptional(&s.settings.SignatureHelpAutoTrigger, clientSettings.SSL.IntelliSense.SignatureHelp.AutoTrigger)
+		applyOptional(&to.SignatureHelpAutoTrigger, clientSettings.SSL.IntelliSense.SignatureHelp.AutoTrigger)
 	}
 }
 
@@ -931,7 +966,7 @@ func (s *SSLServer) computeDiagnostics(uri string) (content string, cache *Docum
 	s.syncLiveProcedures()
 	epoch := s.inputsEpoch.Load()
 	idxVer := s.workspaceIndex.Version()
-	if cached, hit := s.cachedDiags[uri]; hit && s.diagCacheMatches(cached, content, epoch, idxVer) {
+	if cached, hit := s.cachedDiags[uri]; hit && s.diagCacheMatches(uri, cached, content, epoch, idxVer) {
 		return content, cache, cached.diagnostics, isDataSourceURI(uri), true
 	}
 	diagnostics = s.diagnosticsWith(uri, content, cache, s.workspaceInputsFor(uri, cache.Tokens))
@@ -948,19 +983,21 @@ type cachedDiagSet struct {
 	diagnostics      []providers.Diagnostic
 }
 
-func (s *SSLServer) diagCacheMatches(c cachedDiagSet, content string, epoch, idxVer int64) bool {
+func (s *SSLServer) diagCacheMatches(uri string, c cachedDiagSet, content string, epoch, idxVer int64) bool {
+	settings := s.settingsFor(uri)
 	return c.content == content &&
 		c.inputsEpoch == epoch &&
 		c.indexVersion == idxVer &&
-		slices.Equal(c.endpointPatterns, s.settings.EndpointPatterns) &&
-		reflect.DeepEqual(c.diagOpts, s.settings.Diagnostics)
+		slices.Equal(c.endpointPatterns, settings.EndpointPatterns) &&
+		reflect.DeepEqual(c.diagOpts, settings.Diagnostics)
 }
 
 func (s *SSLServer) storeCachedDiags(uri, content string, epoch, idxVer int64, diagnostics []providers.Diagnostic) {
 	if s.cachedDiags == nil {
 		s.cachedDiags = make(map[string]cachedDiagSet)
 	}
-	opts := s.settings.Diagnostics
+	settings := s.settingsFor(uri)
+	opts := settings.Diagnostics
 	opts.HungarianPrefixes = slices.Clone(opts.HungarianPrefixes)
 	opts.GlobalVariables = slices.Clone(opts.GlobalVariables)
 	opts.RuleOverrides = maps.Clone(opts.RuleOverrides)
@@ -969,7 +1006,7 @@ func (s *SSLServer) storeCachedDiags(uri, content string, epoch, idxVer int64, d
 		inputsEpoch:      epoch,
 		indexVersion:     idxVer,
 		diagOpts:         opts,
-		endpointPatterns: slices.Clone(s.settings.EndpointPatterns),
+		endpointPatterns: slices.Clone(settings.EndpointPatterns),
 		diagnostics:      diagnostics,
 	}
 }
@@ -977,9 +1014,10 @@ func (s *SSLServer) storeCachedDiags(uri, content string, epoch, idxVer int64, d
 // diagnosticsWith evaluates diagnostics for a parsed document against the
 // given workspace inputs.
 func (s *SSLServer) diagnosticsWith(uri, content string, cache *DocumentCache, inputs workspaceInputs) []providers.Diagnostic {
-	opts := s.settings.Diagnostics
+	settings := s.settingsFor(uri)
+	opts := settings.Diagnostics
 	opts.IsDataSourceFile = isDataSourceURI(uri)
-	opts.IsEndpointFile = isEndpointFile(uri, content, s.settings.EndpointPatterns)
+	opts.IsEndpointFile = isEndpointFile(uri, content, settings.EndpointPatterns)
 	opts.IncludeDeclaredVariables, opts.IncludesResolved = inputs.includeDeclared, inputs.includesResolved
 	opts.ClassFileDispatchTargets = inputs.classTargets
 	opts.IncludedProcedures = inputs.includedProcs
@@ -1024,10 +1062,14 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	idxVer := s.workspaceIndex.Version()
 	s.checkedInputs[uri] = inputs
 	s.checkedEpoch[uri] = epoch
+	settings := s.settingsFor(uri)
+	if s.folders.ask {
+		s.folders.checked[uri] = settings
+	}
 	diagnostics := s.diagnosticsWith(uri, content, cache, inputs)
 	s.storeCachedDiags(uri, content, epoch, idxVer, diagnostics)
 
-	diagnostics = capDiagnostics(slices.Clone(diagnostics), s.settings.MaxNumberOfProblems)
+	diagnostics = capDiagnostics(slices.Clone(diagnostics), settings.MaxNumberOfProblems)
 
 	// Convert to protocol diagnostics, ranges in UTF-16 units (issue #307).
 	m := s.mapperFor(uri, content)

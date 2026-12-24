@@ -9,6 +9,7 @@ default_severity: warning
 severity_overridable: true
 suppressible: true
 config:
+  - ssl.diagnostics.undeclaredVariables
   - ssl.diagnostics.globals
   - ssl.diagnostics.endpointPatterns
 spec_options:
@@ -134,6 +135,12 @@ history:
       procedure's own script-level declarations are not, when it is
       entered by name. No behavior change. DECISIONS.md D22 records why no
       rule reports that last case.
+  - date: 2026-12-24
+    ref: "issue #405"
+    note: >-
+      The check has a client setting,
+      `ssl.diagnostics.undeclaredVariables`, off by default as the check
+      is. Only `--validate --strict` turned it on.
 issues: []
 ---
 

@@ -1582,9 +1582,8 @@ func TestHandleRename_AScriptVariableItsProcedureReads(t *testing.T) {
 }
 
 // [spec feature.rename] — a procedure of a script a class includes is a
-// method of the class: rename does not edit `o:Total()`, and names it as
-// a call left (the SSL runner: [3, 3] before, "Method not found: Total"
-// after).
+// method of the class: rename edits `o:Total()` with it (the SSL runner:
+// [3, 3] before, "Method not found: Total" for a call left behind).
 func TestHandleRename_AMemberCallOfAClassThatIncludesIt(t *testing.T) {
 	s := NewSSLServer()
 	wi, dir := newResolverIndex(t)
@@ -1595,11 +1594,8 @@ func TestHandleRename_AMemberCallOfAClassThatIncludesIt(t *testing.T) {
 	use := writeAndIndex(t, wi, dir, "Server Scripts/Core/UseCls.srvscr", ":DECLARE o;\no := CreateUdObject(\"Core.ClsInc\");\n:RETURN {o:Get(), o:Total()};\n")
 	openDocument(s, uri, lib)
 	changes, left := s.crossFileRename(uri, "Total", "Sum")
-	if len(changes[use]) != 0 || left[use] != 1 {
-		t.Errorf("the member call: edits %+v, left %v; want it left and named", changes[use], left)
-	}
-	if msg := s.callsLeftMessage("Total", left); !strings.Contains(msg, "a class that includes it") || !strings.Contains(msg, "UseCls") {
-		t.Errorf("message: %s", msg)
+	if len(changes[use]) != 1 || changes[use][0].NewText != "Sum" || len(left) != 0 {
+		t.Errorf("the member call: edits %+v, left %v; want it edited and nothing left", changes[use], left)
 	}
 }
 

@@ -142,6 +142,11 @@ type DiagnosticOptions struct {
 	// makes can be answered.
 	WorkspaceCalls WorkspaceCalls
 
+	// CheckUnknownScripts gates diag.unknown_script (issue #404), for a
+	// workspace that holds the whole system. What it reports comes with
+	// WorkspaceCalls, so without a workspace it is silent.
+	CheckUnknownScripts bool
+
 	// RuleOverrides maps a diagnostic Code (rule slug) to a severity override.
 	// Recognized values: "off" (drop the diagnostic), "hint", "info",
 	// "warn", "warning", "error". Keys and values are matched
@@ -483,6 +488,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkExitCaseLastInBranch(tokens)...)
 	diagnostics = append(diagnostics, checkMissingOtherwise(tokens)...)
 	diagnostics = append(diagnostics, checkBareLogicalOperators(tokens)...)
+	diagnostics = append(diagnostics, checkBareKeywordStatements(tokens)...)
 	diagnostics = append(diagnostics, checkInvalidOperatorSequences(tokens)...)
 	diagnostics = append(diagnostics, checkIncludePlacement(tokens)...)
 	diagnostics = append(diagnostics, checkIncludeQuotedTarget(tokens)...)
@@ -499,6 +505,9 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	classSites := ExtractClassSites(tokens)
 	diagnostics = append(diagnostics, checkUnknownMethods(tokens, classSites)...)
 	diagnostics = append(diagnostics, checkUnknownProcedures(tokens, classSites, opts.ReachedProcedures, opts.WorkspaceCalls)...)
+	if opts.CheckUnknownScripts {
+		diagnostics = append(diagnostics, checkUnknownScripts(tokens, opts.WorkspaceCalls)...)
+	}
 	diagnostics = append(diagnostics, checkForNumericValues(tokens, stmtExprs)...)
 	diagnostics = append(diagnostics, checkLoopAndFinallyControl(tokens)...)
 	diagnostics = append(diagnostics, checkDeprecatedKeywords(tokens)...)
@@ -516,6 +525,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	diagnostics = append(diagnostics, checkSpacedSkipCommas(tokens, trailingRuns)...)
 	diagnostics = append(diagnostics, checkFormatArgNotArray(tokens, calls)...)
 	diagnostics = append(diagnostics, checkDoProcArgsNotArrayLiteral(tokens, calls)...)
+	diagnostics = append(diagnostics, checkSQLValuesMisplaced(tokens, calls)...)
 	diagnostics = append(diagnostics, checkIIfGuardIneffective(tokens, calls)...)
 	diagnostics = append(diagnostics, checkBuiltinExcessArguments(tokens, calls)...)
 	diagnostics = append(diagnostics, checkPublicVariables(tokens)...)
@@ -613,6 +623,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 
 	diagnostics = dropStrandedTextFindings(tokens, stranded, unparsedLineSpans(tokens, stmtExprs), diagnostics)
 	diagnostics = dropStatementNameFindings(tokens, diagnostics)
+	diagnostics = dropInsideColonOperators(diagnostics)
 
 	diagnostics = applySuppressionComments(tokens, diagnostics)
 	diagnostics = applyRuleOverrides(diagnostics, opts.RuleOverrides)
@@ -626,9 +637,10 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 // stranded as code word by word; comment_text_after_terminator reports the
 // cause once, at the comment's `;` (issue #343).
 var strandedTextDeferrals = map[string]bool{
-	CodeUnexpectedToken:    true,
-	CodeUnknownToken:       true,
-	CodeUndeclaredVariable: true,
+	CodeUnexpectedToken:      true,
+	CodeUnknownToken:         true,
+	CodeUndeclaredVariable:   true,
+	CodeBareKeywordStatement: true,
 }
 
 // unparsedLineSpans returns the statements that fail to parse on their
@@ -4288,6 +4300,9 @@ func checkMissingExitCase(tokens []lexer.Token) []Diagnostic {
 		}
 	}
 
+	// `EXITCASE;` and `RETURN;` without the colon are what the clause was
+	// meant to end with (diag.bare_keyword_statement).
+	bare := bareKeywordStatements(tokens)
 	statementStart := true
 	for i := range tokens {
 		token := &tokens[i]
@@ -4305,6 +4320,8 @@ func checkMissingExitCase(tokens []lexer.Token) []Diagnostic {
 		normalized := ""
 		if token.Type == lexer.TokenKeyword {
 			normalized = strings.ToUpper(strings.TrimPrefix(token.Text, ":"))
+		} else if word := bare[i]; word == "EXITCASE" || word == "RETURN" {
+			normalized = word
 		}
 
 		// A :RETURN as the clause's FINAL statement satisfies the rule — the
@@ -4579,6 +4596,8 @@ func checkBareLogicalOperators(tokens []lexer.Token) []Diagnostic {
 		"OR":  ".OR.",
 		"NOT": ".NOT.",
 	}
+
+	diagnostics = append(diagnostics, checkColonLogicalOperators(tokens)...)
 
 	// The bare words already taken for operators, by index: `bB AND NOT
 	// bC` has two mistakes, and the AND before the NOT is no operand.
@@ -7508,8 +7527,13 @@ func checkUndeclaredVariables(tokens []lexer.Token, p *parser.Parser, globals []
 
 	// Track which undeclared variables we've already reported (once per scope)
 	reported := make(map[string]bool)
+	// `EXITFOR;` is a keyword without its colon (diag.bare_keyword_statement).
+	keywords := bareKeywordStatements(tokens)
 
 	for _, i := range undeclaredUses(tokens, p, globals, includeDeclared, isEndpoint) {
+		if keywords[i] != "" {
+			continue
+		}
 		token := tokens[i]
 		upperName := strings.ToUpper(token.Text)
 

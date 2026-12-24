@@ -48,10 +48,11 @@ func (s *SSLServer) semanticTokens(uri string, within *protocol.Range) *protocol
 	}
 	cache := s.documents.ParseDocument(uri, s.documentVersion[uri])
 	opts := providers.SemanticTokenOptions{
-		IsDataSourceFile: isDataSourceURI(uri),
-		IsEndpointFile:   isEndpointFile(uri, content, s.settings.EndpointPatterns),
-		GlobalVariables:  s.settings.Diagnostics.GlobalVariables,
-		Resolver:         liveResolver{s},
+		IsDataSourceFile:  isDataSourceURI(uri),
+		IsEndpointFile:    isEndpointFile(uri, content, s.settingsFor(uri).EndpointPatterns),
+		GlobalVariables:   s.settingsFor(uri).Diagnostics.GlobalVariables,
+		Resolver:          liveResolver{s},
+		IncludedProcedure: func(name string) bool { return len(s.classNav().includedProcedure(uri, name)) > 0 },
 	}
 	opts.IncludeDeclaredVariables, opts.IncludesResolved = (liveResolver{s}).includeClosure(cache.Tokens, uri)
 

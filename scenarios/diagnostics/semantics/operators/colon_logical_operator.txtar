@@ -1,0 +1,33 @@
+diag.bare_logical_operator: `:AND.` and `:OR.`, a colon in the place of
+the first full stop, one finding on each whole operator. Issue #406.
+-- input.ssl --
+:PROCEDURE IsDue;
+	:PARAMETERS nDays, bUrgent, bHold;
+	:DECLARE bDue;
+
+	bDue := nDays > 5 :AND. .NOT. bHold;
+	:IF bDue :OR. bUrgent;
+		bDue := .T.;
+	:ENDIF;
+
+	:RETURN bDue .AND. .NOT. bHold;
+:ENDPROC;
+-- format --
+:PROCEDURE IsDue;
+	:PARAMETERS nDays, bUrgent, bHold;
+	:DECLARE bDue;
+
+	bDue := nDays > 5 :AND. .NOT. bHold;
+
+	:IF bDue:OR. bUrgent;
+		bDue := .T.;
+	:ENDIF;
+
+	:RETURN bDue .AND. .NOT. bHold;
+:ENDPROC;
+-- diagnostics --
+5:20-5:25 error bare_logical_operator: Use '.AND.' instead of ':AND.' for logical operations in SSL
+6:11-6:15 error bare_logical_operator: Use '.OR.' instead of ':OR.' for logical operations in SSL
+-- diagnostics [--strict --info] --
+5:20-5:25 error bare_logical_operator: Use '.AND.' instead of ':AND.' for logical operations in SSL
+6:11-6:15 error bare_logical_operator: Use '.OR.' instead of ':OR.' for logical operations in SSL

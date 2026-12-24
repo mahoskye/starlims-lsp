@@ -1,0 +1,54 @@
+diag.sql_values_misplaced: the values of a statement written as the
+connection name (RunSQL, LSelect1), as the third argument of LSelect and
+as the arguments of SQLExecute that take something else, beside the calls
+written right. Issue #402.
+-- input.ssl --
+:PROCEDURE SaveStatus;
+	:PARAMETERS sSampleId, sStatus;
+	:DEFAULT sStatus, "Logged";
+	:DECLARE sSQL, aRows, vName;
+
+	sSQL := "UPDATE Samples SET Status = ? WHERE SampleId = ?";
+	RunSQL(sSQL, {sStatus, sSampleId});
+	RunSQL(sSQL,, {sStatus, sSampleId});
+
+	sSQL := "SELECT SampleId FROM Samples WHERE Status = ?";
+	aRows := LSelect1(sSQL, {sStatus});
+	aRows := LSelect1(sSQL,, {sStatus});
+	aRows := LSelect(sSQL,, {sStatus});
+	aRows := LSelect(sSQL,,, {sStatus});
+	aRows := SQLExecute(sSQL,, {sStatus});
+	vName := LSearch(sSQL, "none",, {sStatus});
+
+	:RETURN {aRows, vName};
+:ENDPROC;
+-- format --
+:PROCEDURE SaveStatus;
+	:PARAMETERS sSampleId, sStatus;
+	:DEFAULT sStatus, "Logged";
+	:DECLARE sSQL, aRows, vName;
+
+	sSQL := "UPDATE Samples SET Status = ? WHERE SampleId = ?";
+	RunSQL(sSQL, {sStatus, sSampleId});
+	RunSQL(sSQL,, {sStatus, sSampleId});
+
+	sSQL := "SELECT SampleId FROM Samples WHERE Status = ?";
+	aRows := LSelect1(sSQL, {sStatus});
+	aRows := LSelect1(sSQL,, {sStatus});
+	aRows := LSelect(sSQL,, {sStatus});
+	aRows := LSelect(sSQL,,, {sStatus});
+	aRows := SQLExecute(sSQL,, {sStatus});
+	vName := LSearch(sSQL, "none",, {sStatus});
+
+	:RETURN {aRows, vName};
+:ENDPROC;
+-- diagnostics --
+7:15-7:35 error sql_values_misplaced: Argument 2 of 'RunSQL' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 3: RunSQL(sSQL,, {...})
+11:26-11:35 error sql_values_misplaced: Argument 2 of 'LSelect1' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 3: LSelect1(sSQL,, {...})
+13:26-13:35 error sql_values_misplaced: Argument 3 of 'LSelect' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 4: LSelect(sSQL,,, {...})
+15:29-15:38 error sql_values_misplaced: Argument 3 of 'SQLExecute' (bRollbackExistingTransaction) is a boolean: an array there raises when the call runs. 'SQLExecute' takes no positional values: name a variable in the SQL (?sName?), or call a function that takes them (RunSQL, LSelect1)
+-- diagnostics [--strict --info] --
+7:15-7:35 error sql_values_misplaced: Argument 2 of 'RunSQL' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 3: RunSQL(sSQL,, {...})
+11:26-11:35 error sql_values_misplaced: Argument 2 of 'LSelect1' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 3: LSelect1(sSQL,, {...})
+13:26-13:35 error sql_values_misplaced: Argument 3 of 'LSelect' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 4: LSelect(sSQL,,, {...})
+15:29-15:38 error sql_values_misplaced: Argument 3 of 'SQLExecute' (bRollbackExistingTransaction) is a boolean: an array there raises when the call runs. 'SQLExecute' takes no positional values: name a variable in the SQL (?sName?), or call a function that takes them (RunSQL, LSelect1)

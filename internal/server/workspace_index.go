@@ -1786,6 +1786,32 @@ func (wi *WorkspaceIndex) HasScriptIn(category, script string) bool {
 	return false
 }
 
+// CategoryHolds reports whether the workspace has the category a target
+// names, and whether the category holds a script, not a data source, of
+// the name. Outside the canonical layout a folder is a category
+// (inCategory).
+func (wi *WorkspaceIndex) CategoryHolds(category, script string) (hasCategory, hasScript bool) {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	inIt := wi.byCategory[strings.ToLower(category)]
+	hasCategory = len(inIt) > 0
+	for _, uri := range inIt[strings.ToLower(script)] {
+		if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
+			return true, true
+		}
+	}
+	for _, fs := range wi.files {
+		if fs == nil || fs.HasLayoutAnchor || !inCategory(fs, category) {
+			continue
+		}
+		hasCategory = true
+		if !fs.IsDataSource && strings.EqualFold(fs.ScriptName, script) {
+			return true, true
+		}
+	}
+	return hasCategory, false
+}
+
 // ScriptsNamed returns the FileSymbols of every script, not data source,
 // whose name matches, case-insensitively.
 func (wi *WorkspaceIndex) ScriptsNamed(name string) []*FileSymbols {

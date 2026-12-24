@@ -90,3 +90,5 @@ unterminated_string
 zero_based_array_index
 duplicate_procedure
 builder_directive_left_in_sql
+bare_keyword_statement
+sql_values_misplaced

@@ -10,6 +10,7 @@ tests:
   - internal/server/custom_requests_test.go
   - internal/providers/class_sites_test.go
   - internal/providers/class_sites_spacing_test.go
+  - internal/server/included_calls_test.go
 history:
   - date: 2026-11-01
     ref: "issue #360"
@@ -95,6 +96,11 @@ history:
       filtering so file-level `:INCLUDE` and `:INHERIT` edges between two
       returned file nodes are included (A25); procedure-scoped queries
       keep container file nodes as metadata only (preserving A4).
+  - date: 2026-12-24
+    ref: "issue #399"
+    note: >-
+      A one-part `DoProc` whose procedure an included script has is an
+      edge to that procedure. It was drawn unresolved.
 issues: []
 ---
 
@@ -170,7 +176,8 @@ edge, and it takes a step to a class only when exactly one file has the
 name, where the graph draws an edge to each candidate (A19).
 
 **Resolution** is go to definition's (feature.cross_file_resolution): a
-1-part `DoProc` target is a procedure of the same file, matched
+1-part `DoProc` target is a procedure of the same file or, where it has
+none of the name, of a script it includes (feature.definition), matched
 case-insensitively (a 1-part `ExecFunction` name is a script's, drawn
 unresolved); a dotted target, a `RunDS` target and an
 `:INCLUDE` path resolve through the workspace index. A call that resolves
@@ -202,7 +209,7 @@ procedures.
 
 - A1: Given a workspace with two scripts in a canonical layout, a data source and calls to missing targets, when the client sends `ssl/callGraph` with no params, then there is a `script` node per script (named `Category.Script`), a `dataSource` node, a `procedure` node per procedure with its container, its lines and its region path, and an `unresolved` node per missing target.
 - A2: Given calls by `:INCLUDE`, a 1-part `DoProc`, a dotted `ExecFunction` and `RunDS`, when the graph is built, then each is an edge of its kind from the procedure holding it (the file for the `:INCLUDE`) to the resolved node, with `resolved` true and the location of the target string.
-- A3: Given a dotted `ExecFunction` and a 1-part `DoProc` whose targets do not exist, when the graph is built, then each edge points at an `unresolved` node with `resolved` false, the 1-part one specific to the calling file.
+- A3: Given a dotted `ExecFunction` whose target does not exist, and a 1-part `DoProc` of a name that neither its file nor a script it includes has, when the graph is built, then each edge points at an `unresolved` node with `resolved` false, the 1-part one specific to the calling file.
 - A4: Given `textDocument`, `procedure`, depth 1 and direction `incoming`, when the graph is built, then the result holds the procedure, its direct callers with their file nodes, and only the edges between them.
 - A5: Given a document scope with depth 0, when the graph is built, then the result holds that file's nodes and the edges among them only; with direction `outgoing` and no depth it holds everything the file calls.
 - A6: Given an open document whose buffer differs from the file on disk, when the graph is built, then its procedures and call sites come from the buffer.
@@ -225,6 +232,7 @@ procedures.
 - A23: Given `DoProc([LocalUp])`, `ExecFunction([Orders.Helpers.AddUp])`, `RunDS([Orders.GetOrders])` and `CreateUdObject([Rules.DueRule])`, when the graph is built, then each is an edge as its quoted form is, resolved the same way, located at the name with the brackets excluded.
 - A24: Given `Me: Name()`, `Me :Name()`, `Me:` with `Name()` on the next line, `Me` with `:Name()` on the next line, and the same on `Base` and on a variable created as a class, when the graph is built, then each is the `Method` edge `Me:Name()` written together is; the same call is followed by definition, hover and references, and judged by `diag.unknown_method` and `diag.unknown_procedure`.
 - A25: Given a document-scoped `ssl/callGraph` (`textDocument` set, `procedure` omitted) whose procedures reach procedures in two other scripts `B` and `C` where `B` has `:INCLUDE` or `:INHERIT` pointing to `C`, when the graph is built, then both file nodes `B` and `C` AND the `Include`/`Inherit` edge between them are returned; given a procedure-scoped request (`procedure` set), container file nodes remain metadata only and do not pull in unrelated file-level `:INCLUDE` edges (preserving A4).
+- A26: Given a script that includes `Rules.Lib` and one that includes that script, each with `DoProc("MaxDays")` and no such procedure, when the graph is built, then each call is a `DoProc` edge with `resolved` true to the `MaxDays` of `Rules.Lib`; in a script with a `MaxDays` of its own the edge goes to that one.
 
 ## Rationale
 

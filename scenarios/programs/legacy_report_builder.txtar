@@ -164,6 +164,7 @@ txt := txt + Chr(10) + "rows: " + LimsString(cnt);
 13:1-13:8 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':RETURN'
 14:1-14:9 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDPROC'
 18:8-18:14 error direct_procedure_call: Custom procedures cannot be called directly. Use DoProc("header", {args}) for same-file script procedures, ExecFunction(...) for external script procedures, or Me:/Base: inside classes.
+19:108-19:123 error sql_values_misplaced: Argument 3 of 'LSelect' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 4: LSelect(sSQL,,, {...})
 23:1-23:5 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':FOR'
 23:13-23:16 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
 24:24-24:28 error direct_procedure_call: Custom procedures cannot be called directly. Use DoProc("line", {args}) for same-file script procedures, ExecFunction(...) for external script procedures, or Me:/Base: inside classes.
@@ -206,6 +207,7 @@ txt := txt + Chr(10) + "rows: " + LimsString(cnt);
 13:1-13:8 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':RETURN'
 14:1-14:9 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':ENDPROC'
 18:8-18:14 error direct_procedure_call: Custom procedures cannot be called directly. Use DoProc("header", {args}) for same-file script procedures, ExecFunction(...) for external script procedures, or Me:/Base: inside classes.
+19:108-19:123 error sql_values_misplaced: Argument 3 of 'LSelect' (sConnectionName) is a string: an array there raises when the call runs. The values for '?' are argument 4: LSelect(sSQL,,, {...})
 23:1-23:5 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':FOR'
 23:13-23:16 error keyword_uppercase: SSL keywords are case-sensitive and must be uppercase: use ':TO'
 24:24-24:28 error direct_procedure_call: Custom procedures cannot be called directly. Use DoProc("line", {args}) for same-file script procedures, ExecFunction(...) for external script procedures, or Me:/Base: inside classes.

@@ -37,6 +37,8 @@ ssl-lsp: setting ignored: ssl.format.indentStyle: expected "tab" or "space", got
 
 The values of a setting are matched as written (`"PascalCase"`, not `"pascalCase"`); only the severities in `ssl.diagnostics.rules` are matched without regard to case.
 
+**Settings for each workspace folder.** A client that announces the `workspace.configuration` capability is also asked, with `workspace/configuration`, for section `ssl` for each workspace folder (`scopeUri`), and for each open document outside every folder. The answer holds for that folder's documents, over the settings above: a setting it leaves out keeps their value, and `null` leaves them all. The server asks again after `workspace/didChangeConfiguration` and when a folder is added or removed. A client without the capability is not asked, and one set of settings holds for the session. See [feature.diagnostics_pipeline](../../catalog/features/diagnostics_pipeline.md), "Settings for each folder".
+
 ### 1.2 Configuration Namespace
 
 All SSL Language Server options are nested under the `ssl` namespace:
@@ -115,6 +117,9 @@ interface DiagnosticOptions {
   hungarianNotation: boolean;
   hungarianTypes: boolean;
   unusedVariables: boolean;
+  undeclaredVariables: boolean;
+  sqlParams: boolean;
+  unknownScripts: boolean;
   infoDiagnostics: boolean;
   hungarianPrefixes: string[];
   globals: string[];
@@ -889,6 +894,59 @@ default is ssl-style-guide's `script_size_ceiling`. Set to `0` to disable.
 { "ssl.diagnostics.maxScriptBytes": 51200 }
 ```
 
+### 5.15 ssl.diagnostics.undeclaredVariables
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **File** | `internal/providers/diagnostics.go` (`CheckUndeclaredVars`) |
+
+When enabled, reports the use of a variable the script does not declare
+(warning, code `undeclared_variable`). Names in
+[`ssl.diagnostics.globals`](#54-ssldiagnosticsglobals) and names an
+`:INCLUDE` declares count as declared. Off by default
+([D5](../../catalog/DECISIONS.md)): a script may read variables of the
+script that calls it, which one file does not show. The `--validate
+--strict` CLI profile enables it too.
+
+```json
+{ "ssl.diagnostics.undeclaredVariables": true }
+```
+
+### 5.16 ssl.diagnostics.sqlParams
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **File** | `internal/providers/diagnostics.go` (`CheckSQLParams`) |
+
+When enabled, reports a `?name?` placeholder whose name no declared
+variable has (warning, code `invalid_sql_param`). Off by default for the
+reason in 5.15. The `--validate --strict` CLI profile enables it too.
+
+```json
+{ "ssl.diagnostics.sqlParams": true }
+```
+
+### 5.17 ssl.diagnostics.unknownScripts
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **File** | `internal/server/reached_procedures.go`, `internal/providers/unknown_procedure.go` |
+
+When enabled, reports an `ExecFunction` or `DoProc` target that names a
+category or a script the workspace does not have (warning, code
+`unknown_script`). Turn it on where the workspace holds the whole system;
+in a part of one, every call into the rest would be reported.
+
+```json
+{ "ssl.diagnostics.unknownScripts": true }
+```
+
 ---
 
 ## 6. Inlay Hint Options
@@ -993,10 +1051,10 @@ These are provider-level options. Most are fixed; where one is reachable from a 
 |----------|-------|
 | **Type** | `boolean` |
 | **Value** | `false` |
-| **Status** | IMPLEMENTED (provider option only) |
+| **Status** | IMPLEMENTED (client setting `ssl.diagnostics.undeclaredVariables`) |
 | **File** | `internal/providers/diagnostics.go` |
 
-Checks for usage of undeclared variables (`undeclared_variable`). Not exposed as an LSP client setting; the `--validate --strict` CLI profile enables it.
+Checks for usage of undeclared variables (`undeclared_variable`). Exposed to LSP clients as [`ssl.diagnostics.undeclaredVariables`](#515-ssldiagnosticsundeclaredvariables); the `--validate --strict` CLI profile also enables it.
 
 ### 8.2 CheckUnusedVars
 
@@ -1015,10 +1073,10 @@ Checks for declared but unused variables (`unused_variable`). Exposed to LSP cli
 |----------|-------|
 | **Type** | `boolean` |
 | **Value** | `false` |
-| **Status** | IMPLEMENTED (provider option only) |
+| **Status** | IMPLEMENTED (client setting `ssl.diagnostics.sqlParams`) |
 | **File** | `internal/providers/diagnostics.go` |
 
-Checks named SQL placeholders against declared variables (`invalid_sql_param`). Not exposed as an LSP client setting; the `--validate --strict` CLI profile enables it.
+Checks named SQL placeholders against declared variables (`invalid_sql_param`). Exposed to LSP clients as [`ssl.diagnostics.sqlParams`](#516-ssldiagnosticssqlparams); the `--validate --strict` CLI profile also enables it.
 
 ### 8.4 MaxNumberOfProblems
 
@@ -1184,8 +1242,10 @@ the names a VS Code user writes in `settings.json`. Mapping as of extension
 
 Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
-`ssl.format.blankLinesBetweenSections` (`true`) and
-`ssl.format.sql.detectSQLStrings` (`false`).
+`ssl.format.blankLinesBetweenSections` (`true`),
+`ssl.format.sql.detectSQLStrings` (`false`), and
+`ssl.diagnostics.undeclaredVariables`, `sqlParams` and `unknownScripts`
+(`false`).
 
 Extension-only settings, never sent to the server:
 `ssl.format.formatOnSave`, `ssl.editor.autoInsertBlockClosers`,
@@ -1257,6 +1317,9 @@ and `starlims-lsp --format --help`.
 | `ssl.diagnostics.hungarianNotation` | `false` |
 | `ssl.diagnostics.hungarianTypes` | `false` |
 | `ssl.diagnostics.unusedVariables` | `false` |
+| `ssl.diagnostics.undeclaredVariables` | `false` |
+| `ssl.diagnostics.sqlParams` | `false` |
+| `ssl.diagnostics.unknownScripts` | `false` |
 | `ssl.diagnostics.infoDiagnostics` | `false` |
 | `ssl.diagnostics.hungarianPrefixes` | `["a","b","d","fn","n","o","s","v"]` |
 | `ssl.diagnostics.globals` | `[]` |
