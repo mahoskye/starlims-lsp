@@ -85,6 +85,10 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 	if len(tokens) == 0 {
 		return nil
 	}
+	tokens, closers := blankStrandedClosers(tokens)
+	if closers != nil {
+		ast = nil
+	}
 
 	p := parser.NewParser(tokens)
 	if ast == nil {
@@ -92,7 +96,7 @@ func GetSemanticTokens(text string, tokens []lexer.Token, ast *parser.Node, opts
 	}
 	procedures := p.ExtractProcedures(ast)
 	stmts := parser.ExtractStatementExpressions(tokens)
-	unparsed := unparsedTokens(tokens, stmts)
+	unparsed := unparsedTokens(tokens, stmts, closers)
 	names := newSemanticNames(tokens, procedures, opts)
 	unknown := unknownUses(tokens, p, unparsed, opts)
 	roles := parser.IdentifierRoles(tokens)
@@ -196,9 +200,9 @@ func libraryModifier(inLibrary bool) int {
 // unparsedTokens marks the tokens of the statements whose words are not
 // code: those diag.undeclared_variable defers to the comment-termination
 // check and those that fail to parse on their first line.
-func unparsedTokens(tokens []lexer.Token, stmts []parser.StatementExprs) []bool {
+func unparsedTokens(tokens []lexer.Token, stmts []parser.StatementExprs, closers []strandedCloser) []bool {
 	marked := make([]bool, len(tokens))
-	_, stranded := checkCommentTermination(tokens, stmts)
+	_, stranded := checkCommentTermination(tokens, stmts, closers)
 	for _, sp := range append(stranded, unparsedLineSpans(tokens, stmts)...) {
 		if sp.start < 0 || sp.end >= len(tokens) {
 			continue

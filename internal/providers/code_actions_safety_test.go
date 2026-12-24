@@ -304,6 +304,7 @@ func TestCodeActions_EveryFixLeavesNoNewError(t *testing.T) {
 		return n
 	}
 	samples := append([]string(nil), fixSafetySamples...)
+	samples = append(samples, strandedCloserSamples...)
 	for _, tc := range behaviorChangingFixes {
 		samples = append(samples, tc.src)
 	}
@@ -343,6 +344,7 @@ func TestCodeActions_EveryFixLeavesNoNewError(t *testing.T) {
 		CodeClassInstantiationCurly, CodeCreateUdObjectBuiltinMisuse, CodeDirectProcedureCall,
 		CodeDoProcInClass, CodeUnqualifiedFieldRead, CodeUnqualifiedFieldAssignment, CodePreferExitCase,
 		CodeEqualsVsStrictEquals, CodeExecFunctionMissingQuotes, CodeScientificNotation,
+		CodeCommentTextAfterTerminator,
 	} {
 		if !fixed[code] {
 			t.Errorf("no sample exercises the %s fix", code)

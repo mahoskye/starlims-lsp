@@ -172,6 +172,11 @@ history:
       ends past its `:=` takes the ',' the builder writes after the
       name, and is flagged ("Expected IDENT, found :"). Raised by an
       independent checker.
+  - date: 2026-12-24
+    ref: "issue #411"
+    note: >-
+      `:= /* c; */ 3` is comment_text_after_terminator's now, which names
+      the `*/`; the default is right once that is gone.
 issues: []
 ---
 
@@ -209,8 +214,10 @@ plain SSL. So it flags, at error severity:
   line's `;`, and what follows continues the expression: the next item's
   `:DEFAULT`, or after the last item the file's next statement
   (`1 + /* c */ 2;`, `1 /* c */;`, `Max(1, /* c */ 2)`, "Expected ;,
-  found nA"); a `,` of the list after it (`1 /* c;` then `, nB := 2;`) or
-  the comment's `*/` (`:= /* c; */ 3`) fails alike. Only the rest of a
+  found nA"); a `,` of the list after it (`1 /* c;` then `, nB := 2;`)
+  fails alike. A `*/` after the comment's `;` (`:= /* c; */ 3`) does too,
+  but is all that is wrong there: comment_text_after_terminator reports it
+  and this rule does not. Only the rest of a
   statement that goes on with the value runs (`"a" + /* c;` then `"b";`,
   `Max(2 /* c; , 3)`). One ended at a `;` the builder skipped, in a
   bracket or quote to it, leaves the item's text after it as code

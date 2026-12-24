@@ -141,7 +141,7 @@ func markValueRunesDepth(text string, base int, value []bool, depth int) {
 	if depth >= maxNestedCodeBlockDepth {
 		return
 	}
-	for _, t := range readInlineBodies(lexer.NewLexer(text).Tokenize()) {
+	for _, t := range readInlineBodies(joinStrandedClosers(lexer.NewLexer(text).Tokenize())) {
 		switch t.Type {
 		case lexer.TokenString, lexer.TokenRegionBody:
 			for i := t.Offset; i < t.Offset+t.RuneLen() && base+i < len(value); i++ {

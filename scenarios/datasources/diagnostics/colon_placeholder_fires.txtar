@@ -1,0 +1,24 @@
+datasource_sql_colon_placeholder: `:name` in the body of a SQL-mode data
+source for a parameter of its header, which the builder never fills in.
+The cast, the string, the @name marker and a name the header does not have
+are fine. Issue #410.
+-- input.ds --
+:DSN := DATABASE;
+:PARAMETERS sDock := "D1", nBay := 0;
+
+select bay_id, load_kg::int from dock_bay
+where dock_code = :sDock and bay_no > :NBAY and dock_code <> @sDock
+  and note <> ':sDock' and yard = :sYard
+-- format --
+:DSN := DATABASE;
+:PARAMETERS sDock := "D1", nBay := 0;
+
+select bay_id, load_kg::int from dock_bay
+where dock_code = :sDock and bay_no > :NBAY and dock_code <> @sDock
+  and note <> ':sDock' and yard = :sYard
+-- diagnostics --
+5:19-5:25 error datasource_sql_colon_placeholder: A SQL data source references parameters as '@sDock', whatever the database; ':sDock' is not substituted
+5:39-5:44 error datasource_sql_colon_placeholder: A SQL data source references parameters as '@NBAY', whatever the database; ':NBAY' is not substituted
+-- diagnostics [--strict --info] --
+5:19-5:25 error datasource_sql_colon_placeholder: A SQL data source references parameters as '@sDock', whatever the database; ':sDock' is not substituted
+5:39-5:44 error datasource_sql_colon_placeholder: A SQL data source references parameters as '@NBAY', whatever the database; ':NBAY' is not substituted

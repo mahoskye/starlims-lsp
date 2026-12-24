@@ -13,6 +13,8 @@
    - `endfor_invalid`: replace `:ENDFOR` with `:NEXT`.
    - `dot_property_access`: replace `.` with `:` (`oObj.Prop` → `oObj:Prop`).
    - `not_preferred_operator`: replace `<>` or `#` with `!=`.
+   - `comment_text_after_terminator`: remove a `*/` left after the comment's `;` (`/* text; */` → `/* text;`).
+   - `datasource_sql_colon_placeholder`: write `@` for the colon of a parameter in a SQL data source (`:sId` → `@sId`).
    - `c_style_comment_closer`: strip C-style `*/` so the comment closes with `;`.
    - `spaced_skip_commas`: collapse whitespace between skip-commas (`{1, , 3}` → `{1,, 3}`), refused if a comment sits inside the span.
    - `trailing_skip_commas`: remove trailing skip-commas before `)`, refused if a comment sits inside the span.

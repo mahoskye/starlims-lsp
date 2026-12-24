@@ -6,6 +6,7 @@ package providers
 const (
 	CodeEmptyParameters                  = "empty_parameters"
 	CodeDatasourceSQLQuestionPlaceholder = "datasource_sql_question_placeholder"
+	CodeDatasourceSQLColonPlaceholder    = "datasource_sql_colon_placeholder"
 	CodeNullAsBlankValue                 = "nullasblank_value"
 	CodeInvariantDateColumnsQuoted       = "invariant_date_columns_quoted"
 )
