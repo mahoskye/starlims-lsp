@@ -1,0 +1,69 @@
+diag.bare_keyword_statement in a :BEGININLINECODE body, which is SSL that
+has to compile (D23): EXITFOR without its colon is reported there, and no
+fix edits the body. The same word in the JavaScript of a :REGION is text.
+-- input.ssl --
+:PROCEDURE FirstNegative;
+	:PARAMETERS aValues;
+	:DECLARE sCode, nIndex, sScript;
+
+	:BEGININLINECODE FindNegative;
+		:PARAMETERS aItems;
+		:DECLARE i, nFound;
+		nFound := 0;
+		:FOR i := 1 :TO Len(aItems);
+			:IF aItems[i] < 0;
+				nFound := i;
+				EXITFOR;
+			:ENDIF;
+		:NEXT;
+		:RETURN nFound;
+	:ENDINLINECODE;
+
+	:REGION PageScript;
+	function stop() {
+		halt();
+		return;
+	}
+	:ENDREGION;
+
+	sCode := GetInlineCode("FindNegative");
+	nIndex := ExecUdf(sCode, {aValues});
+	sScript := GetRegion("PageScript");
+
+	:RETURN {nIndex, sScript};
+:ENDPROC;
+-- format --
+:PROCEDURE FirstNegative;
+	:PARAMETERS aValues;
+	:DECLARE sCode, nIndex, sScript;
+
+	:BEGININLINECODE FindNegative;
+		:PARAMETERS aItems;
+		:DECLARE i, nFound;
+		nFound := 0;
+		:FOR i := 1 :TO Len(aItems);
+			:IF aItems[i] < 0;
+				nFound := i;
+				EXITFOR;
+			:ENDIF;
+		:NEXT;
+		:RETURN nFound;
+	:ENDINLINECODE;
+
+	:REGION PageScript;
+	function stop() {
+		halt();
+		return;
+	}
+	:ENDREGION;
+
+	sCode := GetInlineCode("FindNegative");
+	nIndex := ExecUdf(sCode, {aValues});
+	sScript := GetRegion("PageScript");
+
+	:RETURN {nIndex, sScript};
+:ENDPROC;
+-- diagnostics --
+12:5-12:12 error bare_keyword_statement: Use ':EXITFOR' instead of 'EXITFOR' - without its colon this reads a variable of that name, and fails when the line runs
+-- diagnostics [--strict --info] --
+12:5-12:12 error bare_keyword_statement: Use ':EXITFOR' instead of 'EXITFOR' - without its colon this reads a variable of that name, and fails when the line runs

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`bare_keyword_statement` reads inline code**
+  ([diag.bare_keyword_statement](catalog/diagnostics/bare_keyword_statement.md),
+  [D23](catalog/DECISIONS.md)): `EXITFOR;`, `LOOP;`, `RETURN;` and the
+  others without their colon are reported in a `:BEGININLINECODE` body too,
+  where they fail the same way when `ExecUdf` runs the code. A file that
+  validated clean can fail validation now, so this needs a minor release.
+  No file of the 6,228 in the production corpus does. No fix edits the
+  body, as for any finding there. D23 and this rule's entry said a body may
+  hold text in another language; it has to be valid SSL, and such text
+  belongs in a `:REGION`, which is not checked.
+
 ## [0.37.0] - 2026-12-24
 
 ### Breaking

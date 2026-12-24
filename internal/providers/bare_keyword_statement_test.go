@@ -59,12 +59,40 @@ func applyFixAll(t *testing.T, text string) string {
 func TestBareKeywordStatement_Silent(t *testing.T) {
 	for _, text := range []string{
 		":DECLARE Loop;\nLoop;\n", "Loop := 1;\nLoop;\n", ":PARAMETERS exitfor;\nEXITFOR;\n",
-		":BEGININLINECODE Js;\nfunction f() { g(); return; }\n:ENDINLINECODE;\n",
-		":REGION Js;\nreturn;\n:ENDREGION;\n", "/* return;\n", ":DECLARE s;\ns := \"x; return;\";\n",
+		":DECLARE Loop;\n:BEGININLINECODE C;\nLoop;\n:ENDINLINECODE;\n",
+		":BEGININLINECODE C;\n:DECLARE Loop;\nLoop;\n:ENDINLINECODE;\n",
+		":BEGININLINECODE C;\nLoop := 1;\nLoop;\n:ENDINLINECODE;\n",
+		":REGION Js;\nfunction f() { g(); return; }\nreturn;\n:ENDREGION;\n", "/* return;\n", ":DECLARE s;\ns := \"x; return;\";\n",
 		"RETURN nA;\n", "o:Loop;\n", ":IF .T.;\nENDIF;\n", "LoopAgain;\n",
 	} {
 		if got := findingsOf(t, text, CodeBareKeywordStatement); len(got) != 0 {
 			t.Errorf("%q: want nothing, got %+v", text, got)
+		}
+	}
+}
+
+// [spec diag.bare_keyword_statement] An inline-code body is SSL that must
+// compile (D23), so the word is reported in it, once, on its own line and
+// on the block's. [spec feature.code_actions/A15] No fix edits a body.
+func TestBareKeywordStatement_InlineBody(t *testing.T) {
+	for _, text := range []string{
+		":BEGININLINECODE C;\n:DECLARE i;\n:FOR i := 1 :TO 3;\n\tEXITFOR;\n:NEXT;\n:RETURN i;\n:ENDINLINECODE;\n",
+		":BEGININLINECODE C;return;:ENDINLINECODE;\n",
+		":BEGININLINECODE A;\n:DECLARE Loop;\nLoop;\n:ENDINLINECODE;\n:BEGININLINECODE B;\nLoop;\n:ENDINLINECODE;\n",
+		":PROCEDURE P;\n\t:BEGININLINECODE \"C\";\n\t:DECLARE n;\n\tn := 1;\n\tReturn;\n\t:ENDINLINECODE;\n:ENDPROC;\n",
+	} {
+		if got := codeList(strictFindings(text)); got != CodeBareKeywordStatement {
+			t.Errorf("%q: want one %s and nothing else, got %q", text, CodeBareKeywordStatement, got)
+			continue
+		}
+		d, all := diagWithCode(t, text, DefaultDiagnosticOptions(), CodeBareKeywordStatement)
+		for _, a := range GetCodeActions(text, nil, nil, nil, all, d.Range, CodeActionContext{Only: []string{CodeActionKindQuickFix}}, false) {
+			if !strings.HasPrefix(a.Title, "Suppress") {
+				t.Errorf("%q: got the fix %q in a body", text, a.Title)
+			}
+		}
+		if got := applyFixAll(t, text); got != text {
+			t.Errorf("%q: Fix All gave %q", text, got)
 		}
 	}
 }

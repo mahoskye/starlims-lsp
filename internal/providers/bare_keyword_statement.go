@@ -17,8 +17,9 @@ var bareStatementKeywords = map[string]bool{
 
 // bareKeywordStatements returns, by token index, the keyword each
 // statement that is one bare name spells: `EXITFOR;` for `:EXITFOR;`. A
-// name the file declares or assigns is a variable, and an inline-code body
-// is text (often JavaScript, whose `return;` is one).
+// name the file declares or assigns is a variable. An inline-code body is
+// SSL, which ExecUdf runs (D23): a name bound in it is one there, and a
+// name of the script is one in it too.
 func bareKeywordStatements(tokens []lexer.Token) map[int]string {
 	var found map[int]string
 	for i, token := range tokens {
@@ -44,14 +45,40 @@ func bareKeywordStatements(tokens []lexer.Token) map[int]string {
 		return nil
 	}
 	declared, assigned := namesBoundIn(tokens)
-	inline := InlineBodyAt(tokens)
 	for i, word := range found {
 		name := strings.ToLower(word)
-		if declared[name] || assigned[name] || inline(tokenToRange(tokens[i]).Start) {
+		if declared[name] || assigned[name] {
 			delete(found, i)
 		}
 	}
+	if len(found) > 0 {
+		dropNamesBoundInBodies(tokens, found)
+	}
 	return found
+}
+
+// dropNamesBoundInBodies removes from found each word that is a name its
+// own inline-code body declares or assigns.
+func dropNamesBoundInBodies(tokens []lexer.Token, found map[int]string) {
+	inline := InlineBodyAt(tokens)
+	for i := 0; i < len(tokens); i++ {
+		if !inline(tokenToRange(tokens[i]).Start) {
+			continue
+		}
+		start, holdsWord := i, false
+		for ; i < len(tokens) && inline(tokenToRange(tokens[i]).Start); i++ {
+			holdsWord = holdsWord || found[i] != ""
+		}
+		if !holdsWord {
+			continue
+		}
+		declared, assigned := namesBoundIn(tokens[start:i])
+		for k := start; k < i; k++ {
+			if name := strings.ToLower(found[k]); declared[name] || assigned[name] {
+				delete(found, k)
+			}
+		}
+	}
 }
 
 // isStatementEnd reports whether t is the `;` that ends a statement.

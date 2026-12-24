@@ -39,13 +39,17 @@ over deep flow-sensitive theorem proving:
   machinery, either refuse conservatively in a few obvious lines or stop and
   escalate to the maintainer.
 
-## D23 — `:BEGININLINECODE` bodies are stored text with standalone inline-code scope (2026-12-21)
+## D23 — `:BEGININLINECODE` bodies are SSL, stored as text, with standalone inline-code scope (2026-12-21, corrected 2026-12-24)
 
 STARLIMS returns the text between `:BEGININLINECODE Name;` and `:ENDINLINECODE;`
 verbatim at run time via `GetInlineCode(Name)` (optionally substituting listed
-variable names), and callers either pass it to `ExecUdf` as standalone SSL or
-consume it as SQL/template text. Across features, `:BEGININLINECODE` bodies
-therefore follow one uniform contract:
+variable names), and callers pass it to `ExecUdf` as standalone SSL. The body
+must itself be valid SSL: a syntax error in it fails the script's compilation
+(reference keywords/BEGININLINECODE). Text in another language, such as
+JavaScript, HTML or SQL, belongs in a `:REGION`, which is not checked. This
+decision first said that a body may be SQL or template text; that was wrong,
+and an error reported on such text in a body is correct. Across features,
+`:BEGININLINECODE` bodies follow one uniform contract:
 
 - **Formatting preserves every byte** between `:BEGININLINECODE Name;` and the
   closing `:ENDINLINECODE;` (matching `:REGION` and `GetInlineCode()`,
@@ -61,13 +65,17 @@ therefore follow one uniform contract:
   document highlight, inlay hints, signature help, or `ssl/callGraph`, and
   requests whose cursor stands inside the body answer empty/null.
 - **Diagnostics lex the body independently as its own inline-code scope**
-  (supporting standalone checks such as `parameters_first` #168,
-  `stray_block_keyword`, and `unclosed_block`) while isolating it from
+  and report what is wrong in it, with no exemption for text that does not
+  look like SSL (standalone checks such as `parameters_first` #168,
+  `stray_block_keyword`, `unclosed_block`, `unclosed_delimiter` and
+  `bare_keyword_statement`), while isolating it from
   host-script structural rules (`duplicate_procedure`, `unknown_method`,
   `inherit_position`, `base_requires_inherit`, `branch_target_label`,
   `undeclared_variable`, and `@ssl-disable` directives).
 - **Rename inspects bodies only through `GetInlineCode` substitution** (editing
   or refusing when a fetched body names a renamed symbol, feature.rename).
+  It also reads a body a script uses as SQL, which is the cautious reading
+  and stays.
 
 ## D22 — No rule judges from one call site whether a variable is there (2026-11-27, issue #372)
 
