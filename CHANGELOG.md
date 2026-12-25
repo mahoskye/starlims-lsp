@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-24
+
+### Breaking
+- **`datasource_sql_colon_placeholder` reports `LIKE:sName`**
+  ([diag.datasource_sql_colon_placeholder](catalog/diagnostics/datasource_sql_colon_placeholder.md)):
+  a marker glued to a keyword a value follows, to a comment, or to `&`,
+  `|`, `^` or `~` was passed over. A SQL data source that validated clean
+  can fail validation now: write `@sName`, parted from the keyword
+  (`LIKE @sName`), as the quick fix does. No file of the 6,228 in the
+  production corpus gets it.
+
 ### Fixed
 - **Code actions are fast in a file with many findings**
   ([feature.code_actions](catalog/features/code_actions.md) A21). Whether a
@@ -20,11 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next line, where its first line ends in a number or a string:
   `:LABEL A 1` with `B;` below it. `Branch()` did not find the label then.
   Format Document kept it.
-- **`datasource_sql_colon_placeholder` reports `LIKE:sName`**
-  ([diag.datasource_sql_colon_placeholder](catalog/diagnostics/datasource_sql_colon_placeholder.md)):
-  a marker glued to a keyword a value follows, or to a comment, was passed
-  over. The fix writes `LIKE @sName`. No file of the 6,228 in the production
-  corpus gets it.
 
 ## [0.38.0] - 2026-12-24
 
@@ -5434,7 +5440,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.35.0...v0.36.0
