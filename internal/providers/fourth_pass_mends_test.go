@@ -792,10 +792,9 @@ func TestDataSource_CommentInsideALastDefault(t *testing.T) {
 		}
 	}
 	for _, head := range []string{`:PARAMETERS nA := 1, /* c; sB := "ab";`, ":PARAMETERS nLab := 1, /* the lab;\nnB := 2;",
-		// The rest holds the list's next item, or the `*/` of a closed
-		// comment, or there is no value: RunDS fails each.
+		// The rest holds the list's next item, or there is no value: RunDS
+		// fails each.
 		":PARAMETERS nLab := 1 /* the lab;\n, nDays := 2;", ":PARAMETERS nLab := /* the lab;\n1, nDays := 2;",
-		":PARAMETERS nA := 1, nC := /* c; */ 3;", ":PARAMETERS nA := 1, nC := 3 /* c; */ ;",
 		// The rest goes on with the value, but not as code (RunDS:
 		// "Expected expression, found /", "Expected ;, found z").
 		":PARAMETERS nA := /* a;b */ 3;", ":PARAMETERS nA := 1 + /* x;y */ 2;", ":PARAMETERS nA := /* x;y z */ 2;",
@@ -805,6 +804,13 @@ func TestDataSource_CommentInsideALastDefault(t *testing.T) {
 		`:PARAMETERS /* [x */ nA := 1, sB := "x;y", sF := /* "q */ [p;q];`} {
 		if n := count(head); n != 1 {
 			t.Errorf("%q: %d, want one", head, n)
+		}
+	}
+	// A `*/` after the `;` is the one thing wrong, and has its own finding
+	// (diag.comment_text_after_terminator).
+	for _, head := range []string{":PARAMETERS nA := 1, nC := /* c; */ 3;", ":PARAMETERS nA := 1, nC := 3 /* c; */ ;"} {
+		if got := codeList(GetDiagnostics(head+"\n:RETURN 1;\n", opts)); got != CodeCommentTextAfterTerminator {
+			t.Errorf("%q: got %s", head, got)
 		}
 	}
 	for _, head := range []string{":PARAMETERS nA := 1, nB := Max(2 /* c; , 3);", ":PARAMETERS nA := 1 /* c;\n;", ":PARAMETERS nA := 1, nB := /* c; 2;"} {
@@ -3916,7 +3922,7 @@ func TestProblems_FortyEighthPass(t *testing.T) {
 	}
 	// `.AND` before `++`, `--` or a comment is the operator misspelt: the
 	// colon gave code that still fails.
-	for _, e := range []string{"b .AND ++n > 0", "b .or --n > 0", "b .AND /* k; */ c"} {
+	for _, e := range []string{"b .AND ++n > 0", "b .or --n > 0", "b .AND /* k; */ c", "b .AND /* k;"} {
 		got := codes(":DECLARE b, r, c, n;\nb := .T.;\nr := "+e+";\n:RETURN r;\n", DefaultDiagnosticOptions())
 		if slices.Contains(got, "dot_property_access") {
 			t.Errorf("%q: %v", e, got)

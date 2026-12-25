@@ -25,6 +25,7 @@ config:
   - ssl.format.sql.maxLineLength
   - ssl.format.sql.detectSQLStrings
 tests:
+  - internal/providers/stranded_closer_test.go
   - internal/providers/formatting_test.go
   - internal/providers/formatting_qa036_test.go
   - internal/providers/formatting_range_pasted_test.go
@@ -360,6 +361,12 @@ history:
       follows the word, and the formatter's own rereading is gone:
       `x := o` then `:Default;`, `:Return;` or `:Default (21);`
       stays one statement, as the SSL runner runs it.
+  - date: 2026-12-24
+    ref: "issue #411"
+    note: >-
+      A `*/` left after a comment's `;` was spaced to `* /`, put on a line
+      of its own, and the statement after it indented as its rest, which
+      hid what was wrong and what to remove. The two stay as written.
 issues: ["#325"]
 ---
 
@@ -538,6 +545,7 @@ capitals. The server and `--format` know a data source by its path
 - A20: Given `ssl.format.sql.detectSQLStrings: true` and a string that no SQL function takes, when formatted, then an everyday message that starts with a SQL verb ("Select one from the list", "Update the sample status and save the record before closing the window", "Delete from the list every sample that has been reported"), written on one line or over several, is byte-identical; and a query (`SELECT … FROM`, `INSERT INTO`, `UPDATE … SET`, `DELETE FROM`, and the other statements fmt.sql_in_strings names) in the same place is laid out exactly as it is when a SQL function takes it.
 - A21: Given default settings and a variable that is declared with `:DECLARE` in its procedure, assigned once there by `name := "literal";`, and used nowhere else than as the whole SQL argument of a SQL function (`sSQL := "select …";` then `SQLExecute(sSQL)`), when the document, or a range on the assignment, is formatted, then the string is formatted as that function's argument is; and given the same variable assigned twice or added to, joined to more text, passed to another function or to a method, returned, tested, a parameter, `:PUBLIC`, not declared in the procedure, or named in another string, code block or procedure that does not declare it, then the string is byte-identical.
 - A22: Given `ssl.format.operatorSpacing: false`, when a document with a code block (`f := {|x| x .AND. a .OR. .NOT. x};`, `{|x| x+a}`) is formatted, then the spacing around each operator in the block is as written, as it is in a statement, and the block still reads the same names.
+- A23: Given a comment whose `*/` stands after its `;` (`/* text; */`, on one line or several, or a banner's closer with more stars), which does not parse, when the document or a range is formatted, then the comment and the closer are written as they stand, as one comment, and the code after them is laid out as after any comment, not as a continuation of the closer.
 
 ## Rationale
 

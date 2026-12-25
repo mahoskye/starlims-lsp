@@ -11,7 +11,7 @@ import (
 // commentTerminationDiags runs the comment checks alone over text.
 func commentTerminationDiags(text string) []Diagnostic {
 	tokens := lexer.NewLexer(text).Tokenize()
-	diags, _ := checkCommentTermination(tokens, parser.ExtractStatementExpressions(tokens))
+	diags, _ := checkCommentTermination(tokens, parser.ExtractStatementExpressions(tokens), nil)
 	return diags
 }
 

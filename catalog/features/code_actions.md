@@ -7,6 +7,8 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/datasource_colon_placeholder_test.go
+  - internal/providers/stranded_closer_test.go
   - internal/providers/code_actions_safety_test.go
   - internal/providers/code_actions_test.go
   - internal/providers/suppress_above_annotation_test.go
@@ -157,6 +159,12 @@ history:
       Fixes for `bare_keyword_statement` (the colon) and for `:AND.` and
       `:OR.`, both preferred, and for `comment_swallows_code` (the `;`
       after the `*/`), not preferred.
+  - date: 2026-12-24
+    ref: "issues #410 and #411"
+    note: >-
+      Preferred fixes for `comment_text_after_terminator` where only a
+      `*/` is stranded, and for `datasource_sql_colon_placeholder`, the
+      first fix in the SQL of a data source.
 issues: []
 ---
 
@@ -177,6 +185,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   - `dot_property_access`: replaces `.` with `:` (`oObj.Prop` → `oObj:Prop`).
   - `not_preferred_operator`: replaces `<>` or `#` with `!=`.
   - `c_style_comment_closer`: removes C-style `*/` so the comment closes cleanly with `;`.
+  - `comment_text_after_terminator`: where only a `*/` is stranded after the comment (`/* text; */`), removes it, with a `;` behind it that would be left as a statement of its own.
+  - `datasource_sql_colon_placeholder`: writes `@` for the colon (`:sId` → `@sId`).
   - `spaced_skip_commas`: tightens whitespace between skip-commas (`{a, , b}` → `{a,, b}`).
   - `trailing_skip_commas`: removes trailing skip-commas before `)`.
   - `class_instantiation_curly`: converts built-in class `Name(...)` to `Name{...}`, where the reference lists a constructor taking that many arguments.
@@ -193,7 +203,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   - `comment_swallows_code`: writes the `;` right after the `*/`, so the comment ends where it seems to. The statement behind it, which has not run so far, runs from then on.
   - `unqualified_field_read` and `unqualified_field_assignment`: prepends `Me:` to every bare use of the field in the method, so that writes and reads keep naming the same thing. Refused when one of those uses cannot be qualified: a `:FOR` loop variable, a use inside a code block, or a `?name?` SQL placeholder.
 - **Refused rewrites:** the fixes of `bare_logical_operator`,
-  `bare_keyword_statement` and `comment_swallows_code` are not offered
+  `bare_keyword_statement`, `comment_text_after_terminator` and
+  `comment_swallows_code` are not offered
   where the edited code would have an error the code did not have. A call followed by a member access or subscript
   (`SSLRegex("a"):IsMatch("b")`) gets no brace form, because `Name{...}`
   cannot carry one directly. The fix for a bare `NOT` before a comparison
@@ -241,7 +252,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
   `source.fixAll` action when no safe fixes apply.
 - **Filtering & boundaries:** `context.only` filters returned kinds (supporting
   exact and hierarchical prefixes such as `source` matching `source.fixAll`).
-  Plain SQL data-source bodies emit no SSL code actions. Neither does a
+  SQL data-source bodies emit no SSL code actions; the one edit of their
+  text is the fix of `datasource_sql_colon_placeholder`. Neither does a
   data source that reads as SSL because comments hide the end of its header,
   recognized by a statement that opens with a query verb (`select t.a ...`). All emitted edit ranges
   use UTF-16 code units.
@@ -266,6 +278,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A16: Given `/* @ssl-disable-next-line <slug>;` whose next line holds a `/*@private;` or `/*@protected;` annotation that stands directly above a `:PROCEDURE`, when diagnostics are collected, then a matching diagnostic on the annotation line and on that `:PROCEDURE` line is dropped (also for a slug list, a reason, the wildcard `*`, a comment over several lines, CR LF line endings and a `:CLASS` file), while the same code on any later line still flags; and when the line below the comment holds an ordinary comment, a near miss of the annotation, an annotation with a blank line or a comment between it and the `:PROCEDURE`, or an annotation with no `:PROCEDURE` below, or when a blank line separates the comment from the annotation, then only the line directly below the comment is covered and the `:PROCEDURE` line still flags.
 - A17: Given a `bare_keyword_statement` diagnostic, or a `bare_logical_operator` on `:AND.` or `:OR.` (spaced, or glued to the name before it), when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes the keyword with its colon, or the operator as `.AND.` with a space before it, `source.fixAll` applies it, and the result has no error; where the keyword would not compile there (`EXITFOR;` outside a loop), no fix but the suppression is offered; and inside a code block none is, as A15 has it.
 - A18: Given a `comment_swallows_code` diagnostic, on a comment of one line or of several, when `textDocument/codeAction` is requested, then a non-preferred `quickfix` that inserts `;` directly after the `*/` is offered, applying it clears the diagnostic and leaves the rest of the text as it was, and `source.fixAll` leaves the comment alone; where the text it sets free would have an error, it is not offered.
+- A19: Given a `comment_text_after_terminator` diagnostic whose stranded text is a `*/` alone, when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that removes the `*/` and the white space before it, and the next `;` only where that would be left as a statement of its own (`/* c; */;`, also with the `;` on the next line, not `nA := 1 /* c; */;`); the comment and the code around it stay as they were, and `source.fixAll` fixes every such comment of the file in one pass. An error in the code after it is a finding of its own and keeps no fix back. For any other stranded text only the suppression is offered.
+- A20: Given a `datasource_sql_colon_placeholder` diagnostic, when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes `@` for the `:` and leaves the name as written, and no suppression; `source.fixAll` applies it together with the fixes of the header, and applying it clears the diagnostic and brings no `datasource_undeclared_placeholder`.
 
 ## Rationale
 

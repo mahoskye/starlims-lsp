@@ -28,6 +28,7 @@ constructor_return_value
 createudobject_builtin_misuse
 datasource_default_required
 datasource_repeated_parameters
+datasource_sql_colon_placeholder
 datasource_sql_question_placeholder
 datasource_sql_semicolon
 declare_initializer

@@ -27,6 +27,9 @@ func normalizeCodeBlockLiteral(text string, opts FormattingOptions) string {
 	if strings.ContainsAny(text, "\n\r") || containsCodeBlock(body) {
 		return text
 	}
+	if _, closers := blankStrandedClosers(lexer.NewLexer(text).Tokenize()); closers != nil {
+		return text
+	}
 
 	// A comment, or an empty item (`{|a,| a}`), is left as written: the
 	// list does not compile, and dropping the comma would make it run.

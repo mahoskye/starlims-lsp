@@ -1,0 +1,43 @@
+comment_text_after_terminator where only the `*/` is stranded: each comment
+is reported, also of two in a row, and the message says to remove
+the `*/`, not the `;`. Issue #411.
+-- input.ssl --
+:PROCEDURE CountRows;
+	:PARAMETERS aRows;
+	:DECLARE nRows, nShown;
+
+	/* Count the rows; */
+	/* An empty list counts none; */
+	nRows := Len(aRows);
+
+	/*
+	 * Show ten at the most;
+	 */
+	nShown := Min(nRows, 10);
+
+	:RETURN {nRows, nShown};
+:ENDPROC;
+-- format --
+:PROCEDURE CountRows;
+	:PARAMETERS aRows;
+	:DECLARE nRows, nShown;
+
+	/* Count the rows; */
+	/* An empty list counts none; */
+	nRows := Len(aRows);
+
+	/*
+	 * Show ten at the most;
+	 */
+	nShown := Min(nRows, 10);
+
+	:RETURN {nRows, nShown};
+:ENDPROC;
+-- diagnostics --
+5:19-5:20 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'
+6:30-6:31 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'
+10:25-10:26 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'
+-- diagnostics [--strict --info] --
+5:19-5:20 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'
+6:30-6:31 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'
+10:25-10:26 error comment_text_after_terminator: The comment has ended at this ';', so the '*/' after it is read as code; remove the '*/' and keep the ';'

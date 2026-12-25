@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -767,6 +768,124 @@ func checkDataSourceQuestionPlaceholders(body string, lineOffset int) []Diagnost
 		})
 	}
 	return diagnostics
+}
+
+// checkDataSourceColonPlaceholders reports `:name` in the body of a SQL-mode
+// data source where name is one of its :PARAMETERS (issue #410): the builder
+// reads `@name` alone, whatever the database, so the marker gets no value.
+// Any other `:name` is the database's own.
+func checkDataSourceColonPlaceholders(body string, parameters []string, lineOffset int) []Diagnostic {
+	if len(parameters) == 0 {
+		return nil
+	}
+	declared := make(map[string]bool, len(parameters))
+	for _, name := range parameters {
+		declared[strings.ToLower(name)] = true
+	}
+	adjacent := func(a, b SQLToken) bool {
+		return a.Line == b.Line && a.Column+utf8.RuneCountInString(a.Text) == b.Column
+	}
+	var diagnostics []Diagnostic
+	tokens := NewSQLLexer(body).Tokenize()
+	quoted := otherQuotedText(body)
+	value := false // the last thing before the colon is a value
+	for i := 0; i+1 < len(tokens); i++ {
+		afterValue := value
+		if t := tokens[i]; t.Type != SQLTokenWhitespace && t.Type != SQLTokenComment {
+			value = t.Type == SQLTokenString || t.Type == SQLTokenNumber || t.Text == ")" || t.Text == "]"
+		}
+		colon, name := tokens[i], tokens[i+1]
+		if colon.Type != SQLTokenUnknown || colon.Text != ":" || !declared[strings.ToLower(name.Text)] || !adjacent(colon, name) {
+			continue
+		}
+		// `a::sA`, `x:sA` and `1:sA` go on from what stands before the
+		// colon, and `:sA.x` is a row's column.
+		if i > 0 && adjacent(tokens[i-1], colon) && !startsAfter(tokens[i-1]) {
+			continue
+		}
+		if i+2 < len(tokens) && adjacent(name, tokens[i+2]) && strings.ContainsAny(tokens[i+2].Text[:1], ".$#") {
+			continue
+		}
+		// After a value a colon parts it from the next one, as in
+		// `JSON_OBJECT('k' :sA)`.
+		if afterValue || quoted(colon.Line, colon.Column) {
+			continue
+		}
+		if directiveLine(body, colon.Line-1) {
+			continue
+		}
+		line := lineOffset + colon.Line - 1
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range: Range{
+				Start: Position{Line: line, Character: colon.Column - 1},
+				End:   Position{Line: line, Character: colon.Column + utf8.RuneCountInString(name.Text)},
+			},
+			Message: fmt.Sprintf("A SQL data source references parameters as '@%s', whatever the database; ':%s' is not substituted", name.Text, name.Text),
+			Code:    CodeDatasourceSQLColonPlaceholder,
+		})
+	}
+	return diagnostics
+}
+
+// quotedText matches the SQL quotes of any database, and comments. The
+// opening of a dollar quote stands alone: RE2 cannot ask for the same tag.
+var quotedText = regexp.MustCompile("--[^\\n]*|(?s:/\\*.*?\\*/)|\\b[eE]'(?s:\\\\.|''|[^'\\\\])*'|'(?:''|[^'])*'|\"[^\"]*\"|`[^`]*`|\\$(?:[A-Za-z_]\\w*)?\\$")
+
+// otherQuotedText returns whether a line and column of body lie in text
+// quoted in a way the SQL lexer does not read: MySQL's `name`, PostgreSQL's
+// $tag$...$tag$ and E'it\'s'.
+func otherQuotedText(body string) func(line, column int) bool {
+	type span struct{ startLine, startColumn, endLine, endColumn int }
+	var spans []span
+	line, column, last := 1, 1, 0
+	for at := 0; ; {
+		m := quotedText.FindStringIndex(body[at:])
+		if m == nil {
+			break
+		}
+		start, end := at+m[0], at+m[1]
+		at = end
+		switch body[start] {
+		case '`', 'e', 'E':
+		case '$':
+			tag := body[start:end]
+			length := strings.Index(body[end:], tag)
+			if length < 0 {
+				continue
+			}
+			end += length + len(tag)
+			at = end
+		default:
+			continue
+		}
+		s := span{}
+		s.startLine, s.startColumn = positionAfter(line, column, body[last:start])
+		s.endLine, s.endColumn = positionAfter(s.startLine, s.startColumn, body[start:end])
+		line, column, last = s.endLine, s.endColumn, end
+		spans = append(spans, s)
+	}
+	before := func(line, column, otherLine, otherColumn int) bool {
+		return line < otherLine || line == otherLine && column < otherColumn
+	}
+	return func(line, column int) bool {
+		return slices.ContainsFunc(spans, func(s span) bool {
+			return !before(line, column, s.startLine, s.startColumn) && before(line, column, s.endLine, s.endColumn)
+		})
+	}
+}
+
+// startsAfter reports whether a value can start right after t: white
+// space, an operator, a comma or an opening parenthesis.
+func startsAfter(t SQLToken) bool {
+	return t.Type == SQLTokenWhitespace || t.Type == SQLTokenOperator || t.Text == "(" || t.Text == ","
+}
+
+// colonPlaceholderFix writes `@` for the colon of the marker d reports.
+func colonPlaceholderFix(d Diagnostic, lines []string) CodeAction {
+	name := string([]rune(lines[d.Range.Start.Line])[d.Range.Start.Character+1 : d.Range.End.Character])
+	colon := Range{Start: d.Range.Start, End: Position{Line: d.Range.Start.Line, Character: d.Range.Start.Character + 1}}
+	return quickFix(d, fmt.Sprintf("Replace ':%s' with '@%s'", name, name), []TextEdit{{Range: colon, NewText: "@"}})
 }
 
 // checkDataSourceBodySQLContent runs the SQL-content checks that read only
