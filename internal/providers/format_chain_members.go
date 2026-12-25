@@ -20,7 +20,8 @@ var lastFormatLex struct {
 }
 
 // formatLex lexes text for the formatter: the lexer's tokens, with each
-// inline-code body one token. Each caller gets its own copy of the tokens.
+// inline-code body one token, and a comment one with a stranded closer.
+// Each caller gets its own copy of the tokens.
 func formatLex(text string) []lexer.Token {
 	lastFormatLex.Lock()
 	if lastFormatLex.tokens != nil && lastFormatLex.text == text {
@@ -31,7 +32,7 @@ func formatLex(text string) []lexer.Token {
 	lastFormatLex.runs++
 	lastFormatLex.Unlock()
 
-	tokens := readInlineBodies(lexer.NewLexer(text).Tokenize())
+	tokens := readInlineBodies(joinStrandedClosers(lexer.NewLexer(text).Tokenize()))
 	lastFormatLex.Lock()
 	lastFormatLex.text, lastFormatLex.tokens = text, tokens
 	lastFormatLex.Unlock()

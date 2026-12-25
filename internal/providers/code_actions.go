@@ -86,6 +86,11 @@ func GetCodeActions(
 	if isDataSource && !inHybridSQLMode && hasBareSQLStatement(tokens) {
 		return nil
 	}
+	// The rules read the code without its stranded closers.
+	tokens, closers := blankStrandedClosers(tokens)
+	if closers != nil {
+		ast, procedures = nil, nil
+	}
 	if ast == nil || procedures == nil {
 		p := parser.NewParser(tokens)
 		if ast == nil {
@@ -144,10 +149,21 @@ func GetCodeActions(
 		edits []TextEdit
 	}
 	var fixAllCandidates []fixAllCandidate
+	// The fixes of a data source's SQL, which none of the header's meets.
+	var sqlFixes []fixAllCandidate
 
 	for _, d := range sortedDiags {
 		// In hybrid data sources, SQL-mode body lines carry no SSL tokens and
 		// SSL @ssl-disable-next-line comments do not apply there.
+		// The one fix there is of the SQL's own text.
+		if inHybridSQLMode && d.Code == CodeDatasourceSQLColonPlaceholder {
+			fix := colonPlaceholderFix(d, lines)
+			sqlFixes = append(sqlFixes, fixAllCandidate{diag: d, edits: fix.Edits})
+			if wantQuickFix && rangesOverlap(d.Range, reqRange) {
+				actions = append(actions, fix)
+			}
+			continue
+		}
 		if sqlBodyStartLine >= 0 && d.Range.Start.Line >= sqlBodyStartLine {
 			continue
 		}
@@ -161,7 +177,11 @@ func GetCodeActions(
 		ok := false
 		dsCheck := isDataSource && !inHybridSQLMode
 		if !blocks.holds(d.Range.Start) && !inline(d.Range.Start) {
-			fix, ok = buildDiagnosticFix(d, effectiveText, lines, docEOL, tokens, procedures, procByLower, inClassFile, dsCheck, ctx.IsClassOnlyTarget, getTree)
+			if d.Code == CodeCommentTextAfterTerminator {
+				fix, ok = strandedCloserFix(d, closers)
+			} else {
+				fix, ok = buildDiagnosticFix(d, effectiveText, lines, docEOL, tokens, procedures, procByLower, inClassFile, dsCheck, ctx.IsClassOnlyTarget, getTree)
+			}
 		}
 		if ok && isDataSource && !inHybridSQLMode && d.Code == CodeKeywordUppercase && takesTheBuilder(effectiveText, tokens, d.Range.Start) {
 			ok = false
@@ -197,7 +217,7 @@ func GetCodeActions(
 		}
 	}
 
-	if wantFixAll && len(fixAllCandidates) > 0 {
+	if wantFixAll && len(fixAllCandidates)+len(sqlFixes) > 0 {
 		var combined []TextEdit
 		var fixedDiags []Diagnostic
 		type span struct{ start, end int }
@@ -241,7 +261,7 @@ func GetCodeActions(
 			fixedDiags = append(fixedDiags, cand.diag)
 		}
 
-		if len(combined) > 0 {
+		if len(combined)+len(sqlFixes) > 0 {
 			dsCheck := isDataSource && !inHybridSQLMode
 			// Verify source.fixAll does not introduce a new SeverityError (A13),
 			// whether from one candidate or from multiple edits interacting
@@ -284,6 +304,10 @@ func GetCodeActions(
 					}
 					combined, fixedDiags = safeEdits, safeDiags
 				}
+			}
+			for _, cand := range sqlFixes {
+				combined = append(combined, cand.edits...)
+				fixedDiags = append(fixedDiags, cand.diag)
 			}
 			if len(combined) > 0 {
 				sort.SliceStable(combined, func(i, j int) bool {

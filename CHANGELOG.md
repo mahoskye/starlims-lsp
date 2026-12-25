@@ -7,7 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **A new code can fail validation** (D16): `datasource_sql_colon_placeholder`
+  ([diag.datasource_sql_colon_placeholder](catalog/diagnostics/datasource_sql_colon_placeholder.md),
+  issue #410) reports `:name` in the SQL of a data source where the header
+  has a parameter of that name. The marker gets no value there; the form is
+  `@name`, whatever the database, and a preferred quick fix writes it. No
+  file of the 6,228 in the production corpus gets it.
+
+### Formatting changes
+- **A `*/` left after a comment's `;` stays where it is** (issue #411). In
+  `/* text; */` the formatter spaced the closer to `* /`, moved it to a
+  line of its own and indented the next statement as its rest. The comment
+  is now written as it stands. The finding and its fix take the `* /` of a
+  file formatted before as well.
+
+### Added
+- Fixes for `comment_text_after_terminator` where only a `*/` is stranded
+  (issue #411) and for `datasource_sql_colon_placeholder` (issue #410),
+  which is the first fix in the SQL of a data source. Both are preferred,
+  so Fix All applies them.
+
 ### Changed
+- **`/* text; */` gets the right advice** (issue #411,
+  [diag.comment_text_after_terminator](catalog/diagnostics/comment_text_after_terminator.md)).
+  The message said to remove the `;`, after which the comment runs on into
+  the next statement, the script validates and the statement never runs. It
+  names the `*/` now, which is what has to go. Each such comment is
+  reported: the second of two in a row was silent until the first was
+  mended, and one inside an expression or a code block drew
+  `unexpected_token` on its `*`. The other rules read the code as it is
+  without the `*/`, so an error in the next statement is reported at once,
+  and errors that only the `*/` caused are gone: `parameters_first`,
+  `default_after_parameters` and `class_or_script` under a header comment,
+  `unknown_keyword` on a `:Member` of the next line.
 - **`bare_keyword_statement` reads inline code**
   ([diag.bare_keyword_statement](catalog/diagnostics/bare_keyword_statement.md),
   [D23](catalog/DECISIONS.md)): `EXITFOR;`, `LOOP;`, `RETURN;` and the

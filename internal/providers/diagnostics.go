@@ -279,6 +279,7 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 					checkDataSourceBodySQLContent(body, offset),
 					checkDataSourceUndeclaredPlaceholders(body, dataSourceParameterNames(header), offset),
 					checkDataSourceQuestionPlaceholders(body, offset),
+					checkDataSourceColonPlaceholders(body, dataSourceParameterNames(header), offset),
 					checkDataSourceRepeatedParameters(header),
 					// The header region, unmasked. The split blanks its
 					// comments and swallows a banner's trailing `;`, so
@@ -403,6 +404,14 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 		}
 	}()
 
+	// A closer left after a comment's `;` is one finding, and every rule
+	// reads the code as it is without it.
+	tokens, closers := blankStrandedClosers(tokens)
+	if closers != nil {
+		p = parser.NewParser(tokens)
+		ast = p.Parse()
+	}
+
 	// A name with a dot in it that the file declares is one name to every
 	// rule (`:DECLARE a.b; a.b[0]`, `V.W:Foo`, `ExecFunction(s.Target)`
 	// run in the SSL runner), where the lexer gives the name and a member.
@@ -420,7 +429,8 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	calls := parser.CollectCallsIn(stmtExprs)
 
 	diagnostics = append(diagnostics, checkTokenErrors(tokens)...)
-	commentDiags, stranded := checkCommentTermination(tokens, stmtExprs)
+	diagnostics = append(diagnostics, checkStrandedClosers(closers)...)
+	commentDiags, stranded := checkCommentTermination(tokens, stmtExprs, closers)
 	diagnostics = append(diagnostics, commentDiags...)
 	diagnostics = append(diagnostics, checkCStyleCommentClosers(tokens)...)
 	diagnostics = append(diagnostics, checkCommentRunsIntoCode(tokens)...)
@@ -1137,8 +1147,15 @@ func checkTokenErrors(tokens []lexer.Token) []Diagnostic {
 //     identifier that is not assigned (a doc header cut in half).
 //
 // Code after a comment's `;` that parses is valid SSL and not reported.
-func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs) ([]Diagnostic, []strandedSpan) {
+//
+// The tokens are read without the stranded closers (blankStrandedClosers),
+// which checkStrandedClosers reports.
+func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs, closers []strandedCloser) ([]Diagnostic, []strandedSpan) {
 	var diagnostics []Diagnostic
+	closed := make(map[Range]bool, len(closers))
+	for _, c := range closers {
+		closed[c.semicolon] = true
+	}
 	var stranded []strandedSpan
 
 	// Statements by their first token, for the stranded-text checks.
@@ -1163,6 +1180,11 @@ func checkCommentTermination(tokens []lexer.Token, stmts []parser.StatementExprs
 		}
 
 		if !strings.HasPrefix(token.Text, "/*") {
+			continue
+		}
+		// A comment with its closer behind it ended where it was meant to,
+		// and the code after it is no text of its.
+		if closed[commentSemicolonRange(token)] {
 			continue
 		}
 		// Skip region marker comments — the semicolon after the region name

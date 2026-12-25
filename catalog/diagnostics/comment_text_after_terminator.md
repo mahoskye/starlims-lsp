@@ -9,6 +9,7 @@ default_severity: error
 severity_overridable: true
 suppressible: true
 tests:
+  - internal/providers/stranded_closer_test.go
   - internal/providers/comment_termination_test.go
   - internal/providers/fp_triage_304_test.go
 history:
@@ -111,6 +112,15 @@ history:
       (the SSL runner: 5); nor is a suppression comment, whose line below
       is the code it speaks of: the Suppress fix for dot_property_access
       wrote one and drew this error. Raised by an independent checker.
+  - date: 2026-12-24
+    ref: "issue #411"
+    note: >-
+      `/* text; */` was told to remove the `;`, which leaves a comment
+      that runs on into the code below. Where all that is stranded is the
+      closer, the message names the closer as what has to go, and a
+      preferred fix takes it away. Each such comment is reported: of two
+      in a row the second was silent, and one inside an expression, or
+      after a region marker, drew `unexpected_token` on the `*`.
 issues: []
 ---
 
@@ -144,6 +154,18 @@ by:
   next token is an identifier named like an SSL keyword (`Parameters`,
   `Default`) that is not the target of an assignment (`label := ...` is a
   statement, issue #304).
+- **A stranded closer.** The next thing after the comment's `;`, on any
+  line and white space aside, is a `*/` (`/* text; */`), a banner's closer
+  with more stars, or a `* /`, which formatting made of a `*/` up to
+  v0.37.0. The comment is whole and only the closer is read as code, so
+  the message says to remove the closer and keep the `;`: without the `;`,
+  the comment would run on into the code below it. A preferred quick fix
+  does it (feature.code_actions A19). Every such comment is reported, also
+  inside an expression or a code block, after another one, across a blank
+  line, and on a region marker or a suppression comment, where the
+  exceptions below do not apply. Every rule reads the code as it is without
+  the closers: an error behind one is reported as well, and code that is
+  right once the closer is gone draws nothing.
 
 Real code that is merely malformed is not blamed on the comment: a
 statement that fails further along (an unclosed call after an ordinary
@@ -232,6 +254,16 @@ so these words are now parsed as code
 ```ssl
 /* Client address: treat as a single composite object;
    if any component changes, the whole address is flagged;
+```
+
+### Flags
+
+Only the closer is stranded.
+
+```ssl
+:DECLARE aRows;
+/* Get the rows; */
+aRows := LSelect("SELECT A FROM T");
 ```
 
 ### Flags
