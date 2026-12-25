@@ -3279,7 +3279,7 @@ func TestRename_AnInlineListAndItsBody(t *testing.T) {
 	}
 }
 
-// [spec feature.formatting] — Format Selection on a line of a label whose
+// [spec feature.formatting/A24] — Format Selection on a line of a label whose
 // text goes on to the next line takes in the whole statement, as Format
 // Document does: `:LABEL A;⏎B;` gave "Bad label content in ILGenerator"
 // in the SSL runner, where the script returned 3.
@@ -3293,6 +3293,23 @@ func TestFormatRange_ALabelOverTwoLines(t *testing.T) {
 			if !strings.Contains(got, ":LABEL A\n") || strings.Contains(got, "A;") {
 				t.Errorf("range %v of %q: %q", r, doc, got)
 			}
+		}
+	}
+	// A label written in one word, and one whose line ends in a number or a
+	// string: `:LABEL A 1⏎B;` got a `;` before B.
+	for _, label := range []string{
+		":LABELRETRY\nB;", ":LABELRETRY\n  B C;", ":LABEL A 1\nB;", ":LABEL A \"s\"\nB;", ":LABEL 1\nB;",
+		":LABEL A\nB 1\nC;", ":LABEL A nil\nB;", ":LABEL A /* c;\nB;",
+	} {
+		doc := ":DECLARE n;\nn := 0;\n" + label + "\nn := n + 1;\n"
+		for line := 2; line <= 2+strings.Count(label, "\n"); line++ {
+			got := applyProviderEdits(t, doc, FormatDocumentRange(doc, line, line, 1, DefaultFormattingOptions()))
+			if !strings.Contains(got, label) {
+				t.Errorf("line %d of %q: %q", line, doc, got)
+			}
+		}
+		if got := formatted(t, doc, DefaultFormattingOptions()); !strings.Contains(got, label) {
+			t.Errorf("whole %q: %q", doc, got)
 		}
 	}
 }

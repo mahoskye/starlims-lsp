@@ -663,10 +663,18 @@ func isLiteralToken(t lexer.Token) bool {
 	return false
 }
 
-// labelWord reports whether t may be a word of a :LABEL's text: a name,
-// or a word the lexer reads as a value keyword (`nil`, `.t.`).
-func labelWord(t lexer.Token) bool {
-	return t.Type == lexer.TokenIdentifier || t.Type == lexer.TokenKeyword && !strings.HasPrefix(t.Text, ":")
+// inLabelAfter reports whether the text of a :LABEL goes on after t, with
+// inLabel saying whether t stands in one. A mashed label (`:LABELRETRY
+// LOOP;`) has a text too. It ends at its `;`, or at a new colon keyword
+// where the `;` is missing.
+func inLabelAfter(t lexer.Token, inLabel bool) bool {
+	return t.Type == lexer.TokenKeyword && (strings.EqualFold(t.Text, ":LABEL") || isLabelKeywordMashed(t.Text)) ||
+		inLabel && !endsLabel(t)
+}
+
+// endsLabel reports whether t ends the text of the :LABEL it follows.
+func endsLabel(t lexer.Token) bool {
+	return t.Type == lexer.TokenPunctuation && t.Text == ";" || t.Type == lexer.TokenKeyword && strings.HasPrefix(t.Text, ":")
 }
 
 // widenRangeToStatements grows the 0-based line range [startLine, endLine]
@@ -751,7 +759,7 @@ func statementContinuations(tokens []lexer.Token) (cont map[int]bool, prev map[i
 				}
 			}
 			switch {
-			case inLabel && (labelWord(t) || t.Text == ";"):
+			case inLabel && (!endsLabel(t) || t.Text == ";"):
 				// The label's text goes on (`:LABEL A⏎B;`), and Branch()
 				// matches it as written (the SSL runner: "Bad label
 				// content in ILGenerator" once `A;` was cut off).
@@ -794,8 +802,7 @@ func statementContinuations(tokens []lexer.Token) (cont map[int]bool, prev map[i
 			lastCode, haveCode = t, true
 			lastCodeIdx = i
 			codeWsIdx = -1
-			inLabel = t.Type == lexer.TokenKeyword && (strings.EqualFold(t.Text, ":LABEL") || isLabelKeywordMashed(t.Text)) ||
-				inLabel && labelWord(t)
+			inLabel = inLabelAfter(t, inLabel)
 		}
 	}
 	return cont, prev
@@ -2274,10 +2281,7 @@ func (s *formatState) finalizeToken(token lexer.Token) {
 		s.commentBlockStart = -1
 	}
 
-	// A mashed label (`:LABELRETRY  LOOP;`) is one too: its text goes on
-	// verbatim until its terminating `;` (or a new colon keyword if `;` is missing).
-	s.inLabel = token.Type == lexer.TokenKeyword && (strings.EqualFold(token.Text, ":LABEL") || isLabelKeywordMashed(token.Text)) ||
-		s.inLabel && !(token.Type == lexer.TokenPunctuation && token.Text == ";") && !(token.Type == lexer.TokenKeyword && strings.HasPrefix(token.Text, ":"))
+	s.inLabel = inLabelAfter(token, s.inLabel)
 	s.inBlockHead = token.Type == lexer.TokenKeyword && (strings.EqualFold(token.Text, ":REGION") || strings.EqualFold(token.Text, ":ENDREGION") ||
 		strings.EqualFold(token.Text, ":BEGININLINECODE") || strings.EqualFold(token.Text, ":ENDINLINECODE")) ||
 		s.inBlockHead && token.Type == lexer.TokenIdentifier
@@ -2478,8 +2482,7 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 		// colon keyword), emit every token verbatim so Branch("LABEL ...") exact
 		// matching is never broken by operator spacing, dot-operator casing,
 		// receiver casing, or SQL formatting.
-		if state.inLabel && !(token.Type == lexer.TokenPunctuation && token.Text == ";") &&
-			!(token.Type == lexer.TokenKeyword && strings.HasPrefix(token.Text, ":")) {
+		if state.inLabel && !endsLabel(token) {
 			state.writeAsWritten(token.Text)
 			state.finalizeToken(token)
 			continue
@@ -2497,9 +2500,7 @@ func formatTokens(tokens []lexer.Token, opts FormattingOptions) string {
 			// text `LABELName`, which Branch() matches exactly; `:LABEL Name`
 			// would store `LABEL Name` and send every Branch("LABELName") to a
 			// label that no longer exists (reference keywords/LABEL.md).
-			// So is a label's text: `:LABEL retry nil;` stores `LABEL
-			// retry nil`, and NIL there sent its Branch() nowhere.
-			if token.Type == lexer.TokenKeyword && (isLabelKeywordMashed(token.Text) || state.inLabel && labelWord(token)) {
+			if token.Type == lexer.TokenKeyword && isLabelKeywordMashed(token.Text) {
 				state.builder.WriteString(token.Text)
 				state.currentLineLen += len(token.Text)
 			} else if token.Type == lexer.TokenKeyword && strings.HasPrefix(token.Text, ".") {
@@ -3317,12 +3318,7 @@ func canonicalizeBuiltinCasing(text string) string {
 		if end, ok := verbatim[i]; ok {
 			verbatimEnd = end
 		}
-		switch {
-		case tok.Type == lexer.TokenKeyword && (strings.EqualFold(tok.Text, ":LABEL") || isLabelKeywordMashed(tok.Text)):
-			inLabel = true
-		case inLabel && ((tok.Type == lexer.TokenPunctuation && tok.Text == ";") || (tok.Type == lexer.TokenKeyword && strings.HasPrefix(tok.Text, ":"))):
-			inLabel = false
-		}
+		inLabel = inLabelAfter(tok, inLabel)
 		if !inLabel && tok.Type == lexer.TokenIdentifier && i > verbatimEnd && isCallSite(tokens, i) && !isMemberName(tokens, i) {
 			if sig, ok := constants.GetFunctionSignature(tok.Text); ok {
 				b.WriteString(sig.Name)

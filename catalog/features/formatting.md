@@ -367,6 +367,13 @@ history:
       A `*/` left after a comment's `;` was spaced to `* /`, put on a line
       of its own, and the statement after it indented as its rest, which
       hid what was wrong and what to remove. The two stay as written.
+  - date: 2026-12-24
+    ref: "follow-up to v0.38.0"
+    note: >-
+      Format Selection put a `;` within a `:LABEL` whose line ends in a
+      number or a string and whose text goes on to the next line
+      (`:LABEL A 1`, then `B;`): it took the label to end there, by a rule
+      of its own. It goes by the rule of Format Document now (A24).
 issues: ["#325"]
 ---
 
@@ -546,6 +553,7 @@ capitals. The server and `--format` know a data source by its path
 - A21: Given default settings and a variable that is declared with `:DECLARE` in its procedure, assigned once there by `name := "literal";`, and used nowhere else than as the whole SQL argument of a SQL function (`sSQL := "select …";` then `SQLExecute(sSQL)`), when the document, or a range on the assignment, is formatted, then the string is formatted as that function's argument is; and given the same variable assigned twice or added to, joined to more text, passed to another function or to a method, returned, tested, a parameter, `:PUBLIC`, not declared in the procedure, or named in another string, code block or procedure that does not declare it, then the string is byte-identical.
 - A22: Given `ssl.format.operatorSpacing: false`, when a document with a code block (`f := {|x| x .AND. a .OR. .NOT. x};`, `{|x| x+a}`) is formatted, then the spacing around each operator in the block is as written, as it is in a statement, and the block still reads the same names.
 - A23: Given a comment whose `*/` stands after its `;` (`/* text; */`, on one line or several, or a banner's closer with more stars), which does not parse, when the document or a range is formatted, then the comment and the closer are written as they stand, as one comment, and the code after them is laid out as after any comment, not as a continuation of the closer.
+- A24: Given a `:LABEL` (also written in one word, `:LABELRETRY`) whose text goes on to the next line, whatever its first line ends in (a name, `nil`, a number, a string, a comment), when the document or any one of its lines is formatted, then the label's text is as written, with its line breaks and no `;` put into it.
 
 ## Rationale
 

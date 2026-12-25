@@ -143,11 +143,8 @@ func GetCodeActions(
 
 	blocks := codeBlockSpans(tokens)
 	inline := InlineBodyAt(tokens)
+	check := &fixCheck{text: effectiveText, lines: lines, lineStarts: lineStarts, isDataSource: isDataSource && !inHybridSQLMode}
 	var actions []CodeAction
-	type fixAllCandidate struct {
-		diag  Diagnostic
-		edits []TextEdit
-	}
 	var fixAllCandidates []fixAllCandidate
 	// The fixes of a data source's SQL, which none of the header's meets.
 	var sqlFixes []fixAllCandidate
@@ -186,23 +183,25 @@ func GetCodeActions(
 		if ok && isDataSource && !inHybridSQLMode && d.Code == CodeKeywordUppercase && takesTheBuilder(effectiveText, tokens, d.Range.Start) {
 			ok = false
 		}
-		if ok && d.Code == CodeDotPropertyAccess {
-			if fix.Title == "Replace '.' with ':' for property access" {
-				if editsAddDotFixError(effectiveText, lines, lineStarts, fix.Edits, dsCheck) {
-					ok = false
-				}
-			} else if editsAddError(effectiveText, lines, lineStarts, fix.Edits, dsCheck) {
-				ok = false
+		// source.fixAll asks about its fixes together, below. One that is
+		// offered on its own is asked about here.
+		offered := wantQuickFix && rangesOverlap(d.Range, reqRange)
+		unchecked, besides := false, ""
+		if ok {
+			unchecked = fixCheckedWhole[d.Code]
+			if d.Code == CodeDotPropertyAccess && fix.Title == "Replace '.' with ':' for property access" {
+				// A guard of its own looks out for this one.
+				besides = CodeGluedLogicalOperator
 			}
 		}
-		if ok && fixCheckedWhole[d.Code] && editsAddError(effectiveText, lines, lineStarts, fix.Edits, dsCheck) {
-			ok = false
+		if unchecked && offered {
+			ok, unchecked = !check.addsError(fix.Edits, besides), false
 		}
 		if ok && fix.IsPreferred && len(fix.Edits) > 0 {
-			fixAllCandidates = append(fixAllCandidates, fixAllCandidate{diag: d, edits: fix.Edits})
+			fixAllCandidates = append(fixAllCandidates, fixAllCandidate{diag: d, edits: fix.Edits, unchecked: unchecked, besides: besides})
 		}
 
-		if !wantQuickFix || !rangesOverlap(d.Range, reqRange) {
+		if !offered {
 			continue
 		}
 		if ok {
@@ -223,7 +222,7 @@ func GetCodeActions(
 		type span struct{ start, end int }
 		var used []span
 
-		for _, cand := range fixAllCandidates {
+		for _, cand := range check.passing(fixAllCandidates) {
 			candSpans := make([]span, 0, len(cand.edits))
 			conflict := false
 			for _, ed := range cand.edits {
@@ -262,11 +261,10 @@ func GetCodeActions(
 		}
 
 		if len(combined)+len(sqlFixes) > 0 {
-			dsCheck := isDataSource && !inHybridSQLMode
 			// Verify source.fixAll does not introduce a new SeverityError (A13),
 			// whether from one candidate or from multiple edits interacting
 			// (e.g. `o.a[1e-1]` -> `o:a[1.0e-1]`).
-			if len(fixedDiags) > 0 && editsAddError(effectiveText, lines, lineStarts, combined, dsCheck) {
+			if len(fixedDiags) > 0 && check.addsError(combined, "") {
 				included := make([]fixAllCandidate, 0, len(fixedDiags))
 				for _, cand := range fixAllCandidates {
 					for _, fd := range fixedDiags {
@@ -288,21 +286,15 @@ func GetCodeActions(
 					nonSciEdits = append(nonSciEdits, cand.edits...)
 					nonSciDiags = append(nonSciDiags, cand.diag)
 				}
-				if hasSci && len(nonSciEdits) > 0 && !editsAddError(effectiveText, lines, lineStarts, nonSciEdits, dsCheck) {
+				if hasSci && len(nonSciEdits) > 0 && !check.addsError(nonSciEdits, "") {
 					combined, fixedDiags = nonSciEdits, nonSciDiags
 				} else {
-					var safeEdits []TextEdit
-					var safeDiags []Diagnostic
-					for _, cand := range included {
-						trial := make([]TextEdit, 0, len(safeEdits)+len(cand.edits))
-						trial = append(trial, safeEdits...)
-						trial = append(trial, cand.edits...)
-						if !editsAddError(effectiveText, lines, lineStarts, trial, dsCheck) {
-							safeEdits = trial
-							safeDiags = append(safeDiags, cand.diag)
-						}
+					var safe []fixAllCandidate
+					safe, combined = check.largestSafe(included)
+					fixedDiags = nil
+					for _, cand := range safe {
+						fixedDiags = append(fixedDiags, cand.diag)
 					}
-					combined, fixedDiags = safeEdits, safeDiags
 				}
 			}
 			for _, cand := range sqlFixes {
@@ -330,8 +322,11 @@ func GetCodeActions(
 // fixCheckedWhole are the rules whose fix is offered only when the file it
 // gives has no error the file did not have (A13): the operator or the
 // keyword may stand where SSL takes none (`EXITFOR;` outside a loop), and
-// code a comment let go of may not parse.
+// code a comment let go of may not parse. A name with a colon or a number
+// with a point may not be what the code around it takes.
 var fixCheckedWhole = map[string]bool{
+	CodeDotPropertyAccess:    true,
+	CodeScientificNotation:   true,
 	CodeBareLogicalOperator:  true,
 	CodeBareKeywordStatement: true,
 	CodeCommentSwallowsCode:  true,
@@ -557,109 +552,6 @@ func gluedParityChainEdits(tokens []lexer.Token, opIdx int) ([]TextEdit, bool) {
 	}
 	extra = append(extra, gluedTrailingOpEdits(tokens, opIdx+1)...)
 	return extra, true
-}
-
-// editsAddError reports whether applying edits to text introduces any new
-// SeverityError diagnostic (any error code whose count exceeds its before-count).
-func editsAddError(text string, lines []string, lineStarts []int, edits []TextEdit, isDataSource bool) bool {
-	return editsAddErrorExcluding(text, lines, lineStarts, edits, isDataSource, "")
-}
-
-// editsAddDotFixError reports whether a plain colon dot_property_access fix
-// introduces any new SeverityError diagnostic (unexpected_token,
-// array_index_whole_number, non_logical_condition, etc., A13).
-// glued_logical_operator is handled by the dedicated syntactic guard inside
-// CodeDotPropertyAccess.
-func editsAddDotFixError(text string, lines []string, lineStarts []int, edits []TextEdit, isDataSource bool) bool {
-	return editsAddErrorExcluding(text, lines, lineStarts, edits, isDataSource, CodeGluedLogicalOperator)
-}
-
-func editsAddErrorExcluding(text string, lines []string, lineStarts []int, edits []TextEdit, isDataSource bool, excludeCode string) bool {
-	if len(text) > 512*1024 || len(edits) == 0 {
-		return false
-	}
-	type indexedEdit struct {
-		start, end int
-		newText    string
-	}
-	ie := make([]indexedEdit, 0, len(edits))
-	for _, ed := range edits {
-		s := posToRuneOffset(ed.Range.Start, lineStarts, lines)
-		e := posToRuneOffset(ed.Range.End, lineStarts, lines)
-		if s < 0 || e < s {
-			return false
-		}
-		ie = append(ie, indexedEdit{start: s, end: e, newText: ed.NewText})
-	}
-	sort.Slice(ie, func(i, j int) bool { return ie[i].start < ie[j].start })
-	runes := []rune(text)
-	var b strings.Builder
-	cur := 0
-	for _, ed := range ie {
-		if ed.start < cur || ed.end > len(runes) {
-			return false
-		}
-		b.WriteString(string(runes[cur:ed.start]))
-		b.WriteString(ed.newText)
-		cur = ed.end
-	}
-	b.WriteString(string(runes[cur:]))
-	opts := DefaultDiagnosticOptions()
-	opts.IsDataSourceFile = isDataSource
-	before := map[string]int{}
-	for _, d := range GetDiagnostics(text, opts) {
-		if d.Severity == SeverityError && (excludeCode == "" || d.Code != excludeCode) {
-			before[d.Code]++
-		}
-	}
-	after := map[string]int{}
-	for _, d := range GetDiagnostics(b.String(), opts) {
-		if d.Severity == SeverityError && (excludeCode == "" || d.Code != excludeCode) {
-			after[d.Code]++
-		}
-	}
-	for code, n := range after {
-		if n > before[code] {
-			return true
-		}
-	}
-	return false
-}
-
-// scientificFixAddsError checks whether replacing tokens[tokIdx..endIdx] with
-// suggested introduces any new SeverityError diagnostic (e.g. non_logical_condition,
-// unexpected_token, array_index_whole_number, step_zero_literal, mixed_type_operator).
-func scientificFixAddsError(text string, tokens []lexer.Token, tokIdx, endIdx int, suggested string, isDataSource bool) bool {
-	if len(text) > 512*1024 {
-		return false
-	}
-	runes := []rune(text)
-	startOff := tokens[tokIdx].Offset
-	endOff := tokens[endIdx].Offset + tokens[endIdx].RuneLen()
-	if startOff < 0 || endOff > len(runes) || startOff >= endOff {
-		return false
-	}
-	updated := string(runes[:startOff]) + suggested + string(runes[endOff:])
-	opts := DefaultDiagnosticOptions()
-	opts.IsDataSourceFile = isDataSource
-	before := map[string]int{}
-	for _, d := range GetDiagnostics(text, opts) {
-		if d.Severity == SeverityError {
-			before[d.Code]++
-		}
-	}
-	after := map[string]int{}
-	for _, d := range GetDiagnostics(updated, opts) {
-		if d.Severity == SeverityError {
-			after[d.Code]++
-		}
-	}
-	for code, n := range after {
-		if n > before[code] {
-			return true
-		}
-	}
-	return false
 }
 
 // scientificBeforeBareLogicalOp reports whether the numeric literal at
@@ -1173,10 +1065,9 @@ func buildDiagnosticFix(
 		}
 		// Refuse auto-fixing when the replacement would introduce any new
 		// SeverityError (`non_logical_condition`, `unexpected_token`,
-		// `array_index_whole_number`, `step_zero_literal`, `mixed_type_operator`)
-		// or when standing directly before a bare `AND`/`OR` (`:IF 7e2 OR b;`).
-		if scientificBeforeBareLogicalOp(tokens, tokIdx, m.endIdx) ||
-			scientificFixAddsError(text, tokens, tokIdx, m.endIdx, m.suggested, isDataSource) {
+		// `array_index_whole_number`, `step_zero_literal`, `mixed_type_operator`;
+		// fixCheckedWhole) or when standing directly before a bare `AND`/`OR` (`:IF 7e2 OR b;`).
+		if scientificBeforeBareLogicalOp(tokens, tokIdx, m.endIdx) {
 			return CodeAction{}, false
 		}
 		fullRange := Range{

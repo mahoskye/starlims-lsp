@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"starlims-lsp/internal/lexer"
@@ -800,7 +801,8 @@ func checkDataSourceColonPlaceholders(body string, parameters []string, lineOffs
 		}
 		// `a::sA`, `x:sA` and `1:sA` go on from what stands before the
 		// colon, and `:sA.x` is a row's column.
-		if i > 0 && adjacent(tokens[i-1], colon) && !startsAfter(tokens[i-1]) {
+		if i > 0 && adjacent(tokens[i-1], colon) && !startsAfter(tokens[i-1]) &&
+			!(awaitsValue[strings.ToUpper(tokens[i-1].Text)] && (i < 2 || !strings.Contains(".:@", tokens[i-2].Text))) {
 			continue
 		}
 		if i+2 < len(tokens) && adjacent(name, tokens[i+2]) && strings.ContainsAny(tokens[i+2].Text[:1], ".$#") {
@@ -876,16 +878,35 @@ func otherQuotedText(body string) func(line, column int) bool {
 }
 
 // startsAfter reports whether a value can start right after t: white
-// space, an operator, a comma or an opening parenthesis.
+// space, a comment, an operator, a comma or an opening parenthesis.
 func startsAfter(t SQLToken) bool {
-	return t.Type == SQLTokenWhitespace || t.Type == SQLTokenOperator || t.Text == "(" || t.Text == ","
+	switch t.Type {
+	case SQLTokenWhitespace, SQLTokenComment, SQLTokenHint, SQLTokenOperator:
+		return true
+	}
+	return slices.Contains([]string{"(", ",", "&", "|", "^", "~"}, t.Text)
 }
 
-// colonPlaceholderFix writes `@` for the colon of the marker d reports.
+// awaitsValue are the keywords a value follows that no database takes as a
+// plain name, so `LIKE:sA` cannot be a path into a column. TOP, LIMIT and
+// OFFSET are names in some.
+var awaitsValue = map[string]bool{
+	"SELECT": true, "DISTINCT": true, "WHERE": true, "HAVING": true, "ON": true, "BY": true,
+	"AND": true, "OR": true, "NOT": true, "IN": true, "LIKE": true, "BETWEEN": true,
+	"CASE": true, "WHEN": true, "THEN": true, "ELSE": true,
+}
+
+// colonPlaceholderFix writes `@` for the colon of the marker d reports,
+// parted from a keyword it is glued to: `LIKE@sA` is one name to SQL Server.
 func colonPlaceholderFix(d Diagnostic, lines []string) CodeAction {
-	name := string([]rune(lines[d.Range.Start.Line])[d.Range.Start.Character+1 : d.Range.End.Character])
+	line := []rune(lines[d.Range.Start.Line])
+	name := string(line[d.Range.Start.Character+1 : d.Range.End.Character])
+	at := "@"
+	if before := d.Range.Start.Character - 1; before >= 0 && unicode.IsLetter(line[before]) {
+		at = " @"
+	}
 	colon := Range{Start: d.Range.Start, End: Position{Line: d.Range.Start.Line, Character: d.Range.Start.Character + 1}}
-	return quickFix(d, fmt.Sprintf("Replace ':%s' with '@%s'", name, name), []TextEdit{{Range: colon, NewText: "@"}})
+	return quickFix(d, fmt.Sprintf("Replace ':%s' with '@%s'", name, name), []TextEdit{{Range: colon, NewText: at}})
 }
 
 // checkDataSourceBodySQLContent runs the SQL-content checks that read only
