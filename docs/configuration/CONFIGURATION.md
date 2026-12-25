@@ -1211,15 +1211,18 @@ Uses all defaults.
 
 - **User:** `~/.config/Code/User/settings.json` (Linux/Mac) or `%APPDATA%\Code\User\settings.json` (Windows)
 - **Workspace:** `.vscode/settings.json`
+- **Workspace folder:** `.vscode/settings.json` in each folder of a workspace with several folders (since extension 1.29.0, see below)
 
 ### 10.2 Setting Names in VS Code
 
 The VS Code extension (`vs-code-ssl-formatter`) exposes its own setting
 names and rebuilds the `ssl.*` tree above from them; it sends that tree in
-`initializationOptions` at startup and again on every relevant
-configuration change. The server keys in sections 3–7 are therefore **not**
-the names a VS Code user writes in `settings.json`. Mapping as of extension
-1.28.0:
+`initializationOptions` at startup, again on every relevant configuration
+change, and, since 1.29.0, in answer to the server's
+`workspace/configuration` requests (for each workspace folder, and for each
+open document outside every folder). The server keys in sections 3–7 are
+therefore **not** the names a VS Code user writes in `settings.json`.
+Mapping as of extension 1.29.0:
 
 | VS Code setting | Server key | Notes |
 |-----------------|------------|-------|
@@ -1235,6 +1238,7 @@ the names a VS Code user writes in `settings.json`. Mapping as of extension
 | `ssl.globals` | `ssl.diagnostics.globals` | |
 | `ssl.styleGuide.limitBlockDepth` | `ssl.diagnostics.maxBlockDepth` | |
 | `ssl.diagnostics.rules`, `endpointPatterns`, `unusedVariables`, `infoDiagnostics` | same name | `rules` is applied by the server only (the extension re-applied it client-side before 1.25.0) |
+| `ssl.diagnostics.undeclaredVariables`, `sqlParams`, `unknownScripts` | same name | since extension 1.29.0; off by default, as in the server |
 | `ssl.diagnostics.maxProcedureCodeLines`, `maxScriptCodeLines`, `maxScriptProcedures` | same name | since extension 1.24.0 |
 | `ssl.diagnostics.maxScriptBytes` | same name | since extension 1.26.0 |
 | `ssl.intellisense.inlayHints.enabled`, `minParameterCount` | `ssl.inlayHints.enabled`, `minParameterCount` | |
@@ -1242,15 +1246,20 @@ the names a VS Code user writes in `settings.json`. Mapping as of extension
 
 Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
-`ssl.format.blankLinesBetweenSections` (`true`),
-`ssl.format.sql.detectSQLStrings` (`false`), and
-`ssl.diagnostics.undeclaredVariables`, `sqlParams` and `unknownScripts`
-(`false`).
+`ssl.format.blankLinesBetweenSections` (`true`) and
+`ssl.format.sql.detectSQLStrings` (`false`).
 
 Extension-only settings, never sent to the server:
 `ssl.format.formatOnSave`, `ssl.editor.autoInsertBlockClosers`,
 `ssl.intellisense.codeLens.enabled` and `ssl.trace.server` (which sets the
 client's LSP message tracing).
+
+In a workspace with several folders, each folder can set its own values, and
+a document follows the settings of its folder (since extension 1.29.0; before
+that, VS Code ignored `ssl.*` settings in a folder's `settings.json`). Three
+settings hold for the whole window and cannot differ by folder:
+`ssl.editor.autoInsertBlockClosers`,
+`ssl.intellisense.signatureHelp.autoTrigger` and `ssl.trace.server`.
 
 The two Hungarian defaults differ deliberately: the server keeps noisy
 checks opt-in for every client (DECISIONS.md D5), and the extension, whose
