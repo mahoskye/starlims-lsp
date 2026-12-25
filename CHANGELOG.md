@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **CONFIGURATION.md matches the VS Code extension 1.29.0**: §10.2 maps
+  `ssl.diagnostics.undeclaredVariables`, `sqlParams` and `unknownScripts`,
+  which the extension contributes since 1.29.0, no longer lists them as not
+  settable, and says which settings can differ by workspace folder.
+
 ## [0.39.0] - 2026-12-24
 
 ### Breaking
