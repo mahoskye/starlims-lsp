@@ -30,6 +30,9 @@ func TestDatasourceColonPlaceholder_FindingAndFix(t *testing.T) {
 		{colonHeader + "SELECT X FROM T WHERE Y =\n  :nB\n", ":nB", colonHeader + "SELECT X FROM T WHERE Y =\n  @nB\n"},
 		{colonHeader + "SELECT 'it`s', $1, name$ FROM T /* ` */ WHERE Y = :sA -- `\n", ":sA", colonHeader + "SELECT 'it`s', $1, name$ FROM T /* ` */ WHERE Y = @sA -- `\n"},
 		{colonHeader + "SELECT `a\nb`, $$\n$$ FROM T WHERE Y = :sA\n", ":sA", colonHeader + "SELECT `a\nb`, $$\n$$ FROM T WHERE Y = @sA\n"},
+		{colonHeader + "SELECT X FROM T WHERE Y LIKE:sA\n", ":sA", colonHeader + "SELECT X FROM T WHERE Y LIKE @sA\n"},
+		{colonHeader + "SELECT X FROM T WHERE Y LIKE/* c */:sA\n", ":sA", colonHeader + "SELECT X FROM T WHERE Y LIKE/* c */@sA\n"},
+		{colonHeader + "SELECT X FROM T WHERE Y = 1^:nB\n", ":nB", colonHeader + "SELECT X FROM T WHERE Y = 1^@nB\n"},
 		{":PARAMETERS sA := \"\"; SELECT X FROM T WHERE Y = :sA", ":sA", ":PARAMETERS sA := \"\"; SELECT X FROM T WHERE Y = @sA"},
 	} {
 		found := colonPlaceholders(c.text)
@@ -55,6 +58,14 @@ func TestDatasourceColonPlaceholder_FindingAndFix(t *testing.T) {
 		if left := codeList(GetDiagnostics(c.want, opts)); left != "" {
 			t.Errorf("%q: the fixed text has %s", c.want, left)
 		}
+	}
+}
+
+// [spec diag.datasource_sql_colon_placeholder] Each keyword a value follows.
+func TestDatasourceColonPlaceholder_GluedToAKeyword(t *testing.T) {
+	body := "SELECT:sA, CASE WHEN:nB = 1 THEN:sA ELSE:sA END FROM T JOIN U ON:sA = Y WHERE:sA = X AND:sA = Y OR:sA = Z AND NOT:sA = W AND V BETWEEN:nB AND:nB AND Y IN:sA GROUP BY:sA HAVING:sA = X\n"
+	if got := colonPlaceholders(colonHeader + body); len(got) != strings.Count(body, ":") {
+		t.Errorf("got %d of %d: %+v", len(got), strings.Count(body, ":"), got)
 	}
 }
 
@@ -85,6 +96,10 @@ func TestDatasourceColonPlaceholder_Silent(t *testing.T) {
 		"SELECT X FROM T WHERE Y = : sA\n",
 		"SELECT X FROM T WHERE Y = :sA$x OR Y = :sA#\n",
 		"SELECT JSON_OBJECT('k' :sA, KEY(X) :nB) FROM T\n",
+		"SELECT JSON_OBJECT('k'/* c */:sA) FROM T\n",
+		// A path into a column whose name is a keyword of some database.
+		"SELECT DATE:sA, TOP:sA, LEVEL:sA, D.like:sA, D:in:sA, NULL:sA FROM T\n",
+		"SELECT `a like:sA` FROM T\n",
 		"SELECT `a :sA`, $$ :sA $$, $q$ :sA $$ :nB $q$, E'it\\' :sA' FROM T\n",
 		"SELECT X FROM T\n:DSN := :sA;\n",
 	} {

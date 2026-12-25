@@ -22,6 +22,12 @@ history:
       where `?sSection?` has datasource_sql_question_placeholder. An error
       by default, so breaking under D16. No file of the production corpus
       writes a parameter this way.
+  - date: 2026-12-24
+    ref: "follow-up to v0.38.0"
+    note: >-
+      A marker glued to a keyword a value follows (`LIKE:sSection`), to a
+      comment or to `&`, `|`, `^` or `~` is reported too. No corpus file
+      gets it.
 issues:
   - 410
 ---
@@ -32,7 +38,10 @@ In the body of a SQL-mode data source (DECISIONS.md D15), flags each `:name`
 whose name is one of the header's `:PARAMETERS`, in any casing. The range
 covers the colon and the name, the message names `@name`, and a preferred
 quick fix writes it (feature.code_actions A20). The marker is read with the
-SQL lexer.
+SQL lexer. It may be glued to an operator, a comment, `(`, `,` or a keyword
+that a value follows and no database takes as a plain name (`LIKE:sSection`,
+`THEN:sSection`): `SELECT`, `DISTINCT`, `WHERE`, `HAVING`, `ON`, `BY`, `AND`,
+`OR`, `NOT`, `IN`, `LIKE`, `BETWEEN`, `CASE`, `WHEN`, `THEN` and `ELSE`.
 
 It must NOT flag:
 
@@ -40,7 +49,8 @@ It must NOT flag:
 - a marker inside a SQL string, a quoted name or a comment, those written
   as `` `name` ``, `$tag$ text $tag$` and `E'text'` included;
 - a colon that goes on from what stands right before it: a cast (`a::int`), a
-  time or a slice (`12:sA`), a path (`doc:sA`);
+  time or a slice (`12:sA`), a path (`doc:sA`), also into a column whose name
+  is a keyword of some database (`date:sA`, `top:sA`, `d.like:sA`);
 - a colon after a value, white space between or not: it parts the value
   from the next one (`JSON_OBJECT('k' :sA)`);
 - a name that goes on after it, with a dot (`:new.id`, a row's column), a

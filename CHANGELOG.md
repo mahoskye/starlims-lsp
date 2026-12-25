@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Code actions are fast in a file with many findings**
+  ([feature.code_actions](catalog/features/code_actions.md) A21). Whether a
+  fix brings an error was checked by reading the file twice for each fix in
+  it, whatever line was asked about. A cursor move in a file with 400
+  `LOOP;` took 6.7 s, and 4 s with 400 `o.name`; it takes 0.04 s and 0.1 s
+  now, as Fix All does. A request for every quick fix of such a file takes
+  half the time it did. The actions offered are the same.
+- **Format Selection put a `;` within a label**
+  ([feature.formatting](catalog/features/formatting.md) A24) that goes on to
+  the next line, where its first line ends in a number or a string:
+  `:LABEL A 1` with `B;` below it. `Branch()` did not find the label then.
+  Format Document kept it.
+- **`datasource_sql_colon_placeholder` reports `LIKE:sName`**
+  ([diag.datasource_sql_colon_placeholder](catalog/diagnostics/datasource_sql_colon_placeholder.md)):
+  a marker glued to a keyword a value follows, or to a comment, was passed
+  over. The fix writes `LIKE @sName`. No file of the 6,228 in the production
+  corpus gets it.
+
 ## [0.38.0] - 2026-12-24
 
 ### Breaking

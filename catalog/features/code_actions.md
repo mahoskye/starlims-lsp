@@ -7,6 +7,7 @@ authority: tool
 schema_ref: null
 config: []
 tests:
+  - internal/providers/fix_check_test.go
   - internal/providers/datasource_colon_placeholder_test.go
   - internal/providers/stranded_closer_test.go
   - internal/providers/code_actions_safety_test.go
@@ -165,6 +166,15 @@ history:
       Preferred fixes for `comment_text_after_terminator` where only a
       `*/` is stranded, and for `datasource_sql_colon_placeholder`, the
       first fix in the SQL of a data source.
+  - date: 2026-12-24
+    ref: "follow-up to v0.38.0"
+    note: >-
+      The check that a fix brings no error (A13) read the file twice for
+      each fix of the file, on every request: a cursor move took 6.7 s
+      where 400 `LOOP;` had no colon, and 4 s with 400 `o.name`. The fixes
+      of source.fixAll are checked together now, which takes 0.04 s and
+      0.1 s (A21). On the production corpus, as it is and with such
+      mistakes put in, every action is the same as before.
 issues: []
 ---
 
@@ -279,7 +289,8 @@ The server answers `textDocument/codeAction` with `CodeAction` items carrying
 - A17: Given a `bare_keyword_statement` diagnostic, or a `bare_logical_operator` on `:AND.` or `:OR.` (spaced, or glued to the name before it), when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes the keyword with its colon, or the operator as `.AND.` with a space before it, `source.fixAll` applies it, and the result has no error; where the keyword would not compile there (`EXITFOR;` outside a loop), no fix but the suppression is offered; and inside a code block none is, as A15 has it.
 - A18: Given a `comment_swallows_code` diagnostic, on a comment of one line or of several, when `textDocument/codeAction` is requested, then a non-preferred `quickfix` that inserts `;` directly after the `*/` is offered, applying it clears the diagnostic and leaves the rest of the text as it was, and `source.fixAll` leaves the comment alone; where the text it sets free would have an error, it is not offered.
 - A19: Given a `comment_text_after_terminator` diagnostic whose stranded text is a `*/` alone, when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that removes the `*/` and the white space before it, and the next `;` only where that would be left as a statement of its own (`/* c; */;`, also with the `;` on the next line, not `nA := 1 /* c; */;`); the comment and the code around it stay as they were, and `source.fixAll` fixes every such comment of the file in one pass. An error in the code after it is a finding of its own and keeps no fix back. For any other stranded text only the suppression is offered.
-- A20: Given a `datasource_sql_colon_placeholder` diagnostic, when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes `@` for the `:` and leaves the name as written, and no suppression; `source.fixAll` applies it together with the fixes of the header, and applying it clears the diagnostic and brings no `datasource_undeclared_placeholder`.
+- A20: Given a `datasource_sql_colon_placeholder` diagnostic, when `textDocument/codeAction` is requested, then a preferred `quickfix` is offered that writes `@` for the `:` (` @` behind a keyword the marker is glued to: `LIKE:sA` becomes `LIKE @sA`) and leaves the name as written, and no suppression; `source.fixAll` applies it together with the fixes of the header, and applying it clears the diagnostic and brings no `datasource_undeclared_placeholder`.
+- A21: Given a file with hundreds of findings whose fixes are checked against the whole file (A13), when the actions of one line, or `source.fixAll` alone, are requested, then the fixes are checked together and the file is read a few times, not twice for each; a fix that would bring an error is still left out, also where another fix of the same request takes an error of its kind away, and the others are kept.
 
 ## Rationale
 
