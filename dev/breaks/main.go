@@ -14,6 +14,9 @@
 //	go run ./dev/breaks -discover-all   the same for every chosen break
 //	                                    (-first and -last choose by number)
 //
+// The breaks are compiled in a build cache of their own, removed at the end
+// and emptied on the way when they add more than -cache-gb (cache.go).
+//
 // Exit status 1 when a break is missed, does not compile, or its test does
 // not pass without it.
 package main
@@ -42,7 +45,10 @@ func main() {
 	first := flag.Int("first", 1, "start at break N (1-based)")
 	last := flag.Int("last", 0, "stop after break N; 0 is the last")
 	jobs := flag.Int("jobs", max(1, runtime.NumCPU()/4), "breaks to run at once")
+	cacheGB := flag.Float64("cache-gb", 10, "empty the run's build cache when the breaks have added this many gigabytes")
 	flag.Parse()
+	openWork(int64(*cacheGB * (1 << 30)))
+	defer work.close()
 
 	if *discover > 0 {
 		if *discover > len(breaks) {
@@ -55,7 +61,7 @@ func main() {
 			fmt.Println("  " + t)
 		}
 		if status != "noticed" {
-			os.Exit(1)
+			exit(1)
 		}
 		return
 	}
@@ -113,8 +119,9 @@ func main() {
 		for _, f := range failing {
 			fmt.Printf("FAILS UNBROKEN  %s\n", f)
 		}
-		os.Exit(1)
+		exit(1)
 	}
+	work.saveBase()
 
 	results := make([]string, len(breaks))
 	var wg sync.WaitGroup
@@ -143,7 +150,7 @@ func main() {
 	}
 	fmt.Printf("%d of %d noticed\n", len(chosen)-bad, len(chosen))
 	if bad > 0 {
-		os.Exit(1)
+		exit(1)
 	}
 }
 
@@ -161,8 +168,7 @@ func unbroken(chosen []int) []string {
 	var failing []string
 	for pkg, tests := range byPkg {
 		sort.Strings(tests)
-		cmd := exec.Command("go", "test", "-count=1", "-run", "^("+strings.Join(dedupe(tests), "|")+")$", pkg)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := work.goTest(true, "-count=1", "-run", "^("+strings.Join(dedupe(tests), "|")+")$", pkg); err != nil {
 			failing = append(failing, pkg+"\n"+string(out))
 		}
 	}
@@ -174,8 +180,7 @@ func unbroken(chosen []int) []string {
 func run(b Break) string {
 	overlay, cleanup := overlayFor(b)
 	defer cleanup()
-	cmd := exec.Command("go", "test", "-count=1", "-overlay", overlay, "-run", "^"+strings.ReplaceAll(b.Test, "/", "$/^")+"$", b.Pkg)
-	out, err := cmd.CombinedOutput()
+	out, err := work.goTest(true, "-count=1", "-overlay", overlay, "-run", "^"+strings.ReplaceAll(b.Test, "/", "$/^")+"$", b.Pkg)
 	switch {
 	case bytes.Contains(out, []byte("[build failed]")) || bytes.Contains(out, []byte("[setup failed]")):
 		return "BROKEN"
@@ -198,7 +203,7 @@ func overlayFor(b Break) (string, func()) {
 	if err != nil {
 		fatal("%v", err)
 	}
-	dir, err := os.MkdirTemp("", "breaks")
+	dir, err := os.MkdirTemp(work.dir, "overlay-")
 	if err != nil {
 		fatal("%v", err)
 	}
@@ -221,7 +226,7 @@ func overlayFor(b Break) (string, func()) {
 func discoverBreak(b Break) (string, []string) {
 	overlay, cleanup := overlayFor(b)
 	defer cleanup()
-	out, _ := exec.Command("go", "test", "-json", "-overlay", overlay, "./...").Output()
+	out, _ := work.goTest(false, "-json", "-overlay", overlay, "./...")
 	type event struct{ Action, Package, Test, Output string }
 	failed := map[string]bool{}
 	var build []string
@@ -277,5 +282,5 @@ func dedupe(sorted []string) []string {
 
 func fatal(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
-	os.Exit(2)
+	exit(2)
 }

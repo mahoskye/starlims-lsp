@@ -124,7 +124,9 @@ says can be seen in the server's answers. The word in brackets is its name in
    tasks. Read the open findings for them.
 2. **Prove the tests.** `go run ./dev/breaks`. `MISSED` is a finding. For
    what the change adds, write the break first, see it missed, then write
-   the test.
+   the test. A run compiles in a build cache of its own, kept to about
+   10 GB (`-cache-gb`) and removed at the end. Only the build without a
+   break is kept, for the next run to start from.
 3. **Do the tasks,** against a build of the branch.
 4. **Have it checked by somebody else,** who did not make the change, may
    change nothing, and is not told what was found.
