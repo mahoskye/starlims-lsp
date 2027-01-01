@@ -15,7 +15,7 @@ func labelled(t *testing.T, code string) string {
 	procedures, _ := symbolInfo(t, code)
 	lines := strings.Split(code, "\n")
 	var out []string
-	for _, h := range GetInlayHints(lexer.NewLexer(code).Tokenize(), procedures, 1, len(lines), DefaultInlayHintOptions()) {
+	for _, h := range GetInlayHints(lexer.NewLexer(code).Tokenize(), HintTargets{Procedures: procedures}, 1, len(lines), DefaultInlayHintOptions()) {
 		rest := lines[h.Line-1][h.Character-1:]
 		if end := strings.IndexAny(rest[1:], ",)}; "); end >= 0 {
 			rest = rest[:end+1]

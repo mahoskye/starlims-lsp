@@ -96,6 +96,7 @@ func (s *SSLServer) refreshOpenDocuments() {
 	for _, uri := range uris {
 		s.refreshOne(uri, epoch)
 	}
+	s.refreshHints()
 }
 
 // refreshOne is refreshOpenDocuments for the document at uri (which

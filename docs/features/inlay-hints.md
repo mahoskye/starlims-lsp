@@ -33,8 +33,9 @@ result := SubStr("Hello World", 1, 5);
 |------|-------------|-------|
 | Built-in functions | Yes | 330 canonical functions with parameter names |
 | DoProc calls | Yes | Shows `sProcedureName:` and `aArguments:` |
-| ExecFunction calls | Yes | Same as DoProc |
-| DoProc with known procedure | Yes | Also shows inner parameter names |
+| ExecFunction calls | Yes | Shows `sName:` and `aParameters:` |
+| DoProc with a procedure of the same script | Yes | Also shows inner parameter names |
+| Either with a dotted target in the workspace | Yes | Also shows inner parameter names |
 | User procedure direct calls | No | SSL procedures can't be called directly |
 
 ### 2.2 Hint Display
@@ -61,7 +62,7 @@ x := SQLExecute(query, "DSN1");
 
 SSL procedures must be called via `DoProc` or `ExecFunction`. The server provides two levels of hints:
 
-**Level 1: DoProc parameters (always shown)**
+**Level 1: the dispatcher's own parameters (unless `ssl.inlayHints.dispatcherParameters` is `false`)**
 ```ssl
 /* Actual code;
 DoProc("Calculate", {100, 25.50});
@@ -84,6 +85,16 @@ DoProc("Calculate", {100, 25.50});
 /* Editor displays: DoProc(sProcedureName: "Calculate", aArguments: {nQty: 100, nPrice: 25.50});
 ```
 
+A dotted target that names one procedure or script in the workspace has its
+parameters shown the same way:
+
+```ssl
+/* Actual code;
+ExecFunction("Wells.Level.Depth", {"W-01", Today()});
+
+/* Editor displays: ExecFunction(sName: "Wells.Level.Depth", aParameters: {sWell: "W-01", dDay: Today()});
+```
+
 ---
 
 ## 3. Configuration
@@ -92,6 +103,7 @@ DoProc("Calculate", {100, 25.50});
 |---------|------|---------|-------------|
 | `ssl.inlayHints.enabled` | boolean | `true` | Enable/disable inlay hints |
 | `ssl.inlayHints.minParameterCount` | number | `2` | Minimum parameters to show hints |
+| `ssl.inlayHints.dispatcherParameters` | boolean | `true` | Show the names of `DoProc`'s and `ExecFunction`'s own two parameters |
 
 ### 3.1 Minimum Parameter Count
 
@@ -188,7 +200,7 @@ DoProc(sProcedureName, aArguments);
 
 | Limitation | Description |
 |------------|-------------|
-| Single-file only | Cannot resolve procedures from other files |
+| Exact targets only | A dotted target has to name one procedure or script in the workspace, category included |
 | No `:INCLUDE` resolution | Included procedures not available |
 | Array literal hints only | DoProc array arguments must be literal `{...}` |
 | No overload support | Single signature per function |
@@ -250,8 +262,8 @@ DoProc("UnknownProc", {x, y, z});
 /* Test: ExecFunction behavior;
 ExecFunction("MyProc", {arg1});
 /* Expected hints:
-   - Position before "MyProc": sProcedureName:
-   - Position before {: aArguments:;
+   - Position before "MyProc": sName:
+   - Position before {: aParameters:;
 ```
 
 ### 6.6 Nested Function Calls

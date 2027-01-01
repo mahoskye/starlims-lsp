@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Inlay hints name the parameters of a procedure in another script**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md) A17, A19, #422):
+  `ExecFunction("Wells.Level.Depth", {"W-01", Today()})` shows `sWell:` and
+  `dDay:` before the values, as `DoProc` of a procedure in the same script
+  did. The target has to name one procedure or script of the workspace, as
+  written. The editor is asked to fetch the hints again when those
+  parameters change.
+- **`ssl.inlayHints.dispatcherParameters`** (default `true`, A18): `false`
+  leaves out the names of `DoProc`'s and `ExecFunction`'s own two
+  parameters, which are the same on every call.
+
 ### Fixed
 - **The call graph no longer draws calls that do not exist**
   ([feature.call_graph](catalog/features/call_graph.md) A27, #418). A
