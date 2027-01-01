@@ -158,8 +158,13 @@ func TestFolderSettings_NotAskedWithoutTheCapability(t *testing.T) {
 	doc := pathToURI(root) + "/A.ssl"
 	c.open(doc, twoStyles)
 	c.send("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"ssl": undeclared(true)}})
-	if len(c.asked) != 0 {
-		t.Errorf("asked for %v", c.asked)
+	// A question leaves on a goroutine of its own, so the client may not
+	// have it yet; the server counts it before the handler returns.
+	c.s.mu.Lock()
+	count := c.s.folders.count
+	c.s.mu.Unlock()
+	if count != 0 {
+		t.Errorf("asked for settings %d times, want none", count)
 	}
 	if !strings.Contains(c.lastCodes(doc), "undeclared_variable") {
 		t.Errorf("the settings sent hold for every document, got %s", c.lastCodes(doc))
