@@ -86,6 +86,9 @@ type DiagnosticsSettings struct {
 type InlayHintsSettings struct {
 	Enabled           *bool `json:"enabled"`
 	MinParameterCount *int  `json:"minParameterCount"`
+	// DispatcherParameters shows the names of DoProc's and ExecFunction's
+	// own two parameters (default true).
+	DispatcherParameters *bool `json:"dispatcherParameters"`
 }
 
 // FormatSettings represents formatting settings from the client.
@@ -208,7 +211,12 @@ type SSLServer struct {
 	// inlayHintRefresh records that the client takes
 	// workspace/inlayHint/refresh.
 	inlayHintRefresh bool
-	shutdown         bool
+	// call sends a request outside a request; nil until `initialized`.
+	call glsp.CallFunc
+	// shownHints is what the workspace said of the targets in each open
+	// document when its inlay hints were last asked for.
+	shownHints map[string]map[string][]string
+	shutdown   bool
 	// exitedEarly records an `exit` with no `shutdown` before it.
 	exitedEarly bool
 }
@@ -419,7 +427,7 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 
 // handleInitialized handles the initialized notification.
 func (s *SSLServer) handleInitialized(ctx *glsp.Context, params *protocol.InitializedParams) error {
-	s.notify = ctx.Notify
+	s.notify, s.call = ctx.Notify, ctx.Call
 	s.askAllSettings(ctx)
 
 	// Start workspace indexing if we have roots
@@ -872,6 +880,7 @@ func (to *Settings) apply(settings interface{}) {
 		inlayHints := clientSettings.SSL.InlayHints
 		applyOptional(&to.InlayHints.Enabled, inlayHints.Enabled)
 		applyOptional(&to.InlayHints.MinParameterCount, inlayHints.MinParameterCount)
+		applyOptional(&to.InlayHints.DispatcherParameters, inlayHints.DispatcherParameters)
 	}
 
 	// Apply intellisense settings

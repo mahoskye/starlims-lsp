@@ -28,13 +28,17 @@ type InlayHintOptions struct {
 	// MinParameterCount is the minimum number of parameters a function must have
 	// before hints are shown. Default is 2.
 	MinParameterCount int
+	// DispatcherParameters shows the names of DoProc's and ExecFunction's
+	// own two parameters. Default is true.
+	DispatcherParameters bool
 }
 
 // DefaultInlayHintOptions returns the default inlay hint options.
 func DefaultInlayHintOptions() InlayHintOptions {
 	return InlayHintOptions{
-		Enabled:           true,
-		MinParameterCount: 2,
+		Enabled:              true,
+		MinParameterCount:    2,
+		DispatcherParameters: true,
 	}
 }
 
@@ -84,9 +88,20 @@ func (a ArgumentPosition) skipped() bool { return a.TokenIndex < 0 }
 // doProcPattern matches DoProc or ExecFunction calls to extract the procedure name.
 var inlayDoProcPattern = regexp.MustCompile(`(?i)^(DoProc|ExecFunction)$`)
 
+// HintTargets is what the procedures a document calls are looked up in, for
+// the names of their parameters.
+type HintTargets struct {
+	// Procedures are the document's own.
+	Procedures []parser.ProcedureInfo
+	// Elsewhere returns the parameters of the one procedure, or the one
+	// script, that a dotted target names in the workspace, and nil when
+	// there is no such one. Nil where there is no workspace.
+	Elsewhere func(target string) []string
+}
+
 // GetInlayHints returns inlay hints for the specified range.
 // The startLine and endLine are 1-based and inclusive.
-func GetInlayHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, opts InlayHintOptions) []InlayHint {
+func GetInlayHints(tokens []lexer.Token, targets HintTargets, startLine, endLine int, opts InlayHintOptions) []InlayHint {
 	if !opts.Enabled || len(tokens) == 0 {
 		return nil
 	}
@@ -95,14 +110,14 @@ func GetInlayHints(tokens []lexer.Token, procedures []parser.ProcedureInfo, star
 	// Find all function calls in the range. Member calls are skipped: the
 	// callee belongs to the receiver (a .NET passthrough, a class method),
 	// not to the like-named built-in (D10, issue #255).
-	hints := hintsForCalls(tokens, parser.IdentifierRoles(tokens), procedures, startLine, endLine, inlineBody, opts)
-	return append(hints, codeBlockHintsDepth(tokens, procedures, startLine, endLine, inlineBody, opts, 0)...)
+	hints := hintsForCalls(tokens, parser.IdentifierRoles(tokens), targets, startLine, endLine, inlineBody, opts)
+	return append(hints, codeBlockHintsDepth(tokens, targets, startLine, endLine, inlineBody, opts, 0)...)
 }
 
-func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedures []parser.ProcedureInfo, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions) []InlayHint {
+func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, targets HintTargets, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions) []InlayHint {
 	var hints []InlayHint
 	for _, call := range findFunctionCallsFiltered(tokens, roles, startLine, endLine, inInline) {
-		for _, h := range generateHintsForCall(tokens, call, procedures, opts) {
+		for _, h := range generateHintsForCall(tokens, call, targets, opts) {
 			if h.Line >= startLine && h.Line <= endLine {
 				hints = append(hints, h)
 			}
@@ -111,7 +126,7 @@ func hintsForCalls(tokens []lexer.Token, roles []parser.IdentifierRole, procedur
 	return hints
 }
 
-func codeBlockHintsDepth(tokens []lexer.Token, procedures []parser.ProcedureInfo, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions, depth int) []InlayHint {
+func codeBlockHintsDepth(tokens []lexer.Token, targets HintTargets, startLine, endLine int, inInline func(Position) bool, opts InlayHintOptions, depth int) []InlayHint {
 	if depth >= maxNestedCodeBlockDepth {
 		return nil
 	}
@@ -121,8 +136,8 @@ func codeBlockHintsDepth(tokens []lexer.Token, procedures []parser.ProcedureInfo
 			continue
 		}
 		if block := readCodeBlock(tok); block != nil {
-			hints = append(hints, hintsForCalls(block.body(), nil, procedures, startLine, endLine, nil, opts)...)
-			hints = append(hints, codeBlockHintsDepth(block.body(), procedures, startLine, endLine, nil, opts, depth+1)...)
+			hints = append(hints, hintsForCalls(block.body(), nil, targets, startLine, endLine, nil, opts)...)
+			hints = append(hints, codeBlockHintsDepth(block.body(), targets, startLine, endLine, nil, opts, depth+1)...)
 		}
 	}
 	return hints
@@ -325,12 +340,12 @@ func parseArguments(tokens []lexer.Token, startIdx int) []ArgumentPosition {
 }
 
 // generateHintsForCall creates hints for a single function call.
-func generateHintsForCall(tokens []lexer.Token, call FunctionCall, procedures []parser.ProcedureInfo, opts InlayHintOptions) []InlayHint {
+func generateHintsForCall(tokens []lexer.Token, call FunctionCall, targets HintTargets, opts InlayHintOptions) []InlayHint {
 	var hints []InlayHint
 
 	// Check if it's DoProc/ExecFunction
 	if inlayDoProcPattern.MatchString(call.Name) {
-		return generateDoProcHints(tokens, call, procedures, opts)
+		return generateDoProcHints(tokens, call, targets, opts)
 	}
 
 	// Check built-in function signatures
@@ -393,7 +408,7 @@ func hintParameterNames(sig constants.FunctionSignature, argCount int) []string 
 }
 
 // generateDoProcHints creates hints for DoProc/ExecFunction calls.
-func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []parser.ProcedureInfo, opts InlayHintOptions) []InlayHint {
+func generateDoProcHints(tokens []lexer.Token, call FunctionCall, targets HintTargets, opts InlayHintOptions) []InlayHint {
 	var hints []InlayHint
 
 	// The outer hints are the dispatcher's own published parameter names:
@@ -407,7 +422,7 @@ func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []p
 
 	// Add hints for DoProc's own parameters
 	for i, arg := range call.Arguments {
-		if i >= len(doProcParams) {
+		if i >= len(doProcParams) || !opts.DispatcherParameters {
 			break
 		}
 		if arg.skipped() {
@@ -421,25 +436,32 @@ func generateDoProcHints(tokens []lexer.Token, call FunctionCall, procedures []p
 		})
 	}
 
-	// If we have a second argument (aParams), try to resolve inner parameters
-	if len(call.Arguments) >= 2 && len(procedures) > 0 {
-		// Try to find the procedure name from the first argument
-		// This requires looking at the tokens to extract the string literal
-		procName := extractProcedureNameFromFirstArg(tokens, call)
-		if procName != "" && strings.EqualFold(call.Name, "DoProc") {
-			// Find matching procedure
-			for _, proc := range procedures {
-				if strings.EqualFold(proc.Name, procName) {
-					// Found the procedure - generate hints for array elements
-					innerHints := generateArrayParamHints(tokens, call, proc, opts)
-					hints = append(hints, innerHints...)
-					break
-				}
-			}
+	// The elements of the second argument are the target's parameters.
+	if len(call.Arguments) >= 2 {
+		if target := extractProcedureNameFromFirstArg(tokens, call); target != "" {
+			hints = append(hints, generateArrayParamHints(tokens, call, targetParameters(call.Name, target, targets), opts)...)
 		}
 	}
 
 	return hints
+}
+
+// targetParameters returns the parameter names of what a DoProc or
+// ExecFunction call names, nil when that is not known: for DoProc a
+// procedure of the document, and for either a dotted target in the
+// workspace. A one-part ExecFunction name is a script's.
+func targetParameters(function, target string, targets HintTargets) []string {
+	if strings.EqualFold(function, "DoProc") {
+		for _, proc := range targets.Procedures {
+			if strings.EqualFold(proc.Name, target) {
+				return proc.Parameters
+			}
+		}
+	}
+	if targets.Elsewhere == nil || !strings.Contains(target, ".") {
+		return nil
+	}
+	return targets.Elsewhere(target)
 }
 
 // extractProcedureNameFromFirstArg extracts the target procedure name from a
@@ -459,8 +481,8 @@ func extractProcedureNameFromFirstArg(tokens []lexer.Token, call FunctionCall) s
 // generateArrayParamHints hints the elements of a DoProc/ExecFunction
 // argument array with the resolved procedure's parameter names:
 // DoProc("Calc", {100, 25.50}) shows nQty: and nPrice: inside the braces.
-func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, proc parser.ProcedureInfo, opts InlayHintOptions) []InlayHint {
-	if len(proc.Parameters) < opts.MinParameterCount {
+func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, parameters []string, opts InlayHintOptions) []InlayHint {
+	if len(parameters) < opts.MinParameterCount {
 		return nil
 	}
 
@@ -497,11 +519,11 @@ func generateArrayParamHints(tokens []lexer.Token, call FunctionCall, proc parse
 
 		if expectElement {
 			expectElement = false
-			if elem < len(proc.Parameters) {
+			if elem < len(parameters) {
 				hints = append(hints, InlayHint{
 					Line:      token.Line,
 					Character: token.Column,
-					Label:     proc.Parameters[elem],
+					Label:     parameters[elem],
 					Kind:      InlayHintKindParameter,
 				})
 			}
