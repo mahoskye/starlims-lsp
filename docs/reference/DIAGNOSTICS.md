@@ -47,6 +47,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `datasource_sql_colon_placeholder` | :name marker in a SQL data source | error | authoritative | active | [diag.datasource_sql_colon_placeholder](../../catalog/diagnostics/datasource_sql_colon_placeholder.md) |
 | `datasource_sql_question_placeholder` | ?name? marker in a SQL data source | error | authoritative | active | [diag.datasource_sql_question_placeholder](../../catalog/diagnostics/datasource_sql_question_placeholder.md) |
 | `datasource_sql_semicolon` | Bare statement separator in a SQL data-source body | error | authoritative | active | [diag.datasource_sql_semicolon](../../catalog/diagnostics/datasource_sql_semicolon.md) |
+| `datasource_sql_unclosed_comment` | Comment closed with ';' above the SQL of a data source | error | tool | active | [diag.datasource_sql_unclosed_comment](../../catalog/diagnostics/datasource_sql_unclosed_comment.md) |
 | `datasource_undeclared_placeholder` | Undeclared @name placeholder in a SQL data-source body | warning | authoritative | active | [diag.datasource_undeclared_placeholder](../../catalog/diagnostics/datasource_undeclared_placeholder.md) |
 | `declare_initializer` | :DECLARE or :PUBLIC with inline initializer | error | authoritative | active | [diag.declare_initializer](../../catalog/diagnostics/declare_initializer.md) |
 | `default_after_parameters` | :DEFAULT must immediately follow :PARAMETERS | error | authoritative | active | [diag.default_after_parameters](../../catalog/diagnostics/default_after_parameters.md) |
