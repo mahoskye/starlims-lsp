@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`script_size_review` leaves the procedures of unit tests uncounted**
+  (#425, [diag.script_size_review](catalog/diagnostics/script_size_review.md)):
+  a script named `<UnitName>Tests` has one procedure for each case, and the
+  style guide exempts it from the count of 12. The 400-line trigger and
+  `script_size_ceiling` still apply to it. Where the count does not apply,
+  or `maxScriptProcedures` is 0, the message names the code lines alone.
 - **CONFIGURATION.md matches the VS Code extension 1.29.0**: §10.2 maps
   `ssl.diagnostics.undeclaredVariables`, `sqlParams` and `unknownScripts`,
   which the extension contributes since 1.29.0, no longer lists them as not

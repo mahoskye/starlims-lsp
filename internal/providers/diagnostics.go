@@ -88,6 +88,10 @@ type DiagnosticOptions struct {
 	// the limit. 0 disables it.
 	MaxScriptBytes   int
 	IsDataSourceFile bool
+	// IsUnitTestFile marks the file as a script of unit tests
+	// (IsUnitTestScript). MaxScriptProcedures does not apply to it
+	// (diag.script_size_review, issue #425).
+	IsUnitTestFile bool
 	// IsEndpointFile marks the file as an SSL endpoint script. When true,
 	// `Request` and `Response` are treated as pre-injected runtime
 	// ambients (not declared, not flagged as undeclared, not assignable).
@@ -453,7 +457,11 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 
 	// Size review triggers (issue #344). Data sources are out of scope.
 	if !opts.IsDataSourceFile {
-		diagnostics = append(diagnostics, checkSizeReview(tokens, opts.MaxProcedureCodeLines, opts.MaxScriptCodeLines, opts.MaxScriptProcedures)...)
+		maxProcs := opts.MaxScriptProcedures
+		if opts.IsUnitTestFile {
+			maxProcs = 0
+		}
+		diagnostics = append(diagnostics, checkSizeReview(tokens, opts.MaxProcedureCodeLines, opts.MaxScriptCodeLines, maxProcs)...)
 	}
 
 	variables := p.ExtractVariables()
