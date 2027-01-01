@@ -22,6 +22,21 @@ const (
 	defaultMaxScriptProcedures   = 12
 )
 
+// IsUnitTestScript reports whether a file is a script of unit tests, which
+// ssl-style-guide names `<UnitName>Tests`. The name counts as written:
+// `Contests.ssl` is none. name may be a path, with either separator.
+func IsUnitTestScript(name string) bool {
+	base := name[strings.LastIndexAny(name, `/\`)+1:]
+	lower := strings.ToLower(base)
+	for _, ext := range []string{".ssl.txt", ".srvscr", ".ssl"} {
+		if strings.HasSuffix(lower, ext) {
+			base = base[:len(base)-len(ext)]
+			break
+		}
+	}
+	return strings.HasSuffix(base, "Tests") && base != "Tests"
+}
+
 // codeLineSet returns the 1-based lines that carry code: any token other
 // than whitespace or a comment, counting every line a multi-line token
 // spans. A comment runs from `/*` to its first `;`, so a line holding only
@@ -55,7 +70,9 @@ func countCodeLines(lines map[int]bool, from, to int) int {
 // checkSizeReview reports procedure_length_review on each procedure with
 // more than maxProcLines code lines, and script_size_review once per server
 // script with more than maxScriptLines code lines or more than maxProcs
-// local procedures. A zero threshold disables its half of the check.
+// local procedures. A zero threshold disables its half of the check; the
+// caller passes zero procedures for a script of unit tests, which has one
+// for each case (issue #425).
 // Class files are measured per method only, and data sources not at all
 // (the caller gates them), as the style guide scopes the rules.
 func checkSizeReview(tokens []lexer.Token, maxProcLines, maxScriptLines, maxProcs int) []Diagnostic {
@@ -129,12 +146,16 @@ func checkSizeReview(tokens []lexer.Token, maxProcLines, maxScriptLines, maxProc
 	overLines := maxScriptLines > 0 && total > maxScriptLines
 	overProcs := maxProcs > 0 && procCount > maxProcs
 	if overLines || overProcs {
+		size := fmt.Sprintf("%d code lines and %d procedures (review triggers: %d lines, %d procedures)", total, procCount, maxScriptLines, maxProcs)
+		if maxProcs <= 0 {
+			// The count is no reason here, so it is not named as one.
+			size = fmt.Sprintf("%d code lines (review trigger: %d lines)", total, maxScriptLines)
+		}
 		out = append(out, Diagnostic{
 			Severity: SeverityInfo,
 			Range:    Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: firstLineWidth(tokens)}},
-			Message: fmt.Sprintf("This script has %d code lines and %d procedures (review triggers: %d lines, %d procedures). Check its responsibilities and move each one that stands alone into its own script",
-				total, procCount, maxScriptLines, maxProcs),
-			Code: CodeScriptSizeReview,
+			Message:  fmt.Sprintf("This script has %s. Check its responsibilities and move each one that stands alone into its own script", size),
+			Code:     CodeScriptSizeReview,
 		})
 	}
 	return out

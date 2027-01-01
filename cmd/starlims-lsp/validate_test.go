@@ -203,3 +203,31 @@ func TestValidateFilePath_UnexpectedTokenFlipsValid(t *testing.T) {
 		t.Errorf("expected an unexpected_token error at 3:6, got: %+v", result.Diagnostics)
 	}
 }
+
+// [spec diag.script_size_review] `--validate` knows a script of unit tests
+// by its file name; stdin has none (issue #425).
+func TestValidateFilePath_UnitTestScript(t *testing.T) {
+	content := strings.Repeat(":PROCEDURE Step;\n\t:RETURN 1;\n:ENDPROC;\n\n", 13)
+	count := func(out DiagnosticOutput) int {
+		n := 0
+		for _, d := range out.Diagnostics {
+			if d.Code == "script_size_review" {
+				n++
+			}
+		}
+		return n
+	}
+	dir := t.TempDir()
+	for name, want := range map[string]int{"LevelsTests.ssl": 0, "Levels.ssl": 1} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(validateFilePath(path, validateFlags{includeInfo: true})); got != want {
+			t.Errorf("%s: %d findings, want %d", name, got, want)
+		}
+	}
+	if got := count(validateReader(strings.NewReader(content), validateFlags{includeInfo: true})); got != 1 {
+		t.Errorf("stdin: %d findings, want 1", got)
+	}
+}

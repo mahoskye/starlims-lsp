@@ -314,25 +314,25 @@ func TestInlayHints_MultilineViewportRangeAndInlineCodeAndUnclosedCall(t *testin
 	opts.MinParameterCount = 1
 
 	// Requesting lines 2..5 (callee on line 1) MUST still return the 3 arg hints!
-	hArgs := GetInlayHints(tokens, nil, 2, 5, opts)
+	hArgs := GetInlayHints(tokens, HintTargets{}, 2, 5, opts)
 	if len(hArgs) != 3 {
 		t.Fatalf("multiline range 2..5 got %d hints (%+v), want 3", len(hArgs), hArgs)
 	}
 	// Requesting line 1..1 (callee only, args on lines 2..4) MUST return 0 hints!
-	hHeader := GetInlayHints(tokens, nil, 1, 1, opts)
+	hHeader := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 	if len(hHeader) != 0 {
 		t.Fatalf("multiline range 1..1 leaked out-of-range hints: %+v", hHeader)
 	}
 
 	// :BEGININLINECODE body must emit no inlay hints.
 	inlineSrc := ":BEGININLINECODE Q;\nSELECT Left(NAME, 2) FROM T\n:ENDINLINECODE;\n"
-	if got := GetInlayHints(lexer.NewLexer(inlineSrc).Tokenize(), nil, 1, 3, opts); len(got) != 0 {
+	if got := GetInlayHints(lexer.NewLexer(inlineSrc).Tokenize(), HintTargets{}, 1, 3, opts); len(got) != 0 {
 		t.Fatalf("inlay hints leaked inside :BEGININLINECODE: %+v", got)
 	}
 
 	// Unclosed call while typing flushes its final argument and stops at `;`.
 	unclosed := "x := SubStr(\"Hello\", 1, 5"
-	if got := GetInlayHints(lexer.NewLexer(unclosed).Tokenize(), nil, 1, 1, opts); len(got) != 3 {
+	if got := GetInlayHints(lexer.NewLexer(unclosed).Tokenize(), HintTargets{}, 1, 1, opts); len(got) != 3 {
 		t.Fatalf("unclosed call got %d hints (%+v), want 3", len(got), got)
 	}
 }
@@ -787,7 +787,7 @@ func TestPass3Hardening_OneLineInlinePostfixIncRegionsDottedCallAndUnusedSameLin
 	oToks := lexer.NewLexer(oneLineInl).Tokenize()
 	ihOpts := DefaultInlayHintOptions()
 	ihOpts.MinParameterCount = 1
-	if hints := GetInlayHints(oToks, nil, 1, 2, ihOpts); len(hints) != 0 {
+	if hints := GetInlayHints(oToks, HintTargets{}, 1, 2, ihOpts); len(hints) != 0 {
 		t.Fatalf("one-line :BEGININLINECODE leaked inlay hints: %+v", hints)
 	}
 	if sh := GetSignatureHelpFromTokens(oToks, 1, 34); sh != nil {
@@ -5314,7 +5314,7 @@ func TestDecisionPass_Round27CodeBlockNotDotGluedCallsDoubleDotAndDottedTails(t 
 		}
 		// Inlay hints must emit nothing on dot-glued call lines 5, 6, 13, 14 (1-based),
 		// while emitting hints on valid line 20 (`Left(s, 1)`).
-		hints := GetInlayHints(toks, procs, 1, 26, DefaultInlayHintOptions())
+		hints := GetInlayHints(toks, HintTargets{Procedures: procs}, 1, 26, DefaultInlayHintOptions())
 		hasValidLeftHint := false
 		for _, h := range hints {
 			switch h.Line {
@@ -5612,7 +5612,7 @@ func TestDecisionPass_Round28BuiltinBuildsTextGluedBoolNumOpsUnclosedDottedAndDi
 		if sig := GetSignatureHelpFromTokens(toks, 21, strings.Index(lines[20], "{")+2); sig != nil {
 			t.Errorf("o.b.2.5.AND.Email{ sigHelp leaked: %+v", sig)
 		}
-		for _, h := range GetInlayHints(toks, procs, 1, 31, DefaultInlayHintOptions()) {
+		for _, h := range GetInlayHints(toks, HintTargets{Procedures: procs}, 1, 31, DefaultInlayHintOptions()) {
 			if h.Line >= 5 && h.Line <= 19 {
 				t.Errorf("inlay hint leaked on glued line %d: %+v", h.Line, h)
 			}

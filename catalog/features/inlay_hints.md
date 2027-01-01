@@ -8,6 +8,7 @@ schema_ref: null
 config:
   - ssl.inlayHints.enabled
   - ssl.inlayHints.minParameterCount
+  - ssl.inlayHints.dispatcherParameters
 tests:
   - internal/providers/code_block_names_test.go
   - internal/providers/inlayhints_test.go
@@ -15,6 +16,7 @@ tests:
   - internal/server/utf16_output_test.go
   - internal/server/literal_targets_test.go
   - internal/server/inlay_refresh_test.go
+  - internal/server/inlay_targets_test.go
 history:
   - date: 2026-02-02
     ref: "b44eaf9"
@@ -84,6 +86,15 @@ history:
       included procedure `Total`: `ExecFunction("Total")` runs the
       script). Only a one-part DoProc names a procedure of the script.
       Raised by an independent checker.
+  - date: 2027-01-01
+    ref: "issue #422"
+    note: >-
+      A dotted target has its own parameters hinted (A17); only a `DoProc`
+      of a procedure in the same script had them, so a call into another
+      script showed the dispatcher's two names and none that help.
+      `ssl.inlayHints.dispatcherParameters` leaves those two out (A18),
+      and the editor is asked to fetch the hints again when a target's
+      parameters change (A19).
 issues: ["#46"]
 ---
 
@@ -102,6 +113,16 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - `DoProc(...)` and `ExecFunction(...)` calls (case-insensitive) get
   hints on their own two arguments from their reference signatures:
   `sProcedureName:` / `aArguments:` and `sName:` / `aParameters:`.
+  `ssl.inlayHints.dispatcherParameters: false` (default `true`) leaves
+  these two out, and nothing else.
+- A dotted target of either, in a call whose second argument is an array
+  literal, has the elements hinted with the parameters of what it names in
+  the workspace: the procedure, or for a target that names a script, the
+  script's own `:PARAMETERS`. The target is taken as written, as the call
+  graph takes it (feature.call_graph A27), and has to name exactly one
+  procedure or script. Where it names none, several, or a class file,
+  which no dispatch runs, only the outer hints are shown. An open file is
+  read from its buffer.
 - A function with alternative call forms (`CreateUdObject`) is hinted only
   when exactly one form can take the call's argument count; otherwise the
   form is ambiguous and the call gets no hints.
@@ -130,13 +151,17 @@ Serves `textDocument/inlayHint` with parameter-name hints:
   `ssl.inlayHints.minParameterCount` (default 2) suppresses built-in hints
   for signatures with fewer parameters than the threshold, and inner
   DoProc/ExecFunction array hints for target procedures with fewer
-  parameters. The `sProcName:`/`aParams:` outer hints are always shown.
-- When `ssl.inlayHints.enabled` or `ssl.inlayHints.minParameterCount`
-  changes, the server sends `workspace/inlayHint/refresh`, so the editor
+  parameters. It does not reach the outer hints of the two.
+- When one of the `ssl.inlayHints` settings changes, the server sends `workspace/inlayHint/refresh`, so the editor
   fetches the hints of the documents it shows again. The request goes only
   to a client that announced `workspace.inlayHint.refreshSupport`, and only
-  when a value changed: a settings notification that leaves both as they
+  when a value changed: a settings notification that leaves them as they
   were, or changes other settings, sends none.
+- The same request is sent, to the same clients, when a target that the
+  hints of an open document were last asked for has other parameters now:
+  its file changed, in the editor or on disk, or the workspace index was
+  not complete yet. One change sends one request, and a change that leaves
+  those parameters as they were sends none.
 - Only calls within the client-requested line range are processed.
 - Hint positions count characters in UTF-16 code units, the encoding
   the server advertises, so a character outside the Basic Multilingual
@@ -160,6 +185,9 @@ Serves `textDocument/inlayHint` with parameter-name hints:
 - A14: Given `AEval(aRows, {|x| Left(x, 2)});`, when hints are computed, then the arguments of `Left` are hinted as well as those of `AEval`, also in a nested block and for a `DoProc` whose array names a procedure's parameters; on a block that spans lines only the calls on the requested lines are hinted, and a member call or a string in a block gets none.
 - A15: Given a document defining `:PROCEDURE LocalUp;` with `:PARAMETERS nA, nB;` and a call `DoProc([LocalUp], {1, 2});`, when hints are requested, then `nA:` and `nB:` are produced inside the array as for `DoProc("LocalUp", {1, 2})`; given `DoProc("Local" + sSuffix, {1, 2})` beside a procedure `Local`, then only the two outer hints are produced.
 - A16: Given a client that announced `workspace.inlayHint.refreshSupport`, when a `workspace/didChangeConfiguration` changes `ssl.inlayHints.enabled` or `ssl.inlayHints.minParameterCount`, then the server sends one `workspace/inlayHint/refresh` request; when the notification leaves both values as they were (the same values again, other settings, a value that is ignored), then it sends none; and a client that did not announce the capability is never sent one.
+- A17: Given `Wells/Level.ssl` with `:PROCEDURE Depth;` and `:PARAMETERS sWell, dDay;`, and a script `Wells/Season.ssl` with its own `:PARAMETERS sYear, nDays;`, when hints are requested for `ExecFunction("Wells.Level.Depth", {"W-01", Today()})`, `DoProc("Wells.Level.Depth", {...})` and `ExecFunction("Wells.Season", {...})`, then the elements are hinted `sWell:` and `dDay:`, the same, and `sYear:` and `nDays:`; for a category, script or procedure that is not there, a target that names two scripts, a class file's method, a name built by concatenation, and a target with fewer parameters than `minParameterCount`, then only the two outer hints are produced; and when `Level.ssl` is open with the parameters renamed and not saved, then the hints have the new names.
+- A18: Given `ssl.inlayHints.dispatcherParameters: false`, when hints are requested, then `DoProc` and `ExecFunction` calls have no `sProcedureName:`, `aArguments:`, `sName:` or `aParameters:`, and keep the hints of the array's elements, and built-in calls keep theirs; a change of the setting sends the refresh request of A16.
+- A19: Given a client that announced `workspace.inlayHint.refreshSupport` and was given the hints of a call to `Wells.Level.Depth`, when `Level.ssl` comes into the workspace or has the parameters of `Depth` renamed, then the server sends one `workspace/inlayHint/refresh`; when it changes in another way, then it sends none; and a client that did not announce the capability is never sent one.
 
 ## Rationale
 

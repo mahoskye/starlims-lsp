@@ -153,7 +153,7 @@ func TestInlayHints_InsideCodeBlocks(t *testing.T) {
 	}
 
 	text := "fnA := {|x| Left(x, 1) +\n\tLeft(x, 2) +\n\tLeft(x, 3)};\n"
-	hints := GetInlayHints(lexer.NewLexer(text).Tokenize(), nil, 2, 2, DefaultInlayHintOptions())
+	hints := GetInlayHints(lexer.NewLexer(text).Tokenize(), HintTargets{}, 2, 2, DefaultInlayHintOptions())
 	if len(hints) != 2 || hints[0].Line != 2 || hints[1].Line != 2 {
 		t.Errorf("expected only the requested line's hints, got %+v", hints)
 	}

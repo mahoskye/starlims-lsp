@@ -1267,6 +1267,14 @@ func orderResolutions(res []IndexResolution) []IndexResolution {
 // lacking the procedure is a truthful null. A 2-part target nothing above
 // resolved may still name a folder and a script in it (folderScriptLocked).
 func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution {
+	return wi.resolveDispatch(target, false)
+}
+
+// resolveDispatch is ResolveDispatchTarget. With exact, only a script the
+// target names as written counts: none found by its name in another
+// category, and no procedure found by its name in another script. The call
+// graph asks so (feature.call_graph A27); navigation takes the guess.
+func (wi *WorkspaceIndex) resolveDispatch(target string, exact bool) []IndexResolution {
 	parts := strings.Split(target, ".")
 	if len(parts) < 2 {
 		return nil
@@ -1299,7 +1307,7 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 		for _, uri := range wi.byScriptName[strings.ToLower(parts[0])] {
 			if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
 				scriptMatched = true
-				results = append(results, wi.procOrIncludedLocked(fs, parts[1])...)
+				results = append(results, wi.procOrIncludedLocked(fs, parts[1], exact)...)
 			}
 		}
 	} else {
@@ -1311,7 +1319,7 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 		for _, uri := range wi.byCategory[category][script] {
 			if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
 				scriptMatched = true
-				results = append(results, wi.procOrIncludedLocked(fs, procName)...)
+				results = append(results, wi.procOrIncludedLocked(fs, procName, exact)...)
 			}
 		}
 		// Rule 2: degrade to script-basename match, ignoring the category —
@@ -1332,12 +1340,12 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 					}
 				}
 			}
-			if len(inFolder) > 0 {
+			if len(inFolder) > 0 || exact {
 				named = inFolder
 			}
 			for _, fs := range named {
 				scriptMatched = true
-				results = append(results, wi.procOrIncludedLocked(fs, procName)...)
+				results = append(results, wi.procOrIncludedLocked(fs, procName, exact)...)
 			}
 		}
 	}
@@ -1345,11 +1353,11 @@ func (wi *WorkspaceIndex) ResolveDispatchTarget(target string) []IndexResolution
 	// Final fallback: workspace-unique procedure name (uniqueness gate
 	// keeps flat-layout guessing from producing noise), only when no rule
 	// found the named script.
-	if !scriptMatched {
+	if !scriptMatched && !exact {
 		procName := parts[len(parts)-1]
 		if uris := wi.byProcName[strings.ToLower(procName)]; len(uris) == 1 {
 			if fs := wi.files[uris[0]]; fs != nil && !fs.IsDataSource {
-				results = append(results, wi.procOrIncludedLocked(fs, procName)...)
+				results = append(results, wi.procOrIncludedLocked(fs, procName, exact)...)
 			}
 		}
 	}
@@ -1422,16 +1430,22 @@ func inCategory(fs *FileSymbols, category string) bool {
 	return strings.EqualFold(fs.ParentFolder, category[strings.LastIndex(category, ".")+1:])
 }
 
+// inWrittenCategory reports whether the file at fs is in the category a
+// target names before its last part. A target of one part names none.
+func inWrittenCategory(fs *FileSymbols, parts []string) bool {
+	return len(parts) < 2 || inCategory(fs, strings.Join(parts[:len(parts)-1], "."))
+}
+
 // procOrIncludedLocked resolves the procedure name of the script fs: its
 // own, or else one a script it brings in with :INCLUDE has, at any level,
 // which the SSL runner compiles into it (`ExecFunction("T.B.LP")` with LP
 // in a script B includes runs).
-func (wi *WorkspaceIndex) procOrIncludedLocked(fs *FileSymbols, name string) []IndexResolution {
+func (wi *WorkspaceIndex) procOrIncludedLocked(fs *FileSymbols, name string, exact bool) []IndexResolution {
 	if r, ok := procResolutionLocked(fs, name); ok {
 		return []IndexResolution{r}
 	}
 	var out []IndexResolution
-	wi.includedLocked(fs, func(inc *FileSymbols) bool {
+	wi.includedLocked(fs, exact, func(inc *FileSymbols) bool {
 		r, ok := procResolutionLocked(inc, name)
 		if ok {
 			out = append(out, r)
@@ -1444,12 +1458,12 @@ func (wi *WorkspaceIndex) procOrIncludedLocked(fs *FileSymbols, name string) []I
 // includedLocked calls each with every script fs brings in with :INCLUDE,
 // at any level, nearer ones first. Once each reports true, the walk ends
 // with the includes of the script it was reading.
-func (wi *WorkspaceIndex) includedLocked(fs *FileSymbols, each func(*FileSymbols) bool) {
+func (wi *WorkspaceIndex) includedLocked(fs *FileSymbols, exact bool, each func(*FileSymbols) bool) {
 	seen := map[string]bool{fs.URI: true}
 	done := false
 	for queue := []*FileSymbols{fs}; len(queue) > 0 && !done; queue = queue[1:] {
 		for _, target := range queue[0].IncludeTargets {
-			for _, res := range wi.resolveIncludeLocked(target) {
+			for _, res := range wi.resolveIncludeLocked(target, exact) {
 				inc := wi.files[res.URI]
 				if inc == nil || seen[inc.URI] {
 					continue
@@ -1472,13 +1486,18 @@ type ReachedProcedure struct {
 // ResolveIncludeTarget resolves an :INCLUDE target ("Name" or
 // "Category.Script", already unquoted) to candidate files at line 0.
 func (wi *WorkspaceIndex) ResolveIncludeTarget(target string) []IndexResolution {
-	wi.mu.RLock()
-	defer wi.mu.RUnlock()
-	return wi.resolveIncludeLocked(target)
+	return wi.resolveInclude(target, false)
 }
 
-// resolveIncludeLocked is ResolveIncludeTarget with the lock held.
-func (wi *WorkspaceIndex) resolveIncludeLocked(target string) []IndexResolution {
+// resolveInclude is ResolveIncludeTarget; exact as in resolveDispatch.
+func (wi *WorkspaceIndex) resolveInclude(target string, exact bool) []IndexResolution {
+	wi.mu.RLock()
+	defer wi.mu.RUnlock()
+	return wi.resolveIncludeLocked(target, exact)
+}
+
+// resolveIncludeLocked is resolveInclude with the lock held.
+func (wi *WorkspaceIndex) resolveIncludeLocked(target string, exact bool) []IndexResolution {
 	parts := strings.Split(target, ".")
 	for _, p := range parts {
 		if strings.TrimSpace(p) == "" {
@@ -1500,7 +1519,7 @@ func (wi *WorkspaceIndex) resolveIncludeLocked(target string) []IndexResolution 
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
 		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
+			if fs := wi.files[uri]; fs != nil && !fs.IsDataSource && (!exact || inWrittenCategory(fs, parts)) {
 				results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
 			}
 		}
@@ -1515,6 +1534,12 @@ func (wi *WorkspaceIndex) resolveIncludeLocked(target string) []IndexResolution 
 // (spec feature.cross_file_resolution/A15-A17). Targets resolve to the
 // file's entry (its file-level :PARAMETERS line when present).
 func (wi *WorkspaceIndex) ResolveDataSourceTarget(target string) []IndexResolution {
+	return wi.resolveDataSource(target, false)
+}
+
+// resolveDataSource is ResolveDataSourceTarget; exact as in
+// resolveDispatch.
+func (wi *WorkspaceIndex) resolveDataSource(target string, exact bool) []IndexResolution {
 	parts := strings.Split(target, ".")
 	for _, p := range parts {
 		if strings.TrimSpace(p) == "" {
@@ -1539,7 +1564,7 @@ func (wi *WorkspaceIndex) ResolveDataSourceTarget(target string) []IndexResoluti
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
 		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && fs.IsDataSource {
+			if fs := wi.files[uri]; fs != nil && fs.IsDataSource && (!exact || inWrittenCategory(fs, parts)) {
 				results = append(results, entryResolutionLocked(fs))
 			}
 		}
@@ -1639,6 +1664,11 @@ func prefixAgrees(p, name string) bool {
 // category chain, degrading to a basename match, as for an :INCLUDE.
 // Targets resolve to the file (line 0).
 func (wi *WorkspaceIndex) ResolveClassTarget(target string) []IndexResolution {
+	return wi.resolveClass(target, false)
+}
+
+// resolveClass is ResolveClassTarget; exact as in resolveDispatch.
+func (wi *WorkspaceIndex) resolveClass(target string, exact bool) []IndexResolution {
 	parts := strings.Split(target, ".")
 	for _, p := range parts {
 		if strings.TrimSpace(p) == "" {
@@ -1663,7 +1693,7 @@ func (wi *WorkspaceIndex) ResolveClassTarget(target string) []IndexResolution {
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
 		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && fs.IsClass {
+			if fs := wi.files[uri]; fs != nil && fs.IsClass && (!exact || inWrittenCategory(fs, parts)) {
 				results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
 			}
 		}

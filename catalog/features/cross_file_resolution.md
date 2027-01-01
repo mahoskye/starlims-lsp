@@ -288,8 +288,14 @@ a basename match; bare `Class` is a basename match. Only `:CLASS` files
 are candidates, so a script or a data source of the same name is never
 one. Targets resolve to the file (line 0). The call graph, go to
 definition, hover, references and completion after an object all resolve
-a class this way (feature.definition A29); `diag.unknown_procedure` does
-not take a match by name alone for the class a target names.
+a class this way (feature.definition A29); `diag.unknown_procedure` and
+the call graph do not take a match by name alone for the class a target
+names.
+
+**Written targets only.** The call graph asks for each of these
+resolutions without the matches by last name alone: no basename match
+outside the category a target names, and no workspace-unique procedure
+(feature.call_graph A27). Navigation keeps them.
 
 **Script/data-source partition**: dispatch and include resolution consider
 only non-data-source files; data-source resolution considers only
@@ -429,7 +435,8 @@ when present, but resolution must not depend on them. Read-only
 navigation intentionally keeps basename degradation (A6, A11, A24) so
 partial or renamed-category checkouts still jump and hover (with hover
 naming the resolved category/script so any mismatch is immediately
-visible), whereas write operations (feature.rename A42) and missing-target
+visible), whereas write operations (feature.rename A42), the call graph
+(feature.call_graph A27) and missing-target
 diagnostics (`diag.unknown_procedure`) stay strict and never act on a
 cross-category guess. The uniqueness gates
 on the procedure-name fallback and the parent-folder reading, the
