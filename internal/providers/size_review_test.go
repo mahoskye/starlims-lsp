@@ -102,6 +102,48 @@ func TestScriptSizeReview(t *testing.T) {
 	}
 }
 
+// [spec diag.script_size_review] A script of unit tests has one procedure
+// for each case, so their count is no reason to split it; its lines are
+// (issue #425).
+func TestScriptSizeReview_UnitTests(t *testing.T) {
+	opts := sizeOpts()
+	opts.IsUnitTestFile = true
+	thirteen := strings.Repeat(procedureOf("P", 2), 13)
+	if got := diagsWithCode(GetDiagnostics(thirteen, opts), CodeScriptSizeReview); len(got) != 0 {
+		t.Errorf("13 procedures: want none, got %+v", got)
+	}
+	got := diagsWithCode(GetDiagnostics(thirteen+strings.Repeat("UsrMes(\"x\");\n", 400), opts), CodeScriptSizeReview)
+	if len(got) != 1 {
+		t.Fatalf("426 lines: want 1, got %+v", got)
+	}
+	if want := "This script has 426 code lines (review trigger: 400 lines). Check"; !strings.HasPrefix(got[0].Message, want) {
+		t.Errorf("message = %q, want prefix %q", got[0].Message, want)
+	}
+}
+
+func TestIsUnitTestScript(t *testing.T) {
+	for name, want := range map[string]bool{
+		"LevelsTests.ssl":                   true,
+		"LevelsTests.srvscr":                true,
+		"LevelsTests.SSL.txt":               true,
+		"Wells.LevelsTests.ssl":             true,
+		"LevelsTests":                       true,
+		"/wells/Gauge Work/LevelsTests.ssl": true,
+		`C:\wells\LevelsTests.ssl`:          true,
+		"Levels.ssl":                        false,
+		"LevelsTest.ssl":                    false,
+		"Contests.ssl":                      false,
+		"TestsOfLevels.ssl":                 false,
+		"Tests.ssl":                         false,
+		"/LevelsTests/Levels.ssl":           false,
+		"stdin":                             false,
+	} {
+		if got := IsUnitTestScript(name); got != want {
+			t.Errorf("IsUnitTestScript(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 // [spec diag.script_size_ceiling] A file over 50 KB, line endings
 // included, warns once on line 1, class files and data sources too; the
 // setting moves or disables it (issue #358).

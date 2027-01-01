@@ -1017,6 +1017,7 @@ func (s *SSLServer) diagnosticsWith(uri, content string, cache *DocumentCache, i
 	settings := s.settingsFor(uri)
 	opts := settings.Diagnostics
 	opts.IsDataSourceFile = isDataSourceURI(uri)
+	opts.IsUnitTestFile = providers.IsUnitTestScript(uriToPath(uri))
 	opts.IsEndpointFile = isEndpointFile(uri, content, settings.EndpointPatterns)
 	opts.IncludeDeclaredVariables, opts.IncludesResolved = inputs.includeDeclared, inputs.includesResolved
 	opts.ClassFileDispatchTargets = inputs.classTargets

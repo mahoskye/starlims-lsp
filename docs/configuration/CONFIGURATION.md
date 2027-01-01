@@ -867,7 +867,9 @@ sources are not measured. For the size limit in bytes, see
 
 Review trigger for the number of local procedures in a server script; the
 other half of `script_size_review` (see `maxScriptCodeLines`). Set to `0`
-to disable the procedure-count trigger.
+to disable the procedure-count trigger. It does not apply to a script of
+unit tests, a file named `<UnitName>Tests`, which has one procedure for each
+case.
 
 ```json
 { "ssl.diagnostics.maxScriptProcedures": 12 }

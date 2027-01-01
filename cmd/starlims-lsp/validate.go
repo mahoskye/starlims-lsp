@@ -357,7 +357,9 @@ func validateContent(name string, content string, flags validateFlags) Diagnosti
 	// identical to the editor path in validateDocument.
 	// A line that ends with CR alone is a line: its problems are named
 	// by the line an editor shows them on (feature.cli_contract A21).
-	diagnostics := providers.GetDiagnostics(providers.LineEndsAsLF(content), diagnosticOptions(flags))
+	opts := diagnosticOptions(flags)
+	opts.IsUnitTestFile = providers.IsUnitTestScript(name)
+	diagnostics := providers.GetDiagnostics(providers.LineEndsAsLF(content), opts)
 
 	// Convert to output format
 	details := make([]DiagnosticDetail, 0, len(diagnostics))
