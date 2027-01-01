@@ -64,6 +64,7 @@ const (
 	CodeDatasourceSQLSemicolon          = "datasource_sql_semicolon"
 	CodeDatasourceUndeclaredPlaceholder = "datasource_undeclared_placeholder"
 	CodeDatasourceRepeatedParameters    = "datasource_repeated_parameters"
+	CodeDatasourceSQLUnclosedComment    = "datasource_sql_unclosed_comment"
 
 	// Schema lints — deprecated.
 	CodeDeprecatedKeyword = "deprecated_keyword"

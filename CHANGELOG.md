@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **New error `datasource_sql_unclosed_comment`**
+  ([diag.datasource_sql_unclosed_comment](catalog/diagnostics/datasource_sql_unclosed_comment.md),
+  #421): a SQL data source with no header line whose banner is closed with
+  `;`, as in SSL, sends the database a comment that never ends. One that
+  validated clean can fail validation now: close the banner with `*/`. No
+  data source of the production corpus gets it.
+
 ### Added
 - **Inlay hints name the parameters of a procedure in another script**
   ([feature.inlay_hints](catalog/features/inlay_hints.md) A17, A19, #422):
@@ -20,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameters, which are the same on every call.
 
 ### Fixed
+- **A SQL data source under such a banner is read as SQL**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md)
+  A31, #421). It was checked as SSL, with findings on every `table.column`
+  and none that named the cause; the banner is the one finding now.
 - **The call graph no longer draws calls that do not exist**
   ([feature.call_graph](catalog/features/call_graph.md) A27, #418). A
   target whose category or script is not in the workspace was `resolved`

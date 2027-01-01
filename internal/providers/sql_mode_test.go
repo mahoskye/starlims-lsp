@@ -664,9 +664,9 @@ func TestSQLModeDataSource_SSLStyleBannerAboveHeader(t *testing.T) {
 			wantSQL: false,
 		},
 		{
-			name:    "ssl_banner_without_header_stays_ssl",
+			name:    "ssl_banner_over_sql_without_header",
 			content: "/* doc;\nSELECT 1 FROM DUAL\n",
-			wantSQL: false,
+			wantSQL: true,
 		},
 	}
 	for _, tc := range cases {

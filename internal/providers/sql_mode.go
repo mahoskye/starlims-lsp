@@ -1050,11 +1050,87 @@ func hasUnterminatedLeadingBlockComment(content string) bool {
 	return strings.HasPrefix(rest, "/*")
 }
 
+// sqlStatementStarts are the words a SQL statement of a data source starts
+// with.
+var sqlStatementStarts = map[string]bool{
+	"SELECT": true, "WITH": true, "INSERT": true, "UPDATE": true,
+	"DELETE": true, "MERGE": true, "EXEC": true, "EXECUTE": true,
+}
+
+// startsSQLStatement reports whether text starts with a SQL statement: one
+// of its first words, and then a blank and something other than what makes
+// the word a name of SSL (`Select := 1;`, `With[1]`).
+func startsSQLStatement(text string) bool {
+	end := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsLetter(r) })
+	if end < 0 || !sqlStatementStarts[strings.ToUpper(text[:end])] {
+		return false
+	}
+	rest := strings.TrimLeftFunc(text[end:], unicode.IsSpace)
+	return rest != "" && len(rest) < len(text)-end && !strings.ContainsRune(":=;,.[", rune(rest[0]))
+}
+
+// unclosedSQLBanner finds the comment that leads a data source with no
+// header, is ended the SSL way, with a `;`, and has a SQL statement below
+// it: content[start:end], the `;` included. No `*/` follows it, so to the
+// database the comment never ends (diag.datasource_sql_unclosed_comment).
+// More such comments and `--` lines may stand between it and the SQL.
+func unclosedSQLBanner(content string) (start, end int, ok bool) {
+	// Masking keeps every byte offset.
+	masked := maskLeadingSQLComments(blankLeadingMarks(content))
+	skipBlank := func(at int) int {
+		return len(masked) - len(strings.TrimLeftFunc(masked[at:], unicode.IsSpace))
+	}
+	start = skipBlank(0)
+	if !strings.HasPrefix(masked[start:], "/*") {
+		return 0, 0, false
+	}
+	for at := start; ; at = skipBlank(at) {
+		closer := "\n"
+		switch {
+		case strings.HasPrefix(masked[at:], "/*"):
+			closer = ";"
+		case !strings.HasPrefix(masked[at:], "--"):
+			return start, end, startsSQLStatement(masked[at:])
+		}
+		length := strings.Index(masked[at:], closer)
+		if length < 0 {
+			return 0, 0, false
+		}
+		at += length + 1
+		if end == 0 {
+			end = at
+		}
+	}
+}
+
+// checkDataSourceUnclosedComment reports the comment unclosedSQLBanner
+// finds (diag.datasource_sql_unclosed_comment, issue #421). Callers must
+// already know the document is a SQL-mode data source with no header.
+func checkDataSourceUnclosedComment(content string) []Diagnostic {
+	start, end, ok := unclosedSQLBanner(content)
+	if !ok {
+		return nil
+	}
+	position := func(offset int) Position {
+		before := content[:offset]
+		return Position{
+			Line:      strings.Count(before, "\n"),
+			Character: utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:]),
+		}
+	}
+	return []Diagnostic{{
+		Severity: SeverityError,
+		Range:    Range{Start: position(start), End: position(end)},
+		Message:  "Comment in a SQL data source is not closed - ';' does not end a SQL comment, so the SQL below it is part of the comment and the query fails. End it with '*/' in place of the ';'",
+		Code:     CodeDatasourceSQLUnclosedComment,
+	}}
+}
+
 // IsSQLModeDataSource reports whether data-source content is in SQL mode.
 // A data-source file is SQL by default — the overwhelmingly common case —
 // and only classifies as SSL when its body carries a strong SSL marker
-// (hasStrongSSLMarker) or leads with an unterminated SSL comment (issue
-// #153). The directive / :PARAMETERS header is stripped first so its
+// (hasStrongSSLMarker) or leads with an unterminated SSL comment that has
+// no SQL statement below it (issues #153, #421). The directive / :PARAMETERS header is stripped first so its
 // keywords and inline `:=` defaults never read as SSL (A13/A17/A18); plain
 // SQL (A10), a comment-only stub (A16), and the hybrid header-then-SQL
 // shapes all fall through to SQL because their bodies hold no SSL marker.
@@ -1097,7 +1173,7 @@ func headerHasParameters(header string) bool {
 // is the stronger evidence. The leading-comment rule still decides the
 // headerless shapes it was written for — a comment-only stub, and an SSL
 // data source that opens with an unterminated comment (issue #153,
-// criteria A16/A22).
+// criteria A16/A22) — unless a SQL statement stands below the comment.
 func IsSQLModeDataSourceSplit(content, header, body string) bool {
 	if hasStrongSSLMarker(body, headerHasParameters(header)) {
 		return false
@@ -1115,5 +1191,11 @@ func IsSQLModeDataSourceSplit(content, header, body string) bool {
 	if strings.TrimSpace(header) != "" {
 		return true
 	}
-	return !hasUnterminatedLeadingBlockComment(content)
+	if !hasUnterminatedLeadingBlockComment(content) {
+		return true
+	}
+	// Nothing in the body is SSL's. With a SQL statement below it the
+	// comment is a SQL data source's, closed the wrong way (issue #421).
+	_, _, sql := unclosedSQLBanner(content)
+	return sql
 }

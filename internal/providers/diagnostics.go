@@ -305,6 +305,7 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 				return applyInfoGate(applyRuleOverrides(concatDiagnostics(
 					slices.DeleteFunc(checkDataSourceSQLSemicolons(text, 0), func(d Diagnostic) bool { return ends[d.Range.Start] }),
 					directives,
+					checkDataSourceUnclosedComment(text),
 					checkDataSourceBodySQLContent(text, 0),
 					checkDataSourceUndeclaredPlaceholders(text, nil, 0),
 					checkDataSourceQuestionPlaceholders(text, 0),
