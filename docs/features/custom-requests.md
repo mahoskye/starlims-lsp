@@ -128,7 +128,10 @@ asks for `Calc` and its direct callers. `depth` omitted means no bound;
   `receiver:Name`. New kinds do not raise the shape version: a client
   ignores the kinds it does not know.
 - **Resolution** is go to definition's
-  ([feature.cross_file_resolution](../../catalog/features/cross_file_resolution.md)).
+  ([feature.cross_file_resolution](../../catalog/features/cross_file_resolution.md))
+  without its guesses: an edge is `resolved` only to the file its `target`
+  names as written. A script, class or data source of the same last name in
+  another category is not it, and the edge points at an `unresolved` node.
   Open documents are read from their buffers, other files from the workspace
   index. While `indexing` is true, calls into files not yet indexed show as
   unresolved; ask again once it is false.

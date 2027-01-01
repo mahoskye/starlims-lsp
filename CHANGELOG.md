@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The call graph no longer draws calls that do not exist**
+  ([feature.call_graph](catalog/features/call_graph.md) A27, #418). A
+  target whose category or script is not in the workspace was `resolved`
+  through its last name alone: `ExecFunction("Wells.DayCount.DryDays")`,
+  with no script `DayCount`, led to a `DryDays` in another script, and
+  `CreateUdObject("Ice.Gauge")` to every class `Gauge`. Each is now one
+  edge to an `unresolved` node. In plain folders `Snow.Gauge` leads to
+  `Snow/Gauge.ssl` alone. `RunDS`, `:INCLUDE` and `:INHERIT` targets
+  follow the same rule. Go to definition still offers the like-named
+  target.
+
 ### Changed
 - **`script_size_review` leaves the procedures of unit tests uncounted**
   (#425, [diag.script_size_review](catalog/diagnostics/script_size_review.md)):

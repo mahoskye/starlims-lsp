@@ -11,6 +11,7 @@ tests:
   - internal/providers/class_sites_test.go
   - internal/providers/class_sites_spacing_test.go
   - internal/server/included_calls_test.go
+  - internal/server/call_graph_written_target_test.go
 history:
   - date: 2026-11-01
     ref: "issue #360"
@@ -101,6 +102,16 @@ history:
     note: >-
       A one-part `DoProc` whose procedure an included script has is an
       edge to that procedure. It was drawn unresolved.
+  - date: 2027-01-01
+    ref: "issue #418"
+    note: >-
+      Only what a target names as written is resolved (A27). The graph took
+      go to definition's guesses: with no category `Ice`,
+      `CreateUdObject("Ice.Gauge")` was drawn to every class `Gauge`, and
+      `ExecFunction("Wells.DayCount.DryDays")`, with no script `DayCount`,
+      to a `DryDays` in another script, each `resolved`. In folders outside
+      the canonical layout `Snow.Gauge` was drawn to `Rain/Gauge.ssl` too.
+      `RunDS` and `:INCLUDE` targets were the same.
 issues: []
 ---
 
@@ -173,9 +184,11 @@ no edge and no node. Go to definition follows the same calls with two
 differences (feature.definition A27-A31): it also follows `Me:Name()` into
 a procedure of a script the class includes, for which the graph draws no
 edge, and it takes a step to a class only when exactly one file has the
-name, where the graph draws an edge to each candidate (A19).
+name, where the graph draws an edge to each candidate (A19). It also takes
+a class found by its last name alone, which the graph does not (A27).
 
-**Resolution** is go to definition's (feature.cross_file_resolution): a
+**Resolution** is go to definition's (feature.cross_file_resolution)
+without its guesses, which **Written targets** below leaves out: a
 1-part `DoProc` target is a procedure of the same file or, where it has
 none of the name, of a script it includes (feature.definition), matched
 case-insensitively (a 1-part `ExecFunction` name is a script's, drawn
@@ -190,6 +203,21 @@ concatenation (`"Orders.Helpers." + sName`) is not a call the graph can
 draw: it gives no edge and no `unresolved` node. A class name, in
 `CreateUdObject` or after `:INHERIT`, resolves to class files only
 (feature.cross_file_resolution, class resolution).
+
+**Written targets.** An edge is `resolved` only when the file is the one
+the target names as it is written (A27). Where the target has a category,
+the file is in it: in the category of its canonical layout, or outside one
+in a folder of the category's last name. A script, class, data source or
+included script of the name in another category, and a procedure of the
+name in another script, which go to definition offers where there is
+nothing better, are no match here: the edge points at an `unresolved`
+node, and `target` and its name say what was written. Where a file fits
+the whole written name, it alone is the target. A two-part dispatch target
+may also be `Script.Procedure`, and a one-part class, `RunDS` or
+`:INCLUDE` name names no category: both are found in any. The same holds
+for the steps on the way: a parent class, and the scripts an `:INCLUDE`
+brings in. A method call on an object of a class that is not there is no
+edge, like any method no class declares.
 
 **Scope.** Without `textDocument` the result is the whole graph. With it,
 the scope is that document's file node and procedures, or, when `procedure`
@@ -233,12 +261,16 @@ procedures.
 - A24: Given `Me: Name()`, `Me :Name()`, `Me:` with `Name()` on the next line, `Me` with `:Name()` on the next line, and the same on `Base` and on a variable created as a class, when the graph is built, then each is the `Method` edge `Me:Name()` written together is; the same call is followed by definition, hover and references, and judged by `diag.unknown_method` and `diag.unknown_procedure`.
 - A25: Given a document-scoped `ssl/callGraph` (`textDocument` set, `procedure` omitted) whose procedures reach procedures in two other scripts `B` and `C` where `B` has `:INCLUDE` or `:INHERIT` pointing to `C`, when the graph is built, then both file nodes `B` and `C` AND the `Include`/`Inherit` edge between them are returned; given a procedure-scoped request (`procedure` set), container file nodes remain metadata only and do not pull in unrelated file-level `:INCLUDE` edges (preserving A4).
 - A26: Given a script that includes `Rules.Lib` and one that includes that script, each with `DoProc("MaxDays")` and no such procedure, when the graph is built, then each call is a `DoProc` edge with `resolved` true to the `MaxDays` of `Rules.Lib`; in a script with a `MaxDays` of its own the edge goes to that one.
+- A27: Given classes `Rain/Gauge.ssl` and `Snow/Gauge.ssl` with a method `Read` and a script `Wells/Season.ssl` with a procedure `DryDays`, in the canonical layout or in plain folders, when the graph is built, then `CreateUdObject("Snow.Gauge")` is one `resolved` edge to `Snow/Gauge.ssl`, not `ambiguous`, and `oGauge:Read()` on it one edge to that class's `Read`; `CreateUdObject("Ice.Gauge")`, `:INHERIT Ice.Gauge;`, `ExecFunction("Wells.DayCount.DryDays")`, `ExecFunction("Ice.Season.DryDays")`, `ExecFunction("DayCount.DryDays")`, and a `RunDS` and an `:INCLUDE` with a category that is not there are each one edge to an `unresolved` node with `resolved` false; a method call on the `Ice.Gauge` object is no edge, and neither a one-part `DoProc` nor a dotted call reaches a procedure through that `:INCLUDE`; `ExecFunction("Season.DryDays")` and the bare `Gauge`, which name no category, resolve as before; and go to definition still follows `Wells.DayCount.DryDays` to `DryDays`.
 
 ## Rationale
 
 A graph view needs the same answers as go to definition, for every call at
-once. Building it from the workspace index keeps the two in agreement; the
-graph adds no resolution rules of its own. Open buffers win over the index
+once, and is built from the same workspace index. It differs in one thing:
+it takes no guess. Going to a like-named procedure helps somebody who asked
+to go somewhere, and the reader sees where the jump landed. In a graph, and
+in a list of who calls a procedure, the same guess is a call that does not
+exist, and it hides the missing script the view should show (issue #418). Open buffers win over the index
 for positions, as for references and rename (#125): the index is candidate
 discovery, and positions sent to a client must match the text it holds.
 
