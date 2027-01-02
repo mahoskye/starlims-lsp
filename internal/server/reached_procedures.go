@@ -74,7 +74,7 @@ func (s *SSLServer) inNamedCategory(target string, resolved []IndexResolution) [
 		}
 		named := strings.EqualFold(fs.Category, category)
 		if !fs.HasLayoutAnchor {
-			named = len(parts) == 2 && strings.EqualFold(fs.ParentFolder, category)
+			named = strings.EqualFold(fs.ParentFolder, category)
 		}
 		if !named {
 			return nil
@@ -340,7 +340,7 @@ func (s *SSLServer) scriptLacksProcedure(target string) bool {
 		}
 		found = true
 	}
-	if !found && len(parts) == 3 {
+	if !found {
 		for _, fs := range s.workspaceIndex.ScriptsNamed(script) {
 			if fs.IsDataSource || fs.HasLayoutAnchor || !strings.EqualFold(fs.ParentFolder, category) {
 				continue

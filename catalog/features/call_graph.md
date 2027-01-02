@@ -12,6 +12,7 @@ tests:
   - internal/providers/class_sites_spacing_test.go
   - internal/server/included_calls_test.go
   - internal/server/call_graph_written_target_test.go
+  - internal/server/dotted_category_folder_test.go
 history:
   - date: 2026-11-01
     ref: "issue #360"
@@ -112,6 +113,13 @@ history:
       to a `DryDays` in another script, each `resolved`. In folders outside
       the canonical layout `Snow.Gauge` was drawn to `Rain/Gauge.ssl` too.
       `RunDS` and `:INCLUDE` targets were the same.
+  - date: 2027-01-01
+    ref: "issue #437"
+    note: >-
+      In plain folders a category with a dot in its name is found in a
+      folder of the whole name (A28). Only the last part was compared, so
+      since A27 every target in `Rain.Days/` was unresolved, or drawn to a
+      file of the name in a folder `Days`.
 issues: []
 ---
 
@@ -207,7 +215,9 @@ draw: it gives no edge and no `unresolved` node. A class name, in
 **Written targets.** An edge is `resolved` only when the file is the one
 the target names as it is written (A27). Where the target has a category,
 the file is in it: in the category of its canonical layout, or outside one
-in a folder of the category's last name. A script, class, data source or
+in the folder that stands in for it: one of the category's whole name
+(`Rain.Days/`), or, where none has the file, one of its last part's name
+(`Days/`; A28). A script, class, data source or
 included script of the name in another category, and a procedure of the
 name in another script, which go to definition offers where there is
 nothing better, are no match here: the edge points at an `unresolved`
@@ -262,6 +272,7 @@ procedures.
 - A25: Given a document-scoped `ssl/callGraph` (`textDocument` set, `procedure` omitted) whose procedures reach procedures in two other scripts `B` and `C` where `B` has `:INCLUDE` or `:INHERIT` pointing to `C`, when the graph is built, then both file nodes `B` and `C` AND the `Include`/`Inherit` edge between them are returned; given a procedure-scoped request (`procedure` set), container file nodes remain metadata only and do not pull in unrelated file-level `:INCLUDE` edges (preserving A4).
 - A26: Given a script that includes `Rules.Lib` and one that includes that script, each with `DoProc("MaxDays")` and no such procedure, when the graph is built, then each call is a `DoProc` edge with `resolved` true to the `MaxDays` of `Rules.Lib`; in a script with a `MaxDays` of its own the edge goes to that one.
 - A27: Given classes `Rain/Gauge.ssl` and `Snow/Gauge.ssl` with a method `Read` and a script `Wells/Season.ssl` with a procedure `DryDays`, in the canonical layout or in plain folders, when the graph is built, then `CreateUdObject("Snow.Gauge")` is one `resolved` edge to `Snow/Gauge.ssl`, not `ambiguous`, and `oGauge:Read()` on it one edge to that class's `Read`; `CreateUdObject("Ice.Gauge")`, `:INHERIT Ice.Gauge;`, `ExecFunction("Wells.DayCount.DryDays")`, `ExecFunction("Ice.Season.DryDays")`, `ExecFunction("DayCount.DryDays")`, and a `RunDS` and an `:INCLUDE` with a category that is not there are each one edge to an `unresolved` node with `resolved` false; a method call on the `Ice.Gauge` object is no edge, and neither a one-part `DoProc` nor a dotted call reaches a procedure through that `:INCLUDE`; `ExecFunction("Season.DryDays")` and the bare `Gauge`, which name no category, resolve as before; and go to definition still follows `Wells.DayCount.DryDays` to `DryDays`.
+- A28: Given a class `Gauge`, a script `DaySum` with a procedure `Of`, a data source `DayList` and a script `Lib`, all of a category `Rain.Days`, when the graph is built, then `CreateUdObject("Rain.Days.Gauge")`, a method call on that object, `ExecFunction("Rain.Days.DaySum.Of")`, `RunDS("Rain.Days.DayList")` and `:INCLUDE Rain.Days.Lib;` are each one `resolved` edge to the file, in the canonical layout, in a plain folder `Rain.Days` in any letter case, and in one named `Days`; where both folders have files of the names, the edges go to those in `Rain.Days` alone; and a target in `Snow.Days` is not resolved into `Rain.Days`.
 
 ## Rationale
 

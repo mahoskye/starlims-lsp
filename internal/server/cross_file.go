@@ -517,17 +517,14 @@ func (r liveResolver) dispatchCompletionContext(prefix string, sameFile []parser
 			}
 		}
 		if len(scripts) == 0 {
-			folder := completed[len(completed)-2]
-			var named, inFolder []*FileSymbols
+			var named []*FileSymbols
 			for _, fs := range wi.ScriptsNamed(completed[len(completed)-1]) {
 				if fs.IsDataSource {
 					continue
 				}
 				named = append(named, fs)
-				if !fs.HasLayoutAnchor && strings.EqualFold(fs.ParentFolder, folder) {
-					inFolder = append(inFolder, fs)
-				}
 			}
+			inFolder := inCategoryFolder(named, strings.Join(completed[:len(completed)-1], "."))
 			if len(inFolder) > 0 {
 				scripts = inFolder
 			} else {

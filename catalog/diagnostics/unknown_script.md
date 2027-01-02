@@ -18,6 +18,7 @@ spec_options:
 tests:
   - internal/providers/unknown_script_test.go
   - internal/server/unknown_script_test.go
+  - internal/server/dotted_category_folder_test.go
 history:
   - date: 2026-12-24
     ref: "issue #404"
@@ -26,6 +27,11 @@ history:
       target whose script is not in the workspace, since a project often
       holds one part of a system. Where the workspace holds all of it, a
       misspelt category or script is a mistake as a misspelt procedure is.
+  - date: 2027-01-01
+    ref: "issue #437"
+    note: >-
+      A script in a plain folder named as a whole category with a dot,
+      `Rain.Days/DaySum.ssl`, is found. Each call to it was reported.
 issues:
   - 404
 ---
@@ -36,11 +42,11 @@ Opt-in (`ssl.diagnostics.unknownScripts`). Flags the target string of an
 `ExecFunction` or `DoProc` with two parts or more that names no script in
 the workspace: neither `Category.Script`, `Category.Script.Name`, nor, with
 two parts, `Script.Name`. A script's category is the one of the canonical
-layout, and outside it the folder that holds the script
-(feature.cross_file_resolution). The message says which part was not found:
-the category, when the workspace has none of that name, or the script,
-when the category is there. The range is the target string's content. Names
-are compared without regard to letter case.
+layout, and outside it the folder that holds the script, named as the whole
+category or as its last part (feature.cross_file_resolution). The message
+says which part was not found: the category, when the workspace has none of
+that name, or the script, when the category is there. The range is the
+target string's content. Names are compared without regard to letter case.
 
 Go to definition is more liberal: for `Orderz.Helpers.Total` it goes to the
 one `Helpers` there is. The call still fails when it runs, so it is
