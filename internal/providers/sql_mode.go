@@ -1069,48 +1069,66 @@ func startsSQLStatement(text string) bool {
 	return rest != "" && len(rest) < len(text)-end && !strings.ContainsRune(":=;,.[", rune(rest[0]))
 }
 
-// unclosedSQLBanner finds the comment that leads a data source with no
-// header, is ended the SSL way, with a `;`, and has a SQL statement below
-// it: content[start:end], the `;` included. No `*/` follows it, so to the
-// database the comment never ends (diag.datasource_sql_unclosed_comment).
-// More such comments and `--` lines may stand between it and the SQL.
-func unclosedSQLBanner(content string) (start, end int, ok bool) {
+// unclosedSQLBanner finds the comments that lead a data source with no
+// header, are ended the SSL way, with a `;`, and have a SQL statement below
+// them, at sql: each is content[c[0]:c[1]], the `;` included. No `*/`
+// follows them, so to the database the first one never ends
+// (diag.datasource_sql_unclosed_comment). `--` lines may stand between
+// them and the SQL. It returns none when there is no such statement.
+func unclosedSQLBanner(content string) (comments [][2]int, sql int) {
 	// Masking keeps every byte offset.
 	masked := maskLeadingSQLComments(blankLeadingMarks(content))
 	skipBlank := func(at int) int {
 		return len(masked) - len(strings.TrimLeftFunc(masked[at:], unicode.IsSpace))
 	}
-	start = skipBlank(0)
-	if !strings.HasPrefix(masked[start:], "/*") {
-		return 0, 0, false
-	}
-	for at := start; ; at = skipBlank(at) {
+	for at := skipBlank(0); ; at = skipBlank(at) {
+		comment := strings.HasPrefix(masked[at:], "/*")
 		closer := "\n"
 		switch {
-		case strings.HasPrefix(masked[at:], "/*"):
+		case comment:
 			closer = ";"
+		case len(comments) == 0:
+			return nil, 0
 		case !strings.HasPrefix(masked[at:], "--"):
-			return start, end, startsSQLStatement(masked[at:])
+			if !startsSQLStatement(masked[at:]) {
+				return nil, 0
+			}
+			return comments, at
 		}
 		length := strings.Index(masked[at:], closer)
 		if length < 0 {
-			return 0, 0, false
+			return nil, 0
 		}
+		start := at
 		at += length + 1
-		if end == 0 {
-			end = at
+		if comment {
+			comments = append(comments, [2]int{start, at})
 		}
 	}
 }
 
-// checkDataSourceUnclosedComment reports the comment unclosedSQLBanner
+// withoutUnclosedBanner returns content with the comments
+// unclosedSQLBanner finds blanked, so that the SQL below them is read as it
+// will be once they are closed. Lines and columns stay as they are.
+func withoutUnclosedBanner(content string) string {
+	comments, sql := unclosedSQLBanner(content)
+	if len(comments) == 0 {
+		return content
+	}
+	blank := func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return r
+		}
+		return ' '
+	}
+	return content[:comments[0][0]] + strings.Map(blank, content[comments[0][0]:sql]) + content[sql:]
+}
+
+// checkDataSourceUnclosedComment reports each comment unclosedSQLBanner
 // finds (diag.datasource_sql_unclosed_comment, issue #421). Callers must
 // already know the document is a SQL-mode data source with no header.
 func checkDataSourceUnclosedComment(content string) []Diagnostic {
-	start, end, ok := unclosedSQLBanner(content)
-	if !ok {
-		return nil
-	}
+	comments, _ := unclosedSQLBanner(content)
 	position := func(offset int) Position {
 		before := content[:offset]
 		return Position{
@@ -1118,12 +1136,16 @@ func checkDataSourceUnclosedComment(content string) []Diagnostic {
 			Character: utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:]),
 		}
 	}
-	return []Diagnostic{{
-		Severity: SeverityError,
-		Range:    Range{Start: position(start), End: position(end)},
-		Message:  "Comment in a SQL data source is not closed - ';' does not end a SQL comment, so the SQL below it is part of the comment and the query fails. End it with '*/' in place of the ';'",
-		Code:     CodeDatasourceSQLUnclosedComment,
-	}}
+	var diagnostics []Diagnostic
+	for _, c := range comments {
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Range:    Range{Start: position(c[0]), End: position(c[1])},
+			Message:  "Comment in a SQL data source is not closed - ';' does not end a SQL comment, so the SQL below it is part of the comment and the query fails. End it with '*/' in place of the ';'",
+			Code:     CodeDatasourceSQLUnclosedComment,
+		})
+	}
+	return diagnostics
 }
 
 // IsSQLModeDataSource reports whether data-source content is in SQL mode.
@@ -1196,6 +1218,6 @@ func IsSQLModeDataSourceSplit(content, header, body string) bool {
 	}
 	// Nothing in the body is SSL's. With a SQL statement below it the
 	// comment is a SQL data source's, closed the wrong way (issue #421).
-	_, _, sql := unclosedSQLBanner(content)
-	return sql
+	comments, _ := unclosedSQLBanner(content)
+	return len(comments) > 0
 }

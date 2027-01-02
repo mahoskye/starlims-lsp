@@ -22,6 +22,13 @@ history:
       no header line, was read as SSL: one finding on the banner and four
       on the SQL, none of which named the cause. No data source of the
       production corpus has the shape.
+  - date: 2027-01-01
+    ref: "maintainer's question after v0.40.0"
+    note: >-
+      The SQL below the banner is checked too. The banner was the one
+      finding, so a `select * from t;` under it did not say that its own
+      `;` is refused, and closing the banner brought the next error. Each
+      comment closed with `;` is reported, not the first alone.
 issues: []
 ---
 
@@ -33,8 +40,8 @@ sent to the database with it, so a banner closed the SSL way, with a `;`,
 is never closed: the SQL below it is part of the comment and the query
 fails.
 
-Flags, at error severity, the first comment of a data source that is
-closed with `;` when:
+Flags, at error severity, each comment above the SQL of a data source that
+is closed with `;` when:
 
 - no `*/` stands anywhere after it;
 - a SQL statement follows it: `SELECT`, `WITH`, `INSERT`, `UPDATE`,
@@ -43,9 +50,10 @@ closed with `;` when:
 - nothing in the document makes it an SSL data source
   (feature.diagnostics_pipeline A22).
 
-The range is the comment, with its `;`. It is the one finding: the SQL
-below is inside the comment and is not checked until the comment is
-closed, and no SSL rule reads it.
+The range is the comment, with its `;`. The SQL below is checked as it will
+be read once the comment is closed, so what is wrong there is reported with
+it: a `;` after the statement (`datasource_sql_semicolon`), an undeclared
+`@name`, and the other rules of a SQL body. No SSL rule reads it.
 
 It must NOT flag:
 
@@ -98,6 +106,14 @@ aRows := SQLExecute("SELECT WELL FROM READINGS");
 :RETURN aRows;
 ```
 
+### Does not flag
+
+A statement alone is a complete data source.
+
+```ssl
+SELECT * FROM READINGS
+```
+
 ## Rationale
 
 The author writes SSL all day, where `;` ends a comment, and the same
@@ -105,5 +121,12 @@ banner is right in an SSL data source. Read as SSL, the file had a finding
 on every `table.column` and none on the banner that said what was wrong.
 
 Error, because the query cannot run: a local run of the data source
-builder leaves the comment in the SQL it sends, and databases refuse a
-comment that is not closed. It was not tried on a live STARLIMS server.
+builder takes closed comments out and leaves this one in the SQL it sends,
+its `;` with it. STARLIMS refuses a `;` left in the SQL (`Invalid SQL
+statement: remove any misplaced semicolons(;)`), and databases refuse a
+comment that is not closed. The banner itself was not tried on a live
+STARLIMS server.
+
+The other errors are reported in the same pass because they are the
+author's next ones. `;` at the end of the SQL comes from the same habit as
+the `;` on the banner, and a file with both used to need two rounds.

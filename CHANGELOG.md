@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The SQL under a banner closed with `;` is checked too**
+  ([diag.datasource_sql_unclosed_comment](catalog/diagnostics/datasource_sql_unclosed_comment.md)).
+  The banner was the one finding, so `select * from t;` below it did not say
+  that STARLIMS refuses its `;` as well, and closing the banner brought the
+  next error. All of them are reported at once now, and each comment closed
+  with `;`, not the first alone. No new file fails: these had an error.
+
 ## [0.40.0] - 2027-01-01
 
 ### Breaking
