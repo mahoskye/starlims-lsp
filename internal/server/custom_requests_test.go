@@ -35,7 +35,7 @@ func callCustom(t *testing.T, s *SSLServer, method string, params any, out any) 
 
 func TestInitialize_AdvertisesCustomRequests(t *testing.T) {
 	// [spec feature.syntax_tree/A11] [spec feature.call_graph/A7]
-	// [spec feature.lexical_tokens/A2]
+	// [spec feature.lexical_tokens/A2] [spec feature.workspace_diagnostics/A8]
 	s := NewSSLServer()
 	res, err := s.handleInitialize(nil, &protocol.InitializeParams{})
 	if err != nil {
@@ -53,8 +53,8 @@ func TestInitialize_AdvertisesCustomRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := decoded.Capabilities.Experimental.SSL
-	if got["syntaxTree"] != 1 || got["callGraph"] != 1 || got["lexicalTokens"] != 1 {
-		t.Errorf("experimental.ssl = %v, want syntaxTree, callGraph and lexicalTokens at version 1", got)
+	if got["syntaxTree"] != 1 || got["callGraph"] != 1 || got["lexicalTokens"] != 1 || got["workspaceDiagnostics"] != 1 {
+		t.Errorf("experimental.ssl = %v, want syntaxTree, callGraph, lexicalTokens and workspaceDiagnostics at version 1", got)
 	}
 }
 

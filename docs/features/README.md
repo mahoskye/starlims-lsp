@@ -38,6 +38,7 @@ optional and written afterwards.
 | Syntax Tree (`ssl/syntaxTree`) | [custom-requests.md](./custom-requests.md) | [feature.syntax_tree](../../catalog/features/syntax_tree.md) |
 | Call Graph (`ssl/callGraph`) | [custom-requests.md](./custom-requests.md) | [feature.call_graph](../../catalog/features/call_graph.md) |
 | Lexical Tokens (`ssl/lexicalTokens`) | [custom-requests.md](./custom-requests.md) | [feature.lexical_tokens](../../catalog/features/lexical_tokens.md) |
+| Closed Files (`ssl/workspaceDiagnostics`) | [custom-requests.md](./custom-requests.md) | [feature.workspace_diagnostics](../../catalog/features/workspace_diagnostics.md) |
 
 Cross-file resolution, which definition, references, and rename share,
 has no guide; its contract is

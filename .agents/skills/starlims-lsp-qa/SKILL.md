@@ -94,7 +94,8 @@ make build
   `documentHighlight`, `rename`, `prepareRename`, `codeAction`, `formatting`,
   `rangeFormatting`, `documentSymbol`, `workspace/symbol`, `foldingRange`,
   `selectionRange`, `semanticTokens/full`, `semanticTokens/range`,
-  `ssl/syntaxTree`, `ssl/lexicalTokens`, `ssl/callGraph`) →
+  `ssl/syntaxTree`, `ssl/lexicalTokens`, `ssl/callGraph`,
+  `ssl/workspaceDiagnostics`) →
   `workspace/didChangeConfiguration` → `workspace/didChangeWatchedFiles` →
   `shutdown` / `exit`.
 - **Apply every returned edit:** for formatting, rename, quick fixes, and Fix

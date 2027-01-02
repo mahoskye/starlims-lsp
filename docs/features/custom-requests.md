@@ -1,27 +1,28 @@
-# Custom Requests: Syntax Tree, Call Graph and Lexical Tokens
+# Custom Requests: Syntax Tree, Call Graph, Lexical Tokens and Closed Files
 
-> **Normative source:** [`feature.syntax_tree`](../../catalog/features/syntax_tree.md), [`feature.call_graph`](../../catalog/features/call_graph.md) and [`feature.lexical_tokens`](../../catalog/features/lexical_tokens.md) in the behavior catalog, and [D19](../../catalog/DECISIONS.md) for the conventions all three follow. This page is a guide; when it disagrees with a catalog entry, the entry wins.
+> **Normative source:** [`feature.syntax_tree`](../../catalog/features/syntax_tree.md), [`feature.call_graph`](../../catalog/features/call_graph.md), [`feature.lexical_tokens`](../../catalog/features/lexical_tokens.md) and [`feature.workspace_diagnostics`](../../catalog/features/workspace_diagnostics.md) in the behavior catalog, and [D19](../../catalog/DECISIONS.md) for the conventions all of them follow. This page is a guide; when it disagrees with a catalog entry, the entry wins.
 
 **Status:** IMPLEMENTED  
-**Methods:** `ssl/syntaxTree`, `ssl/callGraph`, `ssl/lexicalTokens`  
-**Source Files:** `internal/providers/syntax_tree.go`, `internal/providers/lexical_tokens.go`, `internal/server/syntax_tree.go`, `internal/server/call_graph.go`, `internal/server/lexical_tokens.go`, `internal/server/wrapper_handler.go`
+**Methods:** `ssl/syntaxTree`, `ssl/callGraph`, `ssl/lexicalTokens`, `ssl/workspaceDiagnostics`  
+**Source Files:** `internal/providers/syntax_tree.go`, `internal/providers/lexical_tokens.go`, `internal/server/syntax_tree.go`, `internal/server/call_graph.go`, `internal/server/lexical_tokens.go`, `internal/server/workspace_diagnostics.go`, `internal/server/wrapper_handler.go`
 
 ---
 
 ## 1. Overview
 
-Three requests outside the LSP standard, for clients that use what the server
+Four requests outside the LSP standard, for clients that use what the server
 knows instead of reading SSL themselves: a block editor that shows a script as
 nested procedures, regions and control flow, a graph of scripts and
-procedures joined by their calls, and any feature that has to tell code from
-a comment or a string. All three are views of machinery the standard features
+procedures joined by their calls, any feature that has to tell code from
+a comment or a string, and a list of the problems in files nobody has open.
+All are views of machinery the standard features
 already use, so they agree with folding, the outline, go to definition and
 the diagnostics.
 
 A client checks for them in the `initialize` result:
 
 ```json
-{ "capabilities": { "experimental": { "ssl": { "syntaxTree": 1, "callGraph": 1, "lexicalTokens": 1 } } } }
+{ "capabilities": { "experimental": { "ssl": { "syntaxTree": 1, "callGraph": 1, "lexicalTokens": 1, "workspaceDiagnostics": 1 } } } }
 ```
 
 The number is the version of the result's shape. It goes up only for a change
@@ -184,3 +185,36 @@ sFolder := "exports";
 Use semantic tokens for names and colour
 ([semantic-tokens.md](./semantic-tokens.md)); this request is for knowing
 where code stops and text starts ([D21](../../catalog/DECISIONS.md)).
+
+---
+
+## 5. `ssl/workspaceDiagnostics`
+
+The problems of the workspace's files that are not open. The first request
+has no cursor:
+
+```json
+{}
+```
+
+```json
+{
+  "items": [ { "uri": "file:///scripts/Wells/Hints.ssl", "diagnostics": [ ... ] } ],
+  "next": "file:///scripts/Wells/Hints.ssl",
+  "checked": 210,
+  "total": 4620,
+  "indexing": false
+}
+```
+
+- **Ask until there is no `next`**, each time with `{ "cursor": next }`. An
+  answer stops after about a tenth of a second, so the editor stays
+  responsive; `checked` of `total` is the progress.
+- **To cancel, do not ask again.** Nothing runs between two answers.
+- **`diagnostics` is what opening the file would publish**: the same rules,
+  settings and `@ssl-disable`. A file with no problems is not listed, and an
+  open file is not either, since its problems are published.
+- **While `indexing` is true nothing was checked.** Wait a moment and send
+  the same request again.
+- **Nothing is sent unasked.** After files or settings changed, start anew
+  without a cursor.
