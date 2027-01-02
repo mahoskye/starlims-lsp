@@ -408,12 +408,14 @@ func (s *SSLServer) handleInitialize(context *glsp.Context, params *protocol.Ini
 	}
 	capabilities.SemanticTokensProvider = semanticTokensOptions()
 	// The custom requests, each with the version of its result's shape
-	// (feature.syntax_tree, feature.call_graph, feature.lexical_tokens).
+	// (feature.syntax_tree, feature.call_graph, feature.lexical_tokens,
+	// feature.workspace_diagnostics).
 	capabilities.Experimental = map[string]any{
 		"ssl": map[string]int{
-			"syntaxTree":    1,
-			"callGraph":     1,
-			"lexicalTokens": 1,
+			"syntaxTree":           1,
+			"callGraph":            1,
+			"workspaceDiagnostics": 1,
+			"lexicalTokens":        1,
 		},
 	}
 
@@ -1068,6 +1070,19 @@ func toProtocolDiagnostic(m *utf16Mapper, d providers.Diagnostic) protocol.Diagn
 	return pd
 }
 
+// protocolDiagnostics returns the diagnostics of content as the client gets
+// them: the most severe of them up to the configured number, with their
+// ranges in UTF-16 units (issue #307).
+func (s *SSLServer) protocolDiagnostics(uri, content string, diagnostics []providers.Diagnostic) []protocol.Diagnostic {
+	diagnostics = capDiagnostics(slices.Clone(diagnostics), s.settingsFor(uri).MaxNumberOfProblems)
+	m := s.mapperFor(uri, content)
+	converted := make([]protocol.Diagnostic, 0, len(diagnostics))
+	for _, d := range diagnostics {
+		converted = append(converted, toProtocolDiagnostic(m, d))
+	}
+	return converted
+}
+
 // validateDocument validates a document and sends diagnostics.
 func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	content, ok := s.documents.GetDocument(uri)
@@ -1087,15 +1102,7 @@ func (s *SSLServer) validateDocument(context *glsp.Context, uri string) {
 	diagnostics := s.diagnosticsWith(uri, content, cache, inputs)
 	s.storeCachedDiags(uri, content, epoch, idxVer, diagnostics)
 
-	diagnostics = capDiagnostics(slices.Clone(diagnostics), settings.MaxNumberOfProblems)
-
-	// Convert to protocol diagnostics, ranges in UTF-16 units (issue #307).
-	m := s.mapperFor(uri, content)
-	protocolDiags := make([]protocol.Diagnostic, 0, len(diagnostics))
-	for _, d := range diagnostics {
-		protocolDiags = append(protocolDiags, toProtocolDiagnostic(m, d))
-	}
-
+	protocolDiags := s.protocolDiagnostics(uri, content, diagnostics)
 	s.published[uri] = publishedSet{content: content, diagnostics: protocolDiags}
 	context.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{
 		URI:         uri,

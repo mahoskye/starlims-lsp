@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ssl.inlayHints.dispatcherParameters`** (default `true`, A18): `false`
   leaves out the names of `DoProc`'s and `ExecFunction`'s own two
   parameters, which are the same on every call.
+- **`ssl/workspaceDiagnostics`: the problems of files that are not open**
+  ([feature.workspace_diagnostics](catalog/features/workspace_diagnostics.md),
+  #423). A call from a closed file to a procedure that is gone had no
+  finding until the file was opened. A client asks for the closed files'
+  problems when it wants them, and gets what opening each would publish. The
+  answer comes in short parts, so other requests are not held up, and not
+  asking for the next part cancels. Nothing is checked unasked.
 - **`variable_never_set`, off by default**
   ([diag.variable_never_set](catalog/diagnostics/variable_never_set.md),
   #419): with `ssl.diagnostics.neverSetVariables` on, a variable that a

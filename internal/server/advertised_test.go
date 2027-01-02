@@ -35,7 +35,7 @@ var requestOfCapability = map[string][]string{
 
 // The server's own requests are not capabilities of the protocol; an
 // editor that knows the server sends them all the same.
-var ownRequests = []string{MethodSyntaxTree, MethodLexicalTokens, MethodCallGraph}
+var ownRequests = []string{MethodSyntaxTree, MethodLexicalTokens, MethodCallGraph, MethodWorkspaceDiagnostics}
 
 // Every request the server says it answers reaches a handler, asked the
 // way a client asks: by method name, through the dispatcher.

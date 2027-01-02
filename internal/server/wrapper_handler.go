@@ -80,7 +80,7 @@ func (w *WrapperHandler) handle(context *glsp.Context) (r any, validMethod bool,
 		// glsp drops `exit` outside the initialized state, which is where
 		// a correct client sends it: after `shutdown`.
 		return nil, true, true, w.server.handleExit(context)
-	case MethodTextDocumentInlayHint, MethodLexicalTokens, MethodSyntaxTree, MethodCallGraph:
+	case MethodTextDocumentInlayHint, MethodLexicalTokens, MethodSyntaxTree, MethodCallGraph, MethodWorkspaceDiagnostics:
 		// glsp answers this for the methods it knows.
 		if !w.inner.IsInitialized() {
 			return nil, true, true, errors.New("server not initialized")
@@ -141,6 +141,18 @@ func (w *WrapperHandler) handle(context *glsp.Context) (r any, validMethod bool,
 		}
 		result, err := w.server.handleCallGraph(&params)
 		return result, true, true, err
+	case MethodWorkspaceDiagnostics:
+		var params WorkspaceDiagnosticsParams
+		raw := bytes.TrimSpace(context.Params)
+		if len(raw) > 0 {
+			if raw[0] != '{' {
+				return nil, true, false, errors.New("ssl/workspaceDiagnostics params must be a JSON object")
+			}
+			if err = json.Unmarshal(raw, &params); err != nil {
+				return nil, true, false, err
+			}
+		}
+		return w.server.handleWorkspaceDiagnostics(&params), true, true, nil
 	}
 
 	// Delegate to standard handler for all other methods

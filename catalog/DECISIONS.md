@@ -173,7 +173,7 @@ server at the edges, which are where malformed code lives. The server
 answers them with custom requests:
 
 - **Names** are `ssl/<camelCase>` (`ssl/syntaxTree`, `ssl/callGraph`,
-  `ssl/lexicalTokens`), so they cannot collide with a future standard
+  `ssl/lexicalTokens`, `ssl/workspaceDiagnostics`), so they cannot collide with a future standard
   method.
 - **Discovery** is `capabilities.experimental.ssl.<name>`, whose value is
   the version of the result's shape. A change a client could misread

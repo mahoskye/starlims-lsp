@@ -33,6 +33,7 @@ dropped (entry retains the history).
 | [feature.signature_help](../catalog/features/signature_help.md) | Signature help | active |
 | [feature.snippets](../catalog/features/snippets.md) | Snippets | active |
 | [feature.syntax_tree](../catalog/features/syntax_tree.md) | Syntax tree (ssl/syntaxTree) | active |
+| [feature.workspace_diagnostics](../catalog/features/workspace_diagnostics.md) | Problems of closed files (ssl/workspaceDiagnostics) | active |
 | [feature.workspace_symbols](../catalog/features/workspace_symbols.md) | Workspace symbol search | active |
 
 ## Formatter behaviors

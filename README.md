@@ -43,7 +43,7 @@ For comprehensive documentation, see the [`docs/`](docs/) directory:
 - **Selection Range** for AST-aware expand/shrink selection through strings, tokens, statements, blocks, and procedures
 - **Code Snippets** for common SSL patterns
 - **Semantic tokens** that colour what a grammar cannot tell apart: procedures, parameters, `:PUBLIC` variables, built-ins, members and undeclared names. See [Semantic Tokens](docs/features/semantic-tokens.md)
-- **Custom requests** for clients that must not read SSL themselves: `ssl/syntaxTree` (a document's statement-level tree), `ssl/callGraph` (scripts, procedures and data sources joined by their calls, and classes by what creates them, calls their methods and inherits them) and `ssl/lexicalTokens` (where a document's comments, strings and keywords are). See [Custom Requests](docs/features/custom-requests.md)
+- **Custom requests** for clients that must not read SSL themselves: `ssl/syntaxTree` (a document's statement-level tree), `ssl/callGraph` (scripts, procedures and data sources joined by their calls, and classes by what creates them, calls their methods and inherits them), `ssl/lexicalTokens` (where a document's comments, strings and keywords are) and `ssl/workspaceDiagnostics` (the problems of the files that are not open). See [Custom Requests](docs/features/custom-requests.md)
 
 ## Installation
 

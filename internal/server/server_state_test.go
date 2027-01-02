@@ -472,7 +472,7 @@ func TestColonCompletion_AtLineStart(t *testing.T) {
 
 func TestLifecycle(t *testing.T) {
 	c := newTestClient(t)
-	for _, method := range []string{MethodTextDocumentInlayHint, MethodLexicalTokens, MethodSyntaxTree, MethodCallGraph} {
+	for _, method := range []string{MethodTextDocumentInlayHint, MethodLexicalTokens, MethodSyntaxTree, MethodCallGraph, MethodWorkspaceDiagnostics} {
 		if _, err := c.send(method, map[string]any{}); err == nil {
 			t.Errorf("%s was answered before initialize", method)
 		}
