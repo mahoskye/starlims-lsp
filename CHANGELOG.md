@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ssl.inlayHints.dispatcherParameters`** (default `true`, A18): `false`
   leaves out the names of `DoProc`'s and `ExecFunction`'s own two
   parameters, which are the same on every call.
+- **`ssl/lexicalTokens` says what a string stands in**
+  ([feature.lexical_tokens](catalog/features/lexical_tokens.md) A15, A16,
+  #420): a `string` token has a `context` with the call and the argument it
+  is in, or the assignment it is the value of, the operator that joins it
+  with the range of the whole expression, and whether an array is between.
 - **`undeclared_assignment`, off by default**
   ([diag.undeclared_assignment](catalog/diagnostics/undeclared_assignment.md),
   #417): with `ssl.diagnostics.undeclaredAssignments` on, a variable that is
