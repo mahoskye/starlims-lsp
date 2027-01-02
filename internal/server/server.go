@@ -57,6 +57,9 @@ type DiagnosticsSettings struct {
 	// --strict (issue #405).
 	UndeclaredVariables *bool `json:"undeclaredVariables"`
 	SQLParams           *bool `json:"sqlParams"`
+	// UndeclaredAssignments reports a variable that only an assignment
+	// makes (issue #417).
+	UndeclaredAssignments *bool `json:"undeclaredAssignments"`
 	// UnknownScripts reports dispatch targets no script of the workspace
 	// answers to (issue #404).
 	UnknownScripts *bool `json:"unknownScripts"`
@@ -860,6 +863,7 @@ func (to *Settings) apply(settings interface{}) {
 		applyOptional(&to.Diagnostics.CheckUnusedVars, diagnostics.UnusedVariables)
 		applyOptional(&to.Diagnostics.CheckUndeclaredVars, diagnostics.UndeclaredVariables)
 		applyOptional(&to.Diagnostics.CheckSQLParams, diagnostics.SQLParams)
+		applyOptional(&to.Diagnostics.CheckUndeclaredAssignments, diagnostics.UndeclaredAssignments)
 		applyOptional(&to.Diagnostics.CheckUnknownScripts, diagnostics.UnknownScripts)
 		applyOptional(&to.Diagnostics.IncludeInfoDiagnostics, diagnostics.InfoDiagnostics)
 		applyOptional(&to.Diagnostics.HungarianPrefixes, diagnostics.HungarianPrefixes)
