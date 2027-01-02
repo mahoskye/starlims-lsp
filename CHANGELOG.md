@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ssl.inlayHints.dispatcherParameters`** (default `true`, A18): `false`
   leaves out the names of `DoProc`'s and `ExecFunction`'s own two
   parameters, which are the same on every call.
+- **`variable_never_set`, off by default**
+  ([diag.variable_never_set](catalog/diagnostics/variable_never_set.md),
+  #419): with `ssl.diagnostics.neverSetVariables` on, a variable that a
+  procedure declares and reads, and that nothing gives a value, is reported
+  at its `:DECLARE`. It finds the assignment left behind when code was
+  moved, and a `=` written for `:=`.
 
 ### Fixed
 - **A SQL data source under such a banner is read as SQL**

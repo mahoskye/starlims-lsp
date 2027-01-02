@@ -142,6 +142,7 @@ const (
 	CodeGlobalAssignment            = "global_assignment"
 	CodeUndeclaredVariable          = "undeclared_variable"
 	CodeUnusedVariable              = "unused_variable"
+	CodeVariableNeverSet            = "variable_never_set"
 	CodeInvalidSqlParam             = "invalid_sql_param"
 	CodeNestedIif                   = "nested_iif"
 	CodeNegativeLogic               = "negative_logic"
