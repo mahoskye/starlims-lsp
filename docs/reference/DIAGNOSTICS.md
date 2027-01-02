@@ -161,6 +161,7 @@ per rule via `ssl.diagnostics.rules`; suppressible rules honor
 | `udobject_array_in_clause` | UDObject property expanded inside a SQL IN clause | warning | authoritative | active | [diag.udobject_array_in_clause](../../catalog/diagnostics/udobject_array_in_clause.md) |
 | `unclosed_block` | Block opened but never closed | error | tool | active | [diag.unclosed_block](../../catalog/diagnostics/unclosed_block.md) |
 | `unclosed_delimiter` | Opening delimiter never closed | error | tool | active | [diag.unclosed_delimiter](../../catalog/diagnostics/unclosed_delimiter.md) |
+| `undeclared_assignment` | Assignment to a variable the file declares nowhere | warning | tool | active | [diag.undeclared_assignment](../../catalog/diagnostics/undeclared_assignment.md) |
 | `undeclared_variable` | Use of an undeclared variable | warning | tool | active | [diag.undeclared_variable](../../catalog/diagnostics/undeclared_variable.md) |
 | `unexpected_token` | Unexpected token in a statement | error | tool | active | [diag.unexpected_token](../../catalog/diagnostics/unexpected_token.md) |
 | `unicode_literal_prefix` | N'...' Unicode literal prefix in embedded SQL | info | style_only | active | [diag.unicode_literal_prefix](../../catalog/diagnostics/unicode_literal_prefix.md) |

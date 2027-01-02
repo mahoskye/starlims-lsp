@@ -140,6 +140,7 @@ const (
 	CodeNilMethodCall               = "nil_method_call"
 	CodeGlobalAssignment            = "global_assignment"
 	CodeUndeclaredVariable          = "undeclared_variable"
+	CodeUndeclaredAssignment        = "undeclared_assignment"
 	CodeUnusedVariable              = "unused_variable"
 	CodeInvalidSqlParam             = "invalid_sql_param"
 	CodeNestedIif                   = "nested_iif"

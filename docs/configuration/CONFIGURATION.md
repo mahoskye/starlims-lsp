@@ -118,6 +118,7 @@ interface DiagnosticOptions {
   hungarianTypes: boolean;
   unusedVariables: boolean;
   undeclaredVariables: boolean;
+  undeclaredAssignments: boolean;
   sqlParams: boolean;
   unknownScripts: boolean;
   infoDiagnostics: boolean;
@@ -947,6 +948,26 @@ in a part of one, every call into the rest would be reported.
 { "ssl.diagnostics.unknownScripts": true }
 ```
 
+### 5.18 ssl.diagnostics.undeclaredAssignments
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **File** | `internal/providers/diagnostics.go` (`CheckUndeclaredAssignments`) |
+
+When enabled, reports a variable that is given a value with `:=` and that
+the script declares nowhere (warning, code `undeclared_assignment`), once
+for each name. Names in [`ssl.diagnostics.globals`](#54-ssldiagnosticsglobals)
+and names an `:INCLUDE` declares count as declared. It finds a forgotten
+`:DECLARE` and a name misspelt on the left of `:=`. Off by default: code
+that declares nothing gets a finding for every variable. No CLI profile
+enables it.
+
+```json
+{ "ssl.diagnostics.undeclaredAssignments": true }
+```
+
 ---
 
 ## 6. Inlay Hint Options
@@ -1246,8 +1267,9 @@ Mapping as of extension 1.29.0:
 
 Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
-`ssl.format.blankLinesBetweenSections` (`true`) and
-`ssl.format.sql.detectSQLStrings` (`false`).
+`ssl.format.blankLinesBetweenSections` (`true`),
+`ssl.format.sql.detectSQLStrings` (`false`) and
+`ssl.diagnostics.undeclaredAssignments` (`false`).
 
 Extension-only settings, never sent to the server:
 `ssl.format.formatOnSave`, `ssl.editor.autoInsertBlockClosers`,
@@ -1327,6 +1349,7 @@ and `starlims-lsp --format --help`.
 | `ssl.diagnostics.hungarianTypes` | `false` |
 | `ssl.diagnostics.unusedVariables` | `false` |
 | `ssl.diagnostics.undeclaredVariables` | `false` |
+| `ssl.diagnostics.undeclaredAssignments` | `false` |
 | `ssl.diagnostics.sqlParams` | `false` |
 | `ssl.diagnostics.unknownScripts` | `false` |
 | `ssl.diagnostics.infoDiagnostics` | `false` |
