@@ -770,8 +770,12 @@ func TestPass2ServerHardening_InlineCodeCallGraphParamsBareCRAndMultiBOM(t *test
 			t.Fatalf("closed one-line :BEGININLINECODE leaked into workspace/symbol: %+v", sym)
 		}
 	}
-	// Check closed AND open included file for false duplicate_procedure in UseOneLine
+	// Check closed AND open included file for false duplicate_procedure in
+	// UseOneLine, each on a server of its own: openDocument skips didOpen, so
+	// on one server the second answer is the first one's, from the cache.
 	for _, openInc := range []bool{false, true} {
+		sInl := NewSSLServer()
+		sInl.workspaceIndex = wiInl
 		if openInc {
 			openDocument(sInl, incURI, incSrc)
 		}
