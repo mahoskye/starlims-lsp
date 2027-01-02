@@ -119,6 +119,7 @@ interface DiagnosticOptions {
   unusedVariables: boolean;
   undeclaredVariables: boolean;
   undeclaredAssignments: boolean;
+  neverSetVariables: boolean;
   sqlParams: boolean;
   unknownScripts: boolean;
   infoDiagnostics: boolean;
@@ -971,6 +972,24 @@ enables it.
 { "ssl.diagnostics.undeclaredAssignments": true }
 ```
 
+### 5.19 ssl.diagnostics.neverSetVariables
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `false` |
+| **File** | `internal/providers/variable_never_set.go` |
+
+When enabled, reports a variable that a procedure declares and reads and
+that nothing gives a value (warning, code `variable_never_set`). It finds
+the assignment left behind when code was moved, and a `=` written for `:=`.
+Off by default: a declared variable starts as an empty string, and some code
+reads one for that. No CLI profile enables it.
+
+```json
+{ "ssl.diagnostics.neverSetVariables": true }
+```
+
 ---
 
 ## 6. Inlay Hint Options
@@ -1296,8 +1315,9 @@ Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
 `ssl.format.blankLinesBetweenSections` (`true`),
 `ssl.format.sql.detectSQLStrings` (`false`),
-`ssl.inlayHints.dispatcherParameters` (`true`) and
-`ssl.diagnostics.undeclaredAssignments` (`false`).
+`ssl.inlayHints.dispatcherParameters` (`true`),
+`ssl.diagnostics.undeclaredAssignments` (`false`) and
+`ssl.diagnostics.neverSetVariables` (`false`).
 
 Extension-only settings, never sent to the server:
 `ssl.format.formatOnSave`, `ssl.editor.autoInsertBlockClosers`,
@@ -1378,6 +1398,7 @@ and `starlims-lsp --format --help`.
 | `ssl.diagnostics.unusedVariables` | `false` |
 | `ssl.diagnostics.undeclaredVariables` | `false` |
 | `ssl.diagnostics.undeclaredAssignments` | `false` |
+| `ssl.diagnostics.neverSetVariables` | `false` |
 | `ssl.diagnostics.sqlParams` | `false` |
 | `ssl.diagnostics.unknownScripts` | `false` |
 | `ssl.diagnostics.infoDiagnostics` | `false` |

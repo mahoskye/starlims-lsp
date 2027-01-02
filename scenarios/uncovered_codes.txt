@@ -6,3 +6,4 @@ internal_error
 undeclared_assignment
 unknown_procedure
 unknown_script
+variable_never_set

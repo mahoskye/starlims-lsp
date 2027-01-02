@@ -58,6 +58,7 @@ Checks with inherent false-positive exposure are off by default
 | `unused_variable` | Hint | `ssl.diagnostics.unusedVariables`; `--validate --strict` |
 | `undeclared_variable` | Warning | `ssl.diagnostics.undeclaredVariables`; `--validate --strict` |
 | `undeclared_assignment` | Warning | `ssl.diagnostics.undeclaredAssignments` |
+| `variable_never_set` | Warning | `ssl.diagnostics.neverSetVariables` |
 | `invalid_sql_param` | Warning | `ssl.diagnostics.sqlParams`; `--validate --strict` |
 | `unknown_script` | Warning | `ssl.diagnostics.unknownScripts` (needs a workspace) |
 | The entire info tier | Info | `ssl.diagnostics.infoDiagnostics`; `--validate --info` |
