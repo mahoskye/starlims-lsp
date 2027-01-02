@@ -19,8 +19,9 @@ import (
 // level, through includes each of which names that one file only, nearest
 // first. It is certainIncluders read from the other end. A class file is
 // left out, with what it includes: its procedures are methods, which no
-// DoProc runs.
-func (s *SSLServer) certainIncludes(uri string) []string {
+// DoProc runs. With exact, an include leads only to a script it names as
+// written (resolveDispatch).
+func (s *SSLServer) certainIncludes(uri string, exact bool) []string {
 	if s.workspaceIndex == nil {
 		return nil
 	}
@@ -34,7 +35,7 @@ func (s *SSLServer) certainIncludes(uri string) []string {
 		var single []string
 		unsure := map[string]bool{}
 		for _, target := range f.includes {
-			res := s.workspaceIndex.ResolveIncludeTarget(target)
+			res := s.workspaceIndex.resolveInclude(target, exact)
 			for _, r := range res {
 				if len(res) == 1 {
 					single = append(single, r.URI)
@@ -62,7 +63,7 @@ func (n *classNav) includedProcedure(uri, name string) []*classSymbol {
 		return nil
 	}
 	var out []*classSymbol
-	for _, u := range n.s.certainIncludes(uri) {
+	for _, u := range n.s.certainIncludes(uri, false) {
 		if f := n.file(u); f != nil {
 			if p := f.proc(name); p != nil {
 				out = append(out, &classSymbol{kind: symbolMethod, uri: u, name: p.Name, class: u})
@@ -108,7 +109,7 @@ func callsIncluded(callers map[string]bool, uri, raw string, isDoProc bool, proc
 func (g *callGraph) graphIncluded(f graphFile, name string) []string {
 	uris, ok := g.includes[f.uri]
 	if !ok {
-		uris = g.s.certainIncludes(f.uri)
+		uris = g.s.certainIncludes(f.uri, true)
 		if g.includes == nil {
 			g.includes = map[string][]string{}
 		}

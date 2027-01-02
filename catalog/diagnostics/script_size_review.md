@@ -18,6 +18,8 @@ spec_options:
   max_script_procedures: 2
 tests:
   - internal/providers/size_review_test.go
+  - internal/server/size_review_test.go
+  - cmd/starlims-lsp/validate_test.go
 history:
   - date: 2026-10-14
     ref: "issue #344"
@@ -36,6 +38,14 @@ history:
       script. The old message put regions first. Thresholds and severity
       are unchanged. The size limit in bytes is
       diag.script_size_ceiling.
+  - date: 2027-01-01
+    ref: "issue #425"
+    note: >-
+      The procedure count no longer applies to a script of unit tests, by
+      the style guide's new exemption (ssl-style-guide#154,
+      procedure_count_exempt). Such a script has one procedure for each
+      case, so the count grows with what is tested. Without a procedure
+      threshold the message names the code lines alone.
 issues: []
 ---
 
@@ -49,6 +59,14 @@ procedures are the file's `:PROCEDURE` statements. The message gives both
 counts and both thresholds and suggests moving each responsibility that
 stands alone into its own script.
 
+The procedure count does not apply to a script of unit tests: a file whose
+name without its extension ends in `Tests` (`LevelsTests.ssl`), which is the
+style guide's `<UnitName>Tests`. The name counts as written, so
+`Contests.ssl` is not one, nor is a file of the bare name `Tests.ssl`. The
+code-line trigger still applies, and so does `script_size_ceiling`. Input
+from stdin has no name and gets both triggers. When the count does not
+apply, the message names the code lines alone.
+
 Info tier, like `procedure_length_review`. Class files (a file with a
 `:CLASS` statement) and data-source files are not measured; the style
 guide scopes the rule to server scripts. Setting a threshold to `0`
@@ -58,6 +76,7 @@ code lines and 2 procedures.
 It must NOT flag:
 
 - a script at or under both thresholds;
+- a script of unit tests for its procedures, however many;
 - a class file, however large.
 
 ## Examples

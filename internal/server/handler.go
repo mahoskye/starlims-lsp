@@ -1834,7 +1834,7 @@ func (s *SSLServer) handleInlayHint(context *glsp.Context, params *InlayHintPara
 	// Get inlay hints from provider
 	hints := providers.GetInlayHints(
 		tokens,
-		procedures,
+		providers.HintTargets{Procedures: procedures, Elsewhere: s.hintTarget(uri)},
 		startLine,
 		endLine,
 		s.settingsFor(uri).InlayHints,

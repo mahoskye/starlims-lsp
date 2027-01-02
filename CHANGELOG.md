@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **New error `datasource_sql_unclosed_comment`**
+  ([diag.datasource_sql_unclosed_comment](catalog/diagnostics/datasource_sql_unclosed_comment.md),
+  #421): a SQL data source with no header line whose banner is closed with
+  `;`, as in SSL, sends the database a comment that never ends. One that
+  validated clean can fail validation now: close the banner with `*/`. No
+  data source of the production corpus gets it.
+
 ### Added
+- **Inlay hints name the parameters of a procedure in another script**
+  ([feature.inlay_hints](catalog/features/inlay_hints.md) A17, A19, #422):
+  `ExecFunction("Wells.Level.Depth", {"W-01", Today()})` shows `sWell:` and
+  `dDay:` before the values, as `DoProc` of a procedure in the same script
+  did. The target has to name one procedure or script of the workspace, as
+  written. The editor is asked to fetch the hints again when those
+  parameters change.
+- **`ssl.inlayHints.dispatcherParameters`** (default `true`, A18): `false`
+  leaves out the names of `DoProc`'s and `ExecFunction`'s own two
+  parameters, which are the same on every call.
 - **`undeclared_assignment`, off by default**
   ([diag.undeclared_assignment](catalog/diagnostics/undeclared_assignment.md),
   #417): with `ssl.diagnostics.undeclaredAssignments` on, a variable that is
@@ -15,7 +33,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its first assignment. It finds a forgotten `:DECLARE`, and a name misspelt
   on the left of `:=`. `--strict` does not turn it on.
 
+### Fixed
+- **A SQL data source under such a banner is read as SQL**
+  ([feature.diagnostics_pipeline](catalog/features/diagnostics_pipeline.md)
+  A31, #421). It was checked as SSL, with findings on every `table.column`
+  and none that named the cause; the banner is the one finding now.
+- **The call graph no longer draws calls that do not exist**
+  ([feature.call_graph](catalog/features/call_graph.md) A27, #418). A
+  target whose category or script is not in the workspace was `resolved`
+  through its last name alone: `ExecFunction("Wells.DayCount.DryDays")`,
+  with no script `DayCount`, led to a `DryDays` in another script, and
+  `CreateUdObject("Ice.Gauge")` to every class `Gauge`. Each is now one
+  edge to an `unresolved` node. In plain folders `Snow.Gauge` leads to
+  `Snow/Gauge.ssl` alone. `RunDS`, `:INCLUDE` and `:INHERIT` targets
+  follow the same rule. Go to definition still offers the like-named
+  target.
+
 ### Changed
+- **`script_size_review` leaves the procedures of unit tests uncounted**
+  (#425, [diag.script_size_review](catalog/diagnostics/script_size_review.md)):
+  a script named `<UnitName>Tests` has one procedure for each case, and the
+  style guide exempts it from the count of 12. The 400-line trigger and
+  `script_size_ceiling` still apply to it. Where the count does not apply,
+  or `maxScriptProcedures` is 0, the message names the code lines alone.
 - **CONFIGURATION.md matches the VS Code extension 1.29.0**: §10.2 maps
   `ssl.diagnostics.undeclaredVariables`, `sqlParams` and `unknownScripts`,
   which the extension contributes since 1.29.0, no longer lists them as not

@@ -31,6 +31,7 @@ datasource_repeated_parameters
 datasource_sql_colon_placeholder
 datasource_sql_question_placeholder
 datasource_sql_semicolon
+datasource_sql_unclosed_comment
 declare_initializer
 default_after_parameters
 default_on_declare_line

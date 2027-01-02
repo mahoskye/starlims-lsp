@@ -136,6 +136,7 @@ interface DiagnosticOptions {
 interface InlayHintOptions {
   enabled: boolean;
   minParameterCount: number;
+  dispatcherParameters: boolean;
 }
 ```
 
@@ -868,7 +869,9 @@ sources are not measured. For the size limit in bytes, see
 
 Review trigger for the number of local procedures in a server script; the
 other half of `script_size_review` (see `maxScriptCodeLines`). Set to `0`
-to disable the procedure-count trigger.
+to disable the procedure-count trigger. It does not apply to a script of
+unit tests, a file named `<UnitName>Tests`, which has one procedure for each
+case.
 
 ```json
 { "ssl.diagnostics.maxScriptProcedures": 12 }
@@ -1005,7 +1008,7 @@ such as `DoProc` and `ExecFunction`.
 Minimum number of parameters required before the server emits inlay hints for a
 call site.
 
-When either inlay hint setting changes, the server sends
+When an inlay hint setting changes, the server sends
 `workspace/inlayHint/refresh` so the editor fetches the hints it shows again.
 It is sent only to a client that announced
 `workspace.inlayHint.refreshSupport`; another client shows the new hints at
@@ -1016,6 +1019,30 @@ its next request.
   "ssl": {
     "inlayHints": {
       "minParameterCount": 2
+    }
+  }
+}
+```
+
+### 6.3 ssl.inlayHints.dispatcherParameters
+
+| Property | Value |
+|----------|-------|
+| **Type** | `boolean` |
+| **Default** | `true` |
+| **File** | `internal/server/server.go` |
+
+Shows the names of the two parameters `DoProc` (`sProcedureName:`,
+`aArguments:`) and `ExecFunction` (`sName:`, `aParameters:`) have
+themselves. They are the same on every such call. With `false` only the
+names of the called procedure's own parameters are shown, before the values
+in the array.
+
+```json
+{
+  "ssl": {
+    "inlayHints": {
+      "dispatcherParameters": false
     }
   }
 }
@@ -1268,7 +1295,8 @@ Mapping as of extension 1.29.0:
 Not settable from VS Code (server defaults always apply):
 `ssl.format.blankLineBetweenBlocks` (`true`),
 `ssl.format.blankLinesBetweenSections` (`true`),
-`ssl.format.sql.detectSQLStrings` (`false`) and
+`ssl.format.sql.detectSQLStrings` (`false`),
+`ssl.inlayHints.dispatcherParameters` (`true`) and
 `ssl.diagnostics.undeclaredAssignments` (`false`).
 
 Extension-only settings, never sent to the server:
@@ -1364,6 +1392,7 @@ and `starlims-lsp --format --help`.
 | `ssl.diagnostics.endpointPatterns` | `[]` |
 | `ssl.inlayHints.enabled` | `true` |
 | `ssl.inlayHints.minParameterCount` | `2` |
+| `ssl.inlayHints.dispatcherParameters` | `true` |
 | `ssl.intellisense.signatureHelp.autoTrigger` | `false` |
 
 ## Appendix B: Option Types

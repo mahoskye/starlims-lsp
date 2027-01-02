@@ -446,14 +446,14 @@ func (g *callGraph) addClassSites(f graphFile) {
 	}
 }
 
-// classes returns the file ids of the class files a class target names
-// (feature.cross_file_resolution).
+// classes returns the file ids of the class files a class target names as
+// written: one of the name in another category is not it (A27).
 func (g *callGraph) classes(target string) []string {
 	if g.s.workspaceIndex == nil {
 		return nil
 	}
 	var ids []string
-	for _, r := range g.s.workspaceIndex.ResolveClassTarget(target) {
+	for _, r := range g.s.workspaceIndex.resolveClass(target, true) {
 		if _, ok := g.files[r.URI]; ok && !slices.Contains(ids, r.URI) {
 			ids = append(ids, r.URI)
 		}
@@ -542,8 +542,9 @@ func edgeKind(site providers.CallSite) string {
 // resolve returns the node ids a call site resolves to: a 1-part DoProc
 // target is a procedure of the same file, or of a script it includes (a
 // 1-part ExecFunction name is a script's, which the server cannot place),
-// anything else goes through the workspace index
-// (feature.cross_file_resolution).
+// anything else goes through the workspace index, which here answers only
+// with what the target names as written: an edge to a file found by its last
+// name alone is a call that does not exist (A27).
 func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	if site.Kind == providers.CallDispatch && !strings.Contains(site.Raw, ".") {
 		if !site.IsDoProc {
@@ -570,11 +571,11 @@ func (g *callGraph) resolve(f graphFile, site providers.CallSite) []string {
 	var resolutions []IndexResolution
 	switch site.Kind {
 	case providers.CallDispatch:
-		resolutions = wi.ResolveDispatchTarget(site.Raw)
+		resolutions = wi.resolveDispatch(site.Raw, true)
 	case providers.CallDataSource:
-		resolutions = wi.ResolveDataSourceTarget(site.Raw)
+		resolutions = wi.resolveDataSource(site.Raw, true)
 	case providers.CallInclude:
-		resolutions = wi.ResolveIncludeTarget(site.Raw)
+		resolutions = wi.resolveInclude(site.Raw, true)
 	}
 	// The index read each file from disk. A procedure an open buffer no
 	// longer has is dropped here, as it is for definition, so the call is

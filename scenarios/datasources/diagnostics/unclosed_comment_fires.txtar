@@ -1,0 +1,19 @@
+datasource_sql_unclosed_comment: a banner closed with `;`, with no header
+line below it, is never closed to the database. The file is read as SQL:
+the banner is the one finding, and no SSL rule speaks of the qualified
+column names (feature.diagnostics_pipeline A31, issue #421). Formatting
+leaves the SQL as it is.
+-- input.ds --
+/* Readings;
+SELECT R.WELL, R.DEPTH
+FROM READINGS R
+WHERE R.DEPTH > 10
+-- format --
+/* Readings;
+SELECT R.WELL, R.DEPTH
+FROM READINGS R
+WHERE R.DEPTH > 10
+-- diagnostics --
+1:1-1:13 error datasource_sql_unclosed_comment: Comment in a SQL data source is not closed - ';' does not end a SQL comment, so the SQL below it is part of the comment and the query fails. End it with '*/' in place of the ';'
+-- diagnostics [--strict --info] --
+1:1-1:13 error datasource_sql_unclosed_comment: Comment in a SQL data source is not closed - ';' does not end a SQL comment, so the SQL below it is part of the comment and the query fails. End it with '*/' in place of the ';'

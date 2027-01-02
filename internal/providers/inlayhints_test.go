@@ -14,7 +14,7 @@ func TestGetInlayHints_BuiltinFunction(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// SubStr has 3 parameters: sSource, nStartPos, nLength (reference names)
 	if len(hints) != 3 {
@@ -41,7 +41,7 @@ func TestGetInlayHints_SingleParameter_BelowThreshold(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions() // MinParameterCount = 2
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	if len(hints) != 0 {
 		t.Errorf("Expected 0 hints for single param function, got %d", len(hints))
@@ -58,7 +58,7 @@ func TestGetInlayHints_SingleParameter_ThresholdOne(t *testing.T) {
 		MinParameterCount: 1,
 	}
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	if len(hints) != 1 {
 		t.Errorf("Expected 1 hint with threshold=1, got %d", len(hints))
@@ -78,7 +78,7 @@ func TestGetInlayHints_Disabled(t *testing.T) {
 		MinParameterCount: 2,
 	}
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	if len(hints) != 0 {
 		t.Errorf("Expected 0 hints when disabled, got %d", len(hints))
@@ -94,7 +94,7 @@ z := Substr("c", 5, 6);`
 	opts := DefaultInlayHintOptions()
 
 	// Only request hints for line 2
-	hints := GetInlayHints(tokens, nil, 2, 2, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 2, 2, opts)
 
 	// Should only get 3 hints for the second line
 	if len(hints) != 3 {
@@ -116,7 +116,7 @@ func TestGetInlayHints_DoProc(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// DoProc's published parameters: sProcedureName, aArguments
 	if len(hints) != 2 {
@@ -142,7 +142,7 @@ func TestGetInlayHints_DoProcArrayParamHints(t *testing.T) {
 	}
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, procs, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{Procedures: procs}, 1, 1, opts)
 
 	// Outer DoProc hints (sProcedureName, aArguments) plus the two inner
 	// array-element hints (nQty, nPrice).
@@ -172,7 +172,7 @@ func TestGetInlayHints_DoProcDynamicTargetNoArrayHints(t *testing.T) {
 		{Name: "Calc", Parameters: []string{"nQty", "nPrice"}, StartLine: 10, EndLine: 15},
 	}
 
-	hints := GetInlayHints(tokens, procs, 1, 1, DefaultInlayHintOptions())
+	hints := GetInlayHints(tokens, HintTargets{Procedures: procs}, 1, 1, DefaultInlayHintOptions())
 
 	for _, h := range hints {
 		if h.Label == "nQty" || h.Label == "nPrice" {
@@ -187,7 +187,7 @@ func TestGetInlayHints_ExecFunction(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// ExecFunction's published parameters: sName, aParameters
 	if len(hints) != 2 {
@@ -205,7 +205,7 @@ func TestGetInlayHints_NestedCalls(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// Upper has 1 param (below threshold), Substr has 3
 	// Should only get hints for Substr
@@ -228,7 +228,7 @@ func TestGetInlayHints_UnknownFunction(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	if len(hints) != 0 {
 		t.Errorf("Expected 0 hints for unknown function, got %d", len(hints))
@@ -239,7 +239,7 @@ func TestGetInlayHints_EmptyTokens(t *testing.T) {
 	var tokens []lexer.Token
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 10, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 10, opts)
 
 	if hints != nil {
 		t.Errorf("Expected nil for empty tokens, got %v", hints)
@@ -251,7 +251,7 @@ func TestGetInlayHints_HintPositions(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	if len(hints) != 3 {
 		t.Errorf("Expected 3 hints, got %d", len(hints))
@@ -279,7 +279,7 @@ func TestGetInlayHints_HintKind(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	for i, h := range hints {
 		if h.Kind != InlayHintKindParameter {
@@ -295,7 +295,7 @@ func TestGetInlayHints_TwoParameterFunction(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// Left has 2 parameters, should show hints
 	if len(hints) != 2 {
@@ -308,7 +308,7 @@ func TestGetInlayHints_MultipleCallsSameLine(t *testing.T) {
 	tokens := lexer.NewLexer(code).Tokenize()
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, nil, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 	// Both Left and Right have 2 parameters
 	if len(hints) != 4 {
@@ -413,13 +413,13 @@ func TestGetInlayHints_InsideStringOrComment_NoHints(t *testing.T) {
 
 	inString := `s := "Substr(a, 1, 2)";`
 	tokens := lexer.NewLexer(inString).Tokenize()
-	if hints := GetInlayHints(tokens, nil, 1, 1, opts); len(hints) != 0 {
+	if hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts); len(hints) != 0 {
 		t.Errorf("expected 0 hints for call inside string literal, got %d", len(hints))
 	}
 
 	inComment := `/* Substr(a, 1, 2) ;`
 	tokens = lexer.NewLexer(inComment).Tokenize()
-	if hints := GetInlayHints(tokens, nil, 1, 1, opts); len(hints) != 0 {
+	if hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts); len(hints) != 0 {
 		t.Errorf("expected 0 hints for call inside comment, got %d", len(hints))
 	}
 }
@@ -450,7 +450,7 @@ func TestGetInlayHints_WithProcedures(t *testing.T) {
 	}
 	opts := DefaultInlayHintOptions()
 
-	hints := GetInlayHints(tokens, procedures, 1, 1, opts)
+	hints := GetInlayHints(tokens, HintTargets{Procedures: procedures}, 1, 1, opts)
 
 	// Should at least get DoProc hints
 	if len(hints) < 2 {
@@ -471,7 +471,7 @@ func TestGetInlayHints_CaseInsensitiveDoProc(t *testing.T) {
 
 	for _, code := range testCases {
 		tokens := lexer.NewLexer(code).Tokenize()
-		hints := GetInlayHints(tokens, nil, 1, 1, opts)
+		hints := GetInlayHints(tokens, HintTargets{}, 1, 1, opts)
 
 		if len(hints) != 2 {
 			t.Errorf("Expected 2 hints for '%s', got %d", code, len(hints))
@@ -485,11 +485,11 @@ func TestGetInlayHints_CaseInsensitiveDoProc(t *testing.T) {
 // property-definition form or the class-name form, so it gets no hint.
 func TestGetInlayHints_CallFormsHintOnlyWhenUnambiguous(t *testing.T) {
 	// [spec feature.inlay_hints/A9]
-	two := GetInlayHints(lexer.NewLexer(`o := CreateUdObject("Cat.Cls", {1});`).Tokenize(), nil, 1, 1, DefaultInlayHintOptions())
+	two := GetInlayHints(lexer.NewLexer(`o := CreateUdObject("Cat.Cls", {1});`).Tokenize(), HintTargets{}, 1, 1, DefaultInlayHintOptions())
 	if len(two) != 2 || two[0].Label != "sClassName" || two[1].Label != "aArgs" {
 		t.Errorf("expected sClassName/aArgs hints for the two-argument form, got %+v", two)
 	}
-	one := GetInlayHints(lexer.NewLexer(`o := CreateUdObject(vDefs);`).Tokenize(), nil, 1, 1, InlayHintOptions{Enabled: true, MinParameterCount: 1})
+	one := GetInlayHints(lexer.NewLexer(`o := CreateUdObject(vDefs);`).Tokenize(), HintTargets{}, 1, 1, InlayHintOptions{Enabled: true, MinParameterCount: 1})
 	if len(one) != 0 {
 		t.Errorf("a one-argument CreateUdObject call is ambiguous and must not be hinted, got %+v", one)
 	}
@@ -501,7 +501,7 @@ func TestGetInlayHints_CallFormsHintOnlyWhenUnambiguous(t *testing.T) {
 func TestGetInlayHints_MemberCallsGetNoBuiltinHints(t *testing.T) {
 	text := "sOut := sName:Replace(\"a\", \"b\");\nx := Me:Left(\"abc\", 2);\ny := Left(\"abc\", 2);"
 	tokens := lexer.NewLexer(text).Tokenize()
-	hints := GetInlayHints(tokens, nil, 1, 3, DefaultInlayHintOptions())
+	hints := GetInlayHints(tokens, HintTargets{}, 1, 3, DefaultInlayHintOptions())
 	for _, h := range hints {
 		if h.Line != 3 {
 			t.Errorf("member calls must get no hints, got %q on line %d", h.Label, h.Line)
