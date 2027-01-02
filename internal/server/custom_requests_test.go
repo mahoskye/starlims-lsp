@@ -88,6 +88,25 @@ func TestSyntaxTreeRequest(t *testing.T) {
 	}
 }
 
+func TestLexicalTokensRequest_StringContext(t *testing.T) {
+	// [spec feature.lexical_tokens/A15]
+	s := newTestServerWithDocument("sG := \"😀\"; SQLExecute({\"😀\" + sW});\n")
+	var got LexicalTokensResult
+	callCustom(t, s, MethodLexicalTokens, LexicalTokensParams{TextDocument: TextDocumentIdentifier{URI: testURI}}, &got)
+	raw, err := json.Marshal(got.Tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"kind":"string","range":{"start":{"line":0,"character":6},"end":{"line":0,"character":10}},` +
+		`"context":{"in":"assignment","assignment":{"target":"sG","operator":":="}}},` +
+		`{"kind":"string","range":{"start":{"line":0,"character":24},"end":{"line":0,"character":28}},` +
+		`"context":{"in":"argument","call":{"name":"SQLExecute","argument":1},"operator":"+",` +
+		`"expression":{"start":{"line":0,"character":24},"end":{"line":0,"character":33}},"array":true}}]`
+	if string(raw) != want {
+		t.Errorf(" got %s\nwant %s", raw, want)
+	}
+}
+
 func TestLexicalTokensRequest(t *testing.T) {
 	// [spec feature.lexical_tokens/A1]
 	s := newTestServerWithDocument(":PROCEDURE Greet;\n\tsMsg := \"😀\"; /* hi;\n:ENDPROC;\n")

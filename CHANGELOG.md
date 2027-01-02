@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   procedure declares and reads, and that nothing gives a value, is reported
   at its `:DECLARE`. It finds the assignment left behind when code was
   moved, and a `=` written for `:=`.
+- **`ssl/lexicalTokens` says what a string stands in**
+  ([feature.lexical_tokens](catalog/features/lexical_tokens.md) A15, A16,
+  #420): a `string` token has a `context` with the call and the argument it
+  is in, or the assignment it is the value of, the operator that joins it
+  with the range of the whole expression, and whether an array is between.
 - **`undeclared_assignment`, off by default**
   ([diag.undeclared_assignment](catalog/diagnostics/undeclared_assignment.md),
   #417): with `ssl.diagnostics.undeclaredAssignments` on, a variable that is
