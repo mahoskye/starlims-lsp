@@ -65,8 +65,11 @@ type DiagnosticOptions struct {
 	// declares nothing gets one finding for every variable.
 	CheckUndeclaredAssignments bool
 	CheckUnusedVars            bool
-	CheckSQLParams             bool
-	CheckHungarianNotation     bool
+	// CheckVariablesNeverSet gates diag.variable_never_set; it is not in
+	// --strict.
+	CheckVariablesNeverSet bool
+	CheckSQLParams         bool
+	CheckHungarianNotation bool
 	// CheckHungarianTypes gates diag.hungarian_type_mismatch, separately
 	// from CheckHungarianNotation (issue #184 follow-up). The two rules
 	// are independent findings that happened to share one switch: the
@@ -258,6 +261,7 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 		opts.CheckUndeclaredVars = false
 		opts.CheckUndeclaredAssignments = false
 		opts.CheckUnusedVars = false
+		opts.CheckVariablesNeverSet = false
 		opts.CheckSQLParams = false
 
 		// A data-source file is SQL by default and only stays in SSL mode
@@ -586,6 +590,11 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 	// Check for unused variable declarations (opt-in)
 	if opts.CheckUnusedVars {
 		diagnostics = append(diagnostics, checkUnusedVariables(tokens, ast, p)...)
+	}
+
+	// Check for variables that are read and never given a value (opt-in)
+	if opts.CheckVariablesNeverSet {
+		diagnostics = append(diagnostics, checkVariablesNeverSet(tokens, ast, p)...)
 	}
 
 	// Check for SQL parameter validation (opt-in)
