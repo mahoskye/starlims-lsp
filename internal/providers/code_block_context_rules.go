@@ -20,6 +20,7 @@ var codeBlockContextCodes = map[string]bool{
 	CodeInvalidNativeMember:        true,
 	CodeGlobalAssignment:           true,
 	CodeUndeclaredVariable:         true,
+	CodeUndeclaredAssignment:       true,
 	CodeInvalidSqlParam:            true,
 	CodeHungarianTypeMismatch:      true,
 }
@@ -148,6 +149,9 @@ func checkCodeBlockBodiesInContext(tokens []lexer.Token, opts DiagnosticOptions)
 	}
 	if opts.CheckUndeclaredVars && (opts.IncludesResolved || len(ExtractIncludeTargets(tokens)) == 0) {
 		found = append(found, checkUndeclaredVariables(lifted, p, opts.GlobalVariables, opts.IncludeDeclaredVariables, opts.IsEndpointFile)...)
+	}
+	if opts.CheckUndeclaredAssignments && (opts.IncludesResolved || len(ExtractIncludeTargets(tokens)) == 0) {
+		found = append(found, checkUndeclaredAssignments(lifted, p, opts.GlobalVariables, opts.IncludeDeclaredVariables, opts.IsEndpointFile)...)
 	}
 	if opts.CheckSQLParams {
 		found = append(found, checkSQLParameterValidation(lifted, ast, p, opts.GlobalVariables, opts.IncludeDeclaredVariables)...)
