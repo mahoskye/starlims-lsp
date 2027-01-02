@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.3] - 2027-01-02
+
 ### Added
 - **`--validate --assignments`** ([feature.cli_contract](catalog/features/cli_contract.md))
   turns on two checks that only an editor could: `undeclared_assignment`, a
@@ -5549,7 +5551,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.2...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.3...HEAD
+[0.40.3]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.2...v0.40.3
 [0.40.2]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.1...v0.40.2
 [0.40.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.0...v0.40.1
 [0.40.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.39.0...v0.40.0
