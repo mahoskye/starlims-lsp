@@ -309,15 +309,18 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 			} else {
 				// Whole-document SQL body (or a comment-only stub): no SSL
 				// diagnostics, only the SQL-body checks. With no header, no
-				// @name placeholders are declared.
-				directives, ends := bodyDirectives(text, 0)
+				// @name placeholders are declared. The SQL under a banner
+				// closed with `;` is read as if the banner were closed:
+				// what is wrong there stays wrong once it is.
+				sql := withoutUnclosedBanner(text)
+				directives, ends := bodyDirectives(sql, 0)
 				return applyInfoGate(applyRuleOverrides(concatDiagnostics(
-					slices.DeleteFunc(checkDataSourceSQLSemicolons(text, 0), func(d Diagnostic) bool { return ends[d.Range.Start] }),
+					slices.DeleteFunc(checkDataSourceSQLSemicolons(sql, 0), func(d Diagnostic) bool { return ends[d.Range.Start] }),
 					directives,
 					checkDataSourceUnclosedComment(text),
-					checkDataSourceBodySQLContent(text, 0),
-					checkDataSourceUndeclaredPlaceholders(text, nil, 0),
-					checkDataSourceQuestionPlaceholders(text, 0),
+					checkDataSourceBodySQLContent(sql, 0),
+					checkDataSourceUndeclaredPlaceholders(sql, nil, 0),
+					checkDataSourceQuestionPlaceholders(sql, 0),
 					checkScriptSizeCeiling(len(text), firstTextLineWidth(text), opts.MaxScriptBytes),
 				), opts.RuleOverrides), opts)
 			}
