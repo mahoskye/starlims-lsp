@@ -90,20 +90,22 @@ func TestUnknownScript_AcrossTheWorkspace(t *testing.T) {
 
 // Each of the switches turns on its own check and no other.
 // [spec diag.undeclared_variable] [spec diag.invalid_sql_param]
-// [spec diag.unknown_script] [spec diag.variable_never_set]
+// [spec diag.unknown_script] [spec diag.undeclared_assignment]
+// [spec diag.variable_never_set]
 func TestStrictChecks_HaveSettings(t *testing.T) {
 	base := NewSSLServer().settings.Diagnostics
-	if base.CheckUndeclaredVars || base.CheckSQLParams || base.CheckUnknownScripts || base.CheckVariablesNeverSet {
+	if base.CheckUndeclaredVars || base.CheckSQLParams || base.CheckUnknownScripts || base.CheckUndeclaredAssignments || base.CheckVariablesNeverSet {
 		t.Fatalf("on by default: %+v", base)
 	}
-	for name, want := range map[string][4]bool{
-		"undeclaredVariables": {true, false, false, false}, "sqlParams": {false, true, false, false},
-		"unknownScripts": {false, false, true, false}, "neverSetVariables": {false, false, false, true},
+	for name, want := range map[string][5]bool{
+		"undeclaredVariables": {true, false, false, false, false}, "sqlParams": {false, true, false, false, false},
+		"unknownScripts": {false, false, true, false, false}, "undeclaredAssignments": {false, false, false, true, false},
+		"neverSetVariables": {false, false, false, false, true},
 	} {
 		s := NewSSLServer()
 		s.applySettings(map[string]any{"ssl": map[string]any{"diagnostics": map[string]any{name: true}}})
 		d := s.settings.Diagnostics
-		if got := [4]bool{d.CheckUndeclaredVars, d.CheckSQLParams, d.CheckUnknownScripts, d.CheckVariablesNeverSet}; got != want {
+		if got := [5]bool{d.CheckUndeclaredVars, d.CheckSQLParams, d.CheckUnknownScripts, d.CheckUndeclaredAssignments, d.CheckVariablesNeverSet}; got != want {
 			t.Errorf("%s: %v, want %v", name, got, want)
 		}
 	}

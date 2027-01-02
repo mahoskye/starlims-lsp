@@ -60,7 +60,11 @@ type Diagnostic struct {
 // DiagnosticOptions configures diagnostic checking.
 type DiagnosticOptions struct {
 	CheckUndeclaredVars bool
-	CheckUnusedVars     bool
+	// CheckUndeclaredAssignments gates diag.undeclared_assignment. It is
+	// apart from CheckUndeclaredVars, and not in --strict: code that
+	// declares nothing gets one finding for every variable.
+	CheckUndeclaredAssignments bool
+	CheckUnusedVars            bool
 	// CheckVariablesNeverSet gates diag.variable_never_set; it is not in
 	// --strict.
 	CheckVariablesNeverSet bool
@@ -255,6 +259,7 @@ func GetDiagnostics(text string, opts DiagnosticOptions) (result []Diagnostic) {
 		// data-source dialect gets its own placeholder check
 		// (checkDataSourceUndeclaredPlaceholders) instead (issue #249).
 		opts.CheckUndeclaredVars = false
+		opts.CheckUndeclaredAssignments = false
 		opts.CheckUnusedVars = false
 		opts.CheckVariablesNeverSet = false
 		opts.CheckSQLParams = false
@@ -577,6 +582,11 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 		diagnostics = append(diagnostics, checkUndeclaredVariables(tokens, p, opts.GlobalVariables, opts.IncludeDeclaredVariables, opts.IsEndpointFile)...)
 	}
 
+	// Check for variables that only an assignment makes (opt-in)
+	if opts.CheckUndeclaredAssignments && (opts.IncludesResolved || len(ExtractIncludeTargets(tokens)) == 0) {
+		diagnostics = append(diagnostics, checkUndeclaredAssignments(tokens, p, opts.GlobalVariables, opts.IncludeDeclaredVariables, opts.IsEndpointFile)...)
+	}
+
 	// Check for unused variable declarations (opt-in)
 	if opts.CheckUnusedVars {
 		diagnostics = append(diagnostics, checkUnusedVariables(tokens, ast, p)...)
@@ -644,6 +654,7 @@ func collectDiagnostics(tokens []lexer.Token, ast *parser.Node, p *parser.Parser
 			diagnostics = append(diagnostics, d)
 		}
 	}
+	diagnostics = firstUndeclaredAssignments(diagnostics)
 	diagnostics = append(diagnostics, checkUnclosedCodeBlocks(tokens)...)
 	diagnostics = append(diagnostics, checkSQLConcatenationInjection(tokens, calls)...)
 
@@ -668,6 +679,7 @@ var strandedTextDeferrals = map[string]bool{
 	CodeUnexpectedToken:      true,
 	CodeUnknownToken:         true,
 	CodeUndeclaredVariable:   true,
+	CodeUndeclaredAssignment: true,
 	CodeBareKeywordStatement: true,
 }
 
@@ -686,8 +698,8 @@ func unparsedLineSpans(tokens []lexer.Token, stmts []parser.StatementExprs) []st
 }
 
 // dropStrandedTextFindings removes the deferred rules' findings inside a
-// stranded statement, and undeclared_variable inside a statement that does
-// not parse on its first line.
+// stranded statement, and undeclared_variable and undeclared_assignment
+// inside a statement that does not parse on its first line.
 func dropStrandedTextFindings(tokens []lexer.Token, stranded, unparsed []strandedSpan, diagnostics []Diagnostic) []Diagnostic {
 	if len(stranded) == 0 && len(unparsed) == 0 {
 		return diagnostics
@@ -697,7 +709,7 @@ func dropStrandedTextFindings(tokens []lexer.Token, stranded, unparsed []strande
 		if strandedTextDeferrals[d.Code] && inStrandedSpan(tokens, stranded, d.Range) {
 			continue
 		}
-		if d.Code == CodeUndeclaredVariable && inStrandedSpan(tokens, unparsed, d.Range) {
+		if (d.Code == CodeUndeclaredVariable || d.Code == CodeUndeclaredAssignment) && inStrandedSpan(tokens, unparsed, d.Range) {
 			continue
 		}
 		out = append(out, d)
@@ -7596,12 +7608,51 @@ func checkUndeclaredVariables(tokens []lexer.Token, p *parser.Parser, globals []
 	return diagnostics
 }
 
+// checkUndeclaredAssignments reports each variable that only an assignment
+// makes, at the first one (diag.undeclared_assignment, issue #417).
+func checkUndeclaredAssignments(tokens []lexer.Token, p *parser.Parser, globals []string, includeDeclared []string, isEndpoint bool) []Diagnostic {
+	var diagnostics []Diagnostic
+	_, assigned := namesUndeclared(tokens, p, globals, includeDeclared, isEndpoint)
+	for _, i := range assigned {
+		diagnostics = append(diagnostics, Diagnostic{
+			Severity: SeverityWarning,
+			Range:    tokenToRange(tokens[i]),
+			Message:  fmt.Sprintf("Variable '%s' is assigned and declared nowhere in this file. Add it to a :DECLARE, or correct the name if another variable was meant", tokens[i].Text),
+			Code:     CodeUndeclaredAssignment,
+		})
+	}
+	return diagnostics
+}
+
+// firstUndeclaredAssignments keeps one undeclared_assignment for a name, the
+// first in the file: the bodies of code blocks are read apart from the code
+// around them, so a name assigned in both is found twice.
+func firstUndeclaredAssignments(diagnostics []Diagnostic) []Diagnostic {
+	// The messages differ in the name alone.
+	first := map[string]Position{}
+	for _, d := range diagnostics {
+		key := strings.ToUpper(d.Message)
+		if at, seen := first[key]; d.Code == CodeUndeclaredAssignment && (!seen || comparePositions(d.Range.Start, at) < 0) {
+			first[key] = d.Range.Start
+		}
+	}
+	return slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+		return d.Code == CodeUndeclaredAssignment && d.Range.Start != first[strings.ToUpper(d.Message)]
+	})
+}
+
 // undeclaredUses returns the token index of every use of an undeclared
 // variable, in source order. An assignment declares its target from that
 // point on, so a use after it is declared and a use before it is not.
 func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, includeDeclared []string, isEndpoint bool) []int {
+	uses, _ := namesUndeclared(tokens, p, globals, includeDeclared, isEndpoint)
+	return uses
+}
+
+// namesUndeclared returns undeclaredUses, and with them the token index of
+// the assignment that makes each variable nothing declares: the first one.
+func namesUndeclared(tokens []lexer.Token, p *parser.Parser, globals []string, includeDeclared []string, isEndpoint bool) (uses, assigned []int) {
 	pathTokens := unquotedPathTokens(tokens)
-	var uses []int
 
 	// Build set of declared variables from the token stream, ignoring stored
 	// text inside :BEGININLINECODE bodies so inline declarations never hide
@@ -7744,6 +7795,9 @@ func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, in
 		// Check if on left side of ':=' (assignment target - this declares the variable)
 		if nextIdx < len(tokens) && tokens[nextIdx].Type == lexer.TokenOperator && tokens[nextIdx].Text == ":=" {
 			// This is a dynamic declaration, add to declared set
+			if !declaredVars[upperName] && !declarationSpans[i] && !IsDotGluedName(tokens, i) {
+				assigned = append(assigned, i)
+			}
 			declaredVars[upperName] = true
 			continue
 		}
@@ -7765,7 +7819,7 @@ func undeclaredUses(tokens []lexer.Token, p *parser.Parser, globals []string, in
 		uses = append(uses, i)
 	}
 
-	return uses
+	return uses, assigned
 }
 
 // buildBuiltinSet creates a case-insensitive set of all built-in identifiers.
