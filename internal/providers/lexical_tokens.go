@@ -32,6 +32,8 @@ const (
 type LexicalToken struct {
 	Kind  string
 	Range Range
+	// Context says what a string stands in, nil when that is not known.
+	Context *StringContext
 }
 
 // GetLexicalTokens returns the document's comments, strings, keywords,
@@ -52,8 +54,9 @@ func GetLexicalTokens(text string, tokens []lexer.Token, isDataSource bool) []Le
 		}
 	}
 
+	contexts := stringContexts(tokens)
 	var out []LexicalToken
-	for _, token := range tokens {
+	for i, token := range tokens {
 		kind := lexicalKind(token)
 		if kind == "" || token.Text == "" {
 			continue
@@ -62,7 +65,11 @@ func GetLexicalTokens(text string, tokens []lexer.Token, isDataSource bool) []Le
 		// end of the text, and a :REGION body those before its closer: a
 		// caret there is still in the comment, the string or the body, and
 		// the syntax tree ends the same node there.
-		out = append(out, LexicalToken{Kind: kind, Range: Range{
+		var context *StringContext
+		if at, ok := contexts[i]; ok {
+			context = &at
+		}
+		out = append(out, LexicalToken{Kind: kind, Context: context, Range: Range{
 			Start: Position{Line: token.Line - 1, Character: token.Column - 1},
 			End:   tokenEnd(token),
 		}})

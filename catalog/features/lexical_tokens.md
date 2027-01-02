@@ -8,6 +8,7 @@ schema_ref: null
 config: []
 tests:
   - internal/providers/lexical_tokens_test.go
+  - internal/providers/string_context_test.go
   - internal/server/custom_requests_test.go
   - internal/server/lexical_tree_agree_test.go
 history:
@@ -44,6 +45,14 @@ history:
       semantic token, just like one inside a string. Aligned A14 with
       lexical_tree_agree_test.go and STARLIMS GetRegion(): an ended :REGION
       body ends at :ENDREGION, keeping leading indentation on that line.
+  - date: 2027-01-01
+    ref: "issue #420"
+    note: >-
+      A string says what it stands in (A15, A16): the call and the argument,
+      the assignment, the operator that joins it. A client that works on the
+      SQL in a string had to read the brackets and names around it itself.
+      Fields of the token, not a request of its own: the client already
+      asks for the strings.
 issues: []
 ---
 
@@ -102,6 +111,42 @@ Everything else gets no token: names, numbers, operators, punctuation, and
 the literal words `NIL`, `.T.` and `.F.`, which are values. Names are
 semantic tokens' (feature.semantic_tokens).
 
+**What a string stands in.** A `string` token has a `context` when the
+statement around it parses to its end. Without one, nothing is known: the
+statement is broken or half typed, or it holds no expression (`:DECLARE`,
+`:PARAMETERS`, `:INCLUDE`).
+
+```json
+{ "kind": "string", "range": { ... },
+  "context": { "in": "argument", "call": { "name": "SQLExecute", "argument": 1 },
+               "operator": "+", "expression": { ... } } }
+```
+
+`in` is the nearest place that takes the value the string is part of:
+
+| `in` | The value is | With |
+|------|--------------|------|
+| `argument` | an argument of a call, or of a built-in class (`Email{...}`) | `call`: `name` as written (`oDs:Open`), `argument` from 1 with skipped ones counted, and `class: true` for a class |
+| `assignment` | assigned, by a statement or inside an expression | `assignment`: `target` as written, and `operator`: `:=`, a compound one (`+=`), or `:DEFAULT` for that statement |
+| `return` | returned by `:RETURN` | |
+| `receiver` | what a member, a call or a subscript is taken of (`{"a", "b"}[n]`) | |
+| `subscript` | between the brackets of a subscript | |
+| `other` | anything else: a condition, a `:FOR` bound, a statement of its own | |
+
+- **`operator`** is the operator the string is an operand of, as written,
+  the nearest one; `expression` is then the range of the whole expression
+  the string is part of, up to the place or the array that takes it. A
+  string that stands alone has neither, brackets around it or not. So a
+  string is the whole value of its place exactly when it has no `operator`,
+  no `array`, and no compound assignment.
+- **`array: true`** says that the string is an item of an array literal, at
+  any depth, and that the array is what goes to the place.
+- Names and targets are as written, without the white space and the comments
+  in them.
+
+`context` is an added field and does not raise the version. A client takes
+an `in` it does not know for `other`.
+
 **Data sources.** A plain SQL data source is not SSL and has no tokens.
 With a directive or `:PARAMETERS` header above an SQL body, only the header
 has tokens. An SSL data source has them throughout. This is the split
@@ -127,6 +172,8 @@ raise it: a client ignores the kinds it does not know.
 - A12: Given any SSL fixture in the repository, when lexical and semantic tokens are built for it, then no semantic token overlaps a `comment`, `keyword` or `text` token, and one that overlaps a `string` or `codeBlock` is a dispatch target lying inside it.
 - A13: Given params that are not a JSON object of this shape, when the client sends `ssl/lexicalTokens`, then the request fails with an error.
 - A14: Given a comment with no `;`, a string with no closing quote (`"`, `'` or `[`), a code block with no `}` or a `:REGION` body with no `:ENDREGION`, followed by nothing, one line break or several, LF or CR LF, when tokens are built, then the token ends at the end of the text, where the syntax tree ends the node that holds it; an ended `:REGION` body ends at `:ENDREGION`; an ended comment or string ends after its `;` or its quote.
+- A15: Given strings as an argument of a call, of a member call, of a built-in class and after a skipped argument, in an array in an argument, as the value of `:=`, `+=`, `:DEFAULT` and an assignment inside an expression, in `:RETURN`, a condition and a subscript, and as a receiver, when tokens are built, then the `context` of each names that place, with the call and the argument's number or the target and the operator; a string joined with `+` has the nearest `operator` and the range of the whole `expression`, in UTF-16, and one alone in brackets has neither.
+- A16: Given a string in a statement that does not parse to its end, in a `:DECLARE`, `:PARAMETERS` or `:INCLUDE` statement or in the header of a SQL data source, and a token that is no string, when tokens are built, then it has no `context`.
 
 ## Rationale
 

@@ -180,7 +180,23 @@ sFolder := "exports";
   them, so nothing inside one is reported on its own.
 - **A SQL data source has no tokens**; a header above a SQL body has its
   own.
+- **`context`** says what a string stands in, when its statement parses to
+  the end. For `SQLExecute("SELECT A FROM T" + sWhere)`:
+
+  ```json
+  { "in": "argument", "call": { "name": "SQLExecute", "argument": 1 },
+    "operator": "+", "expression": { "start": { "line": 0, "character": 11 }, "end": { "line": 0, "character": 37 } } }
+  ```
+
+  `in` is `argument`, `assignment` (with `assignment`: the `target` and the
+  `operator`), `return`, `receiver`, `subscript` or `other`. `array: true`
+  says the string is an item of an array on the way there. A string with no
+  `operator`, no `array` and no compound assignment is the whole value.
 - **`version`** is the document version the tokens were read from.
+
+Where a variable is written and where it is read is
+`textDocument/documentHighlight`'s answer: each place has the kind `Write`
+(3) or `Read` (2) ([document highlight](../../catalog/features/document_highlight.md)).
 
 Use semantic tokens for names and colour
 ([semantic-tokens.md](./semantic-tokens.md)); this request is for knowing

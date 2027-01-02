@@ -33,6 +33,46 @@ type LexicalTokensResult struct {
 type LexicalToken struct {
 	Kind  string         `json:"kind"`
 	Range protocol.Range `json:"range"`
+	// Context is there for a string whose statement parses to its end.
+	Context *StringContext `json:"context,omitempty"`
+}
+
+// StringContext is providers.StringContext on the wire.
+type StringContext struct {
+	In         string            `json:"in"`
+	Call       *StringCall       `json:"call,omitempty"`
+	Assignment *StringAssignment `json:"assignment,omitempty"`
+	Operator   string            `json:"operator,omitempty"`
+	Expression *protocol.Range   `json:"expression,omitempty"`
+	Array      bool              `json:"array,omitempty"`
+}
+
+// StringCall is providers.StringCall on the wire.
+type StringCall struct {
+	Name     string `json:"name"`
+	Argument int    `json:"argument"`
+	Class    bool   `json:"class,omitempty"`
+}
+
+// StringAssignment is providers.StringAssignment on the wire.
+type StringAssignment struct {
+	Target   string `json:"target"`
+	Operator string `json:"operator"`
+}
+
+func stringContextOnWire(c *providers.StringContext, m *utf16Mapper) *StringContext {
+	if c == nil {
+		return nil
+	}
+	out := &StringContext{
+		In: c.In, Call: (*StringCall)(c.Call), Assignment: (*StringAssignment)(c.Assignment),
+		Operator: c.Operator, Array: c.Array,
+	}
+	if c.Expression != nil {
+		expression := m.rng(*c.Expression)
+		out.Expression = &expression
+	}
+	return out
 }
 
 // handleLexicalTokens answers ssl/lexicalTokens. A document the client has
@@ -52,7 +92,7 @@ func (s *SSLServer) handleLexicalTokens(params *LexicalTokensParams) (*LexicalTo
 	m := s.mapperFor(uri, content)
 	out := make([]LexicalToken, len(tokens))
 	for i, token := range tokens {
-		out[i] = LexicalToken{Kind: token.Kind, Range: m.rng(token.Range)}
+		out[i] = LexicalToken{Kind: token.Kind, Range: m.rng(token.Range), Context: stringContextOnWire(token.Context, m)}
 	}
 	return &LexicalTokensResult{URI: uri, Version: version, Tokens: out}, nil
 }
