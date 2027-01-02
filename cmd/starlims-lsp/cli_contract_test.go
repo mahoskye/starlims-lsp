@@ -164,7 +164,7 @@ func TestCLIContract_ValidSemantics(t *testing.T) {
 	}
 	profiles := [][]string{
 		nil, {"--info"}, {"--hungarian"}, {"--hungarian-types"}, {"--strict"},
-		{"--info", "--hungarian", "--strict"},
+		{"--assignments"}, {"--info", "--hungarian", "--strict", "--assignments"},
 	}
 	for i, in := range inputs {
 		var baseValid *bool
@@ -364,11 +364,12 @@ func TestCLIContract_FlagPositionAndComposition(t *testing.T) {
 // its table row.
 func TestCLIContract_ProfileTable(t *testing.T) {
 	type toggles struct {
-		dataSource, info, notation, types, undeclared, unused, sqlParams bool
+		dataSource, info, notation, types, undeclared, unused, sqlParams, assigned, neverSet bool
 	}
 	read := func(o providers.DiagnosticOptions) toggles {
 		return toggles{o.IsDataSourceFile, o.IncludeInfoDiagnostics, o.CheckHungarianNotation,
-			o.CheckHungarianTypes, o.CheckUndeclaredVars, o.CheckUnusedVars, o.CheckSQLParams}
+			o.CheckHungarianTypes, o.CheckUndeclaredVars, o.CheckUnusedVars, o.CheckSQLParams,
+			o.CheckUndeclaredAssignments, o.CheckVariablesNeverSet}
 	}
 	cases := map[string]toggles{
 		"":                  {},
@@ -377,6 +378,7 @@ func TestCLIContract_ProfileTable(t *testing.T) {
 		"--hungarian":       {notation: true, types: true},
 		"--hungarian-types": {types: true},
 		"--strict":          {undeclared: true, unused: true, sqlParams: true},
+		"--assignments":     {assigned: true, neverSet: true},
 	}
 	defaults := providers.DefaultDiagnosticOptions()
 	if read(defaults) != (toggles{}) {
@@ -399,6 +401,7 @@ func TestCLIContract_ProfileTable(t *testing.T) {
 		opts.IsDataSourceFile, opts.IncludeInfoDiagnostics = defaults.IsDataSourceFile, defaults.IncludeInfoDiagnostics
 		opts.CheckHungarianNotation, opts.CheckHungarianTypes = defaults.CheckHungarianNotation, defaults.CheckHungarianTypes
 		opts.CheckUndeclaredVars, opts.CheckUnusedVars, opts.CheckSQLParams = defaults.CheckUndeclaredVars, defaults.CheckUnusedVars, defaults.CheckSQLParams
+		opts.CheckUndeclaredAssignments, opts.CheckVariablesNeverSet = defaults.CheckUndeclaredAssignments, defaults.CheckVariablesNeverSet
 		if !reflect.DeepEqual(opts, defaults) {
 			t.Errorf("%q changed an option outside the profile table", flag)
 		}

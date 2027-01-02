@@ -61,12 +61,12 @@ type Diagnostic struct {
 type DiagnosticOptions struct {
 	CheckUndeclaredVars bool
 	// CheckUndeclaredAssignments gates diag.undeclared_assignment. It is
-	// apart from CheckUndeclaredVars, and not in --strict: code that
-	// declares nothing gets one finding for every variable.
+	// apart from CheckUndeclaredVars, and in --assignments, not --strict:
+	// code that declares nothing gets one finding for every variable.
 	CheckUndeclaredAssignments bool
 	CheckUnusedVars            bool
-	// CheckVariablesNeverSet gates diag.variable_never_set; it is not in
-	// --strict.
+	// CheckVariablesNeverSet gates diag.variable_never_set; it is in
+	// --assignments, not --strict.
 	CheckVariablesNeverSet bool
 	CheckSQLParams         bool
 	CheckHungarianNotation bool

@@ -64,6 +64,11 @@ type validateFlags struct {
 	// finished code, where each of the three is a defect rather than a
 	// transient state, so it wants all three (issue #249).
 	strict bool
+	// assignments enables the two checks of declarations and assignments
+	// that do not match (--assignments): undeclared_assignment and
+	// variable_never_set. They are not in --strict because code that
+	// declares little gets a finding for every variable.
+	assignments bool
 }
 
 // withDataSource returns a copy with dataSource set, so a file path's
@@ -130,6 +135,8 @@ func parseValidateArgs(args []string) (validateArgs, error) {
 			out.flags.hungarianTypes = true
 		case "--strict":
 			out.flags.strict = true
+		case "--assignments":
+			out.flags.assignments = true
 		default:
 			if isFlagLike(arg) {
 				return out, fmt.Errorf("unknown flag %q", arg)
@@ -233,6 +240,16 @@ func printValidateHelp(w io.Writer) {
 	fmt.Fprintln(w, "              finished code each is a defect, so agents and CI want")
 	fmt.Fprintln(w, "              all three. None is error severity, so --strict never")
 	fmt.Fprintln(w, "              flips the exit code on its own.")
+	fmt.Fprintln(w, "  --assignments")
+	fmt.Fprintln(w, "              Enable the two checks of variables whose declaration and")
+	fmt.Fprintln(w, "              assignment do not match: undeclared_assignment (a name")
+	fmt.Fprintln(w, "              given a value and declared nowhere in the file) and")
+	fmt.Fprintln(w, "              variable_never_set (a name declared and read that nothing")
+	fmt.Fprintln(w, "              gives a value). --strict does not include them: code that")
+	fmt.Fprintln(w, "              declares little gets a finding for every variable. A file")
+	fmt.Fprintln(w, "              with an :INCLUDE gets neither, because the included script")
+	fmt.Fprintln(w, "              is not read. Both are warnings, so the exit code never")
+	fmt.Fprintln(w, "              changes.")
 	fmt.Fprintln(w, "  --help      Print this help message")
 	fmt.Fprintln(w, "  --          End of flags: every later argument is a file path,")
 	fmt.Fprintln(w, "              even one that starts with a dash")
@@ -346,6 +363,8 @@ func diagnosticOptions(flags validateFlags) providers.DiagnosticOptions {
 	opts.CheckUndeclaredVars = flags.strict
 	opts.CheckUnusedVars = flags.strict
 	opts.CheckSQLParams = flags.strict
+	opts.CheckUndeclaredAssignments = flags.assignments
+	opts.CheckVariablesNeverSet = flags.assignments
 	return opts
 }
 

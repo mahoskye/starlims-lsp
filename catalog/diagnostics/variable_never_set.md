@@ -22,6 +22,10 @@ history:
       Introduced, opt-in. A local that is declared and read was neither
       undeclared nor unused, so the loss of the line that gave it its value
       had no finding.
+  - date: 2027-01-02
+    ref: "starlims-flywheel issue 5"
+    note: >-
+      `--validate --assignments` turns it on. Only an editor could.
 issues: []
 ---
 
@@ -66,7 +70,8 @@ Handing the variable on as an argument is a read. The variable holds an
 empty string, which no callee can change for the caller. A procedure of
 another script that sets the name without declaring it is a known limit.
 
-`--validate --strict` does not turn this on.
+On the command line `--validate --assignments` turns this on
+(feature.cli_contract); `--strict` does not.
 
 ## Examples
 

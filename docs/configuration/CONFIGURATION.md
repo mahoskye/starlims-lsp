@@ -965,8 +965,8 @@ the script declares nowhere (warning, code `undeclared_assignment`), once
 for each name. Names in [`ssl.diagnostics.globals`](#54-ssldiagnosticsglobals)
 and names an `:INCLUDE` declares count as declared. It finds a forgotten
 `:DECLARE` and a name misspelt on the left of `:=`. Off by default: code
-that declares nothing gets a finding for every variable. No CLI profile
-enables it.
+that declares nothing gets a finding for every variable. On the command
+line `--validate --assignments` enables it, `--strict` does not.
 
 ```json
 { "ssl.diagnostics.undeclaredAssignments": true }
@@ -984,7 +984,8 @@ When enabled, reports a variable that a procedure declares and reads and
 that nothing gives a value (warning, code `variable_never_set`). It finds
 the assignment left behind when code was moved, and a `=` written for `:=`.
 Off by default: a declared variable starts as an empty string, and some code
-reads one for that. No CLI profile enables it.
+reads one for that. On the command line `--validate --assignments` enables
+it, `--strict` does not.
 
 ```json
 { "ssl.diagnostics.neverSetVariables": true }
@@ -1362,7 +1363,7 @@ Settings changed in VS Code are sent to the server immediately, except
 
 `--validate` and `--format` read no settings file. `--validate` starts
 from the server defaults and takes flags instead (`--info`, `--hungarian`,
-`--hungarian-types`, `--strict`, `--ds`); `--format` starts from the
+`--hungarian-types`, `--strict`, `--assignments`, `--ds`); `--format` starts from the
 formatting defaults and takes `--indent-style`, `--indent-size`,
 `--max-line-length`, `--no-sql`, `--detect-sql-strings`, and `--ds`. See `starlims-lsp --validate --help`
 and `starlims-lsp --format --help`.
