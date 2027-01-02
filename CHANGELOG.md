@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.2] - 2027-01-01
+
 ### Fixed
 - **A category with a dot in its name is found in plain folders** (#437;
   [feature.call_graph](catalog/features/call_graph.md)). With the files of
@@ -5537,7 +5539,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.1...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.2...HEAD
+[0.40.2]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.1...v0.40.2
 [0.40.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.0...v0.40.1
 [0.40.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.38.0...v0.39.0
