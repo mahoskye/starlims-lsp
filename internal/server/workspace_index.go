@@ -1330,16 +1330,13 @@ func (wi *WorkspaceIndex) resolveDispatch(target string, exact bool) []IndexReso
 		// (folderScriptLocked). Of `Orders/Helpers.ssl` and
 		// `Lab/Helpers.ssl`, `Orders.Helpers.Total` means the first.
 		if !scriptMatched {
-			folder := parts[len(parts)-3]
-			var named, inFolder []*FileSymbols
+			var named []*FileSymbols
 			for _, uri := range wi.byScriptName[script] {
 				if fs := wi.files[uri]; fs != nil && !fs.IsDataSource {
 					named = append(named, fs)
-					if !fs.HasLayoutAnchor && strings.EqualFold(fs.ParentFolder, folder) {
-						inFolder = append(inFolder, fs)
-					}
 				}
 			}
+			inFolder := inCategoryFolder(named, category)
 			if len(inFolder) > 0 || exact {
 				named = inFolder
 			}
@@ -1422,18 +1419,52 @@ func (wi *WorkspaceIndex) DispatchResolvesToClassOnly(target string) bool {
 }
 
 // inCategory reports whether the file at fs is in the category a target
-// names: its own category in the canonical layout, its folder outside it.
+// names: its own category in the canonical layout. Outside it, the folder
+// of the file has the category's whole name (`Rain.Days/`) or its last
+// part's (`Days/`).
 func inCategory(fs *FileSymbols, category string) bool {
 	if fs.HasLayoutAnchor {
 		return strings.EqualFold(fs.Category, category)
 	}
-	return strings.EqualFold(fs.ParentFolder, category[strings.LastIndex(category, ".")+1:])
+	return strings.EqualFold(fs.ParentFolder, category) ||
+		strings.EqualFold(fs.ParentFolder, category[strings.LastIndex(category, ".")+1:])
 }
 
-// inWrittenCategory reports whether the file at fs is in the category a
-// target names before its last part. A target of one part names none.
-func inWrittenCategory(fs *FileSymbols, parts []string) bool {
-	return len(parts) < 2 || inCategory(fs, strings.Join(parts[:len(parts)-1], "."))
+// inCategoryFolder returns the files outside the canonical layout whose
+// folder stands in for the category: those in a folder of its whole name,
+// or else those in a folder of its last part's name.
+func inCategoryFolder(files []*FileSymbols, category string) []*FileSymbols {
+	var whole, last []*FileSymbols
+	for _, fs := range files {
+		switch {
+		case fs.HasLayoutAnchor || !inCategory(fs, category):
+		case strings.EqualFold(fs.ParentFolder, category):
+			whole = append(whole, fs)
+		default:
+			last = append(last, fs)
+		}
+	}
+	if len(whole) > 0 {
+		return whole
+	}
+	return last
+}
+
+// namedLocked returns the files of the kind that have the name a target's
+// last part gives. With exact, where the target names a category, only
+// those whose folder stands in for it: the caller has looked in the
+// category itself.
+func (wi *WorkspaceIndex) namedLocked(parts []string, exact bool, kind func(*FileSymbols) bool) []*FileSymbols {
+	var named []*FileSymbols
+	for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
+		if fs := wi.files[uri]; fs != nil && kind(fs) {
+			named = append(named, fs)
+		}
+	}
+	if exact && len(parts) > 1 {
+		return inCategoryFolder(named, strings.Join(parts[:len(parts)-1], "."))
+	}
+	return named
 }
 
 // procOrIncludedLocked resolves the procedure name of the script fs: its
@@ -1518,10 +1549,8 @@ func (wi *WorkspaceIndex) resolveIncludeLocked(target string, exact bool) []Inde
 	}
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
-		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && !fs.IsDataSource && (!exact || inWrittenCategory(fs, parts)) {
-				results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
-			}
+		for _, fs := range wi.namedLocked(parts, exact, func(fs *FileSymbols) bool { return !fs.IsDataSource }) {
+			results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
 		}
 	}
 
@@ -1563,10 +1592,8 @@ func (wi *WorkspaceIndex) resolveDataSource(target string, exact bool) []IndexRe
 	}
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
-		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && fs.IsDataSource && (!exact || inWrittenCategory(fs, parts)) {
-				results = append(results, entryResolutionLocked(fs))
-			}
+		for _, fs := range wi.namedLocked(parts, exact, func(fs *FileSymbols) bool { return fs.IsDataSource }) {
+			results = append(results, entryResolutionLocked(fs))
 		}
 	}
 
@@ -1692,10 +1719,8 @@ func (wi *WorkspaceIndex) resolveClass(target string, exact bool) []IndexResolut
 	}
 	if len(results) == 0 {
 		// Bare name, or dotted target degrading to a basename match.
-		for _, uri := range wi.byScriptName[strings.ToLower(parts[len(parts)-1])] {
-			if fs := wi.files[uri]; fs != nil && fs.IsClass && (!exact || inWrittenCategory(fs, parts)) {
-				results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
-			}
+		for _, fs := range wi.namedLocked(parts, exact, func(fs *FileSymbols) bool { return fs.IsClass }) {
+			results = append(results, IndexResolution{URI: fs.URI, IsEntry: true, Anchored: fs.HasLayoutAnchor})
 		}
 	}
 

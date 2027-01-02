@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A category with a dot in its name is found in plain folders** (#437;
+  [feature.call_graph](catalog/features/call_graph.md)). With the files of
+  `Rain.Days` in a folder `Rain.Days/`, outside the canonical layout,
+  `ssl/callGraph` has shown `CreateUdObject("Rain.Days.Gauge")`,
+  `ExecFunction("Rain.Days.DaySum.Of")`, `RunDS`, `:INCLUDE` and method calls
+  into it as unresolved since 0.40.0, or joined them to a file of the name in
+  a folder `Days/`. Go to definition, rename and completion now prefer the
+  folder of the whole name too, and `unknown_script` no longer reports calls
+  into it. `unknown_procedure` now reports a procedure that a script or class
+  in such a folder does not have, as it does elsewhere.
+
 ## [0.40.1] - 2027-01-01
 
 ### Fixed

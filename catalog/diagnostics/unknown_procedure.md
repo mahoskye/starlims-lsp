@@ -15,6 +15,7 @@ spec_options:
 tests:
   - internal/providers/unknown_procedure_test.go
   - internal/server/unknown_procedure_test.go
+  - internal/server/dotted_category_folder_test.go
 history:
   - date: 2026-12-18
     ref: "QA round before v0.36"
@@ -54,6 +55,12 @@ history:
       class and gives ["AB","AB",true]. They are methods every
       object has now, for a call on an object of the class too
       (unknown_method).
+  - date: 2027-01-01
+    ref: "issue #437"
+    note: >-
+      A plain folder named as a whole category with a dot counts as that
+      category, as the rule already said. `Rain.Days.DaySum.Gone` was not
+      judged there.
 issues: []
 ---
 

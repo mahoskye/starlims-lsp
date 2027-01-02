@@ -17,6 +17,7 @@ tests:
   - internal/server/literal_targets_test.go
   - internal/server/client_spelling_test.go
   - internal/server/folder_events_test.go
+  - internal/server/dotted_category_folder_test.go
 history:
   - date: 2026-07-02
     ref: "cross-file milestone plan"
@@ -190,6 +191,12 @@ history:
       `changeNotifications: true`), thread-safe root add/remove with lazy
       index/watcher initialization and nested-root preservation. Codified
       the read-only basename fallback vs write-safe A42 rationale.
+  - date: 2027-01-01
+    ref: "issue #437"
+    note: >-
+      The folder that stands in for a category with a dot in its name is
+      first the one of the whole name (A35). Only the last part was
+      compared.
 issues: []
 ---
 
@@ -241,10 +248,11 @@ path after `:INCLUDE` is not such an argument and is read as it was: bare
 - 3+-part `…Cat.Script.Proc`: category chain first (all leading segments
   joined form the category); when the chain finds no script, degrade to
   script-basename match on the second-to-last segment. Of several scripts
-  of that name, those outside the canonical layout whose parent folder is
-  named as the segment before it are the candidates, and the others are
-  not: the folder stands in for the category, as in the parent-folder
-  reading of a 2-part target. When no such script exists, every script of
+  of that name, those outside the canonical layout whose parent folder
+  stands in for the category are the candidates, and the others are not:
+  a folder of the category's whole name (`Rain.Days/` for
+  `Rain.Days.DaySum.Of`), or, where none has the script, one named as the
+  category's last part (`Days/`). When no such script exists, every script of
   the name is a candidate as before.
 - A script's procedures include those of the scripts it brings in with
   `:INCLUDE`, at every level, which compile into it: a target naming the
@@ -423,6 +431,7 @@ diagnostics (A34).
 - A32: Given a folder of scripts renamed outside the editor and reported as a Deleted event for the old folder and a Created event for the new one, when the events are handled, then the index holds the files under the new folder (those in its subfolders too) and none under the old, and a target that resolved into the old folder resolves into the new; a Created event for a dot-directory, a folder below one, a folder outside the workspace, a folder that is not there or a file that is no script adds nothing; and a file below a created folder that is open in the editor is left to its buffer.
 - A33: Given unanchored scripts `Orders/Helpers.ssl` and `Lab/Helpers.ssl` that both define `Total`, when `Orders.Helpers.Total` resolves, then the one candidate is the procedure in `Orders/Helpers.ssl`, and a rename of that procedure edits the call; `Helpers.Total`, which names no folder, has both as candidates and is left; and a target is still left when two folders named `Orders` each hold a `Helpers`, when it names a folder no `Helpers` is in or one further up the path, and when a script of the name stands in the canonical layout under that category, which is then the one meant.
 - A34: Given a running server, when `workspace/didChangeWorkspaceFolders` adds a folder (including on a server started with no initial roots), then SSL files beneath that folder are indexed asynchronously and become resolvable for navigation, workspace symbols, and diagnostics; when a folder is removed, then files beneath it that are not covered by any remaining root are purged from the index and no longer resolve (while files still under a remaining root stay indexed).
+- A35: Given unanchored scripts `Rain.Days/DaySum.ssl`, `Days/DaySum.ssl` and `Lab/DaySum.ssl` that all define `Of`, when `Rain.Days.DaySum.Of` resolves, then the one candidate is the procedure in `Rain.Days/DaySum.ssl`.
 
 ## Rationale
 
