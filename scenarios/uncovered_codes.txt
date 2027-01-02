@@ -3,5 +3,6 @@
 # go test ./cmd/starlims-lsp -run TestScenario -update to shrink it.
 execfunction_class_target
 internal_error
+undeclared_assignment
 unknown_procedure
 unknown_script
