@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.1] - 2027-01-01
+
 ### Fixed
 - **The SQL under a banner closed with `;` is checked too**
   ([diag.datasource_sql_unclosed_comment](catalog/diagnostics/datasource_sql_unclosed_comment.md)).
   The banner was the one finding, so `select * from t;` below it did not say
   that STARLIMS refuses its `;` as well, and closing the banner brought the
   next error. All of them are reported at once now, and each comment closed
-  with `;`, not the first alone. No new file fails: these had an error.
+  with `;`, not the first alone. No file that
+  was valid becomes invalid: these already had an error.
 
 ## [0.40.0] - 2027-01-01
 
@@ -5522,7 +5525,8 @@ formatting, surfaced by user-reported fixtures:
 - `compact` - Minimal breaks, fits on fewer lines
 - `expanded` - Each column/condition on own line
 
-[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.0...HEAD
+[Unreleased]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.1...HEAD
+[0.40.1]: https://github.com/mahoskye/starlims-lsp/compare/v0.40.0...v0.40.1
 [0.40.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/mahoskye/starlims-lsp/compare/v0.37.0...v0.38.0
