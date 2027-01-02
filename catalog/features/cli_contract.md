@@ -93,6 +93,12 @@ history:
       `--indent-size` takes 1 to 8 and `--max-line-length` 0 to 200, the
       ranges CONFIGURATION.md gives the settings (A18); `--indent-size 9`
       and `--max-line-length 201` were taken.
+  - date: 2027-01-02
+    ref: "starlims-flywheel issue 5"
+    note: >-
+      --assignments added: undeclared_assignment and variable_never_set
+      were settings of the language server alone, and both describe
+      mistakes a model makes, in code the command line judges.
 ---
 
 ## Behavior
@@ -154,6 +160,7 @@ switches on exactly what its row says and implies no other flag.
 | `--hungarian` | `hungarian_notation` and `hungarian_type_mismatch` |
 | `--hungarian-types` | `hungarian_type_mismatch` only |
 | `--strict` | `undeclared_variable`, `unused_variable`, `invalid_sql_param` (warning/hint severity; feature.diagnostics_pipeline A29) |
+| `--assignments` | `undeclared_assignment`, `variable_never_set` (warnings). Neither reports in a file with an `:INCLUDE`, which the CLI does not read, or in a data source |
 | `--help`, `-h` | Print help, exit 0 |
 | `--` | End of flags |
 
@@ -210,9 +217,9 @@ and input but is not otherwise specified.
 
 **`valid` semantics.** `valid` is a per-input verdict: no
 error-severity diagnostic. Warnings, info, and hints never flip it.
-`--info`, `--hungarian`, `--hungarian-types`, and `--strict` never flip
-it on their own, because none of the checks they enable reports at error
-severity. `--ds` is different. It changes how the document is classified
+`--info`, `--hungarian`, `--hungarian-types`, `--strict`, and
+`--assignments` never flip it on their own, because none of the checks
+they enable reports at error severity. `--ds` is different. It changes how the document is classified
 and so which rules apply, so it can flip `valid` in either direction. An
 `@ssl-disable` comment that silences an error also makes the input
 valid. A file that cannot be read (missing, a directory,
@@ -335,6 +342,12 @@ Until T1 is met, `--strict` is gate-grade only for self-contained code
 that declares every name it uses and reads each parameter outside SQL
 placeholders, which is the code an agent is asked to produce. Recheck the
 baseline whenever any of the three rules changes.
+
+`--assignments` is a flag apart for the sake of this budget. On the corpus
+it adds 18,624 `undeclared_assignment` findings in 1,487 documents and 30
+`variable_never_set` in 19, and no document changes `valid`. The first is
+meant for code that is asked to declare every local; a consumer that wants
+one of the two picks it by `code`.
 
 ## Acceptance
 

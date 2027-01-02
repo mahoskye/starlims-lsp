@@ -24,6 +24,10 @@ history:
       Introduced, opt-in. undeclared_variable takes an assignment as what
       makes a variable, so a local with no :DECLARE, and a name misspelt
       on the left of `:=`, had no finding.
+  - date: 2027-01-02
+    ref: "starlims-flywheel issue 5"
+    note: >-
+      `--validate --assignments` turns it on. Only an editor could.
 issues: []
 ---
 
@@ -58,7 +62,8 @@ It must NOT flag:
 given a value before. With both on, a name that is read first and assigned
 later has a finding at each place.
 
-`--validate --strict` does not turn this on.
+On the command line `--validate --assignments` turns this on
+(feature.cli_contract); `--strict` does not.
 
 ## Examples
 

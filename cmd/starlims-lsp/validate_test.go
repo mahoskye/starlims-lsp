@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -229,5 +231,51 @@ func TestValidateFilePath_UnitTestScript(t *testing.T) {
 	}
 	if got := count(validateReader(strings.NewReader(content), validateFlags{includeInfo: true})); got != 1 {
 		t.Errorf("stdin: %d findings, want 1", got)
+	}
+}
+
+// [spec feature.cli_contract/A11] --assignments reports a name assigned and
+// declared nowhere and one declared, read and never set, as warnings;
+// --strict reports neither, and a file with an :INCLUDE, which the command
+// line does not read, gets neither.
+func TestValidateAssignmentsFlag(t *testing.T) {
+	const body = `:PROCEDURE Total;
+:DECLARE nTotal, sGauge;
+nTotal := 0;
+nTotl := nTotal + 1;
+:RETURN sGauge;
+:ENDPROC;
+`
+	both := []string{"undeclared_assignment:4", "variable_never_set:2"}
+	for _, tc := range []struct {
+		name, content string
+		flag          string
+		want          []string
+	}{
+		{"default", body, "", nil},
+		{"strict", body, "--strict", nil},
+		{"assignments", body, "--assignments", both},
+		{"with strict", body, "--strict --assignments", both},
+		{"an include", ":INCLUDE Shared.Names;\n" + body, "--assignments", nil},
+		{"a data source", body, "--ds --assignments", nil},
+	} {
+		run := runValidateCLI(t, tc.content, append(strings.Fields(tc.flag), "--stdin")...)
+		var got []string
+		for _, raw := range decodeResults(t, run.stdout)[0]["diagnostics"].([]any) {
+			d := raw.(map[string]any)
+			if d["code"] == "undeclared_assignment" || d["code"] == "variable_never_set" {
+				if d["severity"] != "warning" {
+					t.Errorf("%s: %v is %v, want a warning", tc.name, d["code"], d["severity"])
+				}
+				got = append(got, fmt.Sprintf("%v:%v", d["code"], d["line"]))
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if run.code != exitOK && tc.name != "a data source" {
+			t.Errorf("%s: exit %d, want 0", tc.name, run.code)
+		}
 	}
 }

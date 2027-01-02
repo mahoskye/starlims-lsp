@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`--validate --assignments`** ([feature.cli_contract](catalog/features/cli_contract.md))
+  turns on two checks that only an editor could: `undeclared_assignment`, a
+  variable that is given a value and declared nowhere, and
+  `variable_never_set`, one that is declared and read and that nothing gives a
+  value. Both are warnings, so neither changes `valid` or the exit code.
+  `--strict` stays as it was. On the production corpus the flag adds 18,624 of
+  the first in 1,487 of 6,228 files and 30 of the second in 19; pick
+  one by its `code`. A file with an `:INCLUDE` gets neither.
+
 ## [0.40.2] - 2027-01-01
 
 ### Fixed

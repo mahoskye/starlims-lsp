@@ -116,6 +116,9 @@ starlims-lsp --validate --info script.ssl
 # unused-variable, and SQL-parameter checks the editor leaves off
 starlims-lsp --validate --strict script.ssl
 
+# Variables assigned but declared nowhere, or declared and read but never set
+starlims-lsp --validate --assignments script.ssl
+
 # Hungarian checks: both (--hungarian) or only the type check (--hungarian-types)
 starlims-lsp --validate --hungarian-types script.ssl
 
